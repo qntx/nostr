@@ -94,6 +94,7 @@ pub(crate) async fn blackhole_url() -> (nk_core::RelayUrl, tokio::task::JoinHand
 mod blossom;
 mod client;
 mod dm;
+mod gossip;
 #[cfg(feature = "http")]
 mod http;
 mod lifecycle;

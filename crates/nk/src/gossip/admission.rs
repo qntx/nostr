@@ -206,53 +206,6 @@ mod tests {
 
     use super::*;
 
-    const VECTOR: &str = include_str!("../../../../vectors/core/untrusted-relay-url.json");
-
-    #[test]
-    fn shared_untrusted_relay_url_vector() {
-        let value: serde_json::Value = serde_json::from_str(VECTOR).unwrap();
-        assert_eq!(value.get("capability").unwrap(), "core.untrusted-relay-url");
-        for case in value.get("cases").unwrap().as_array().unwrap() {
-            let input = case["url"].as_str().unwrap();
-            let normalized = RelayUrl::parse(input).unwrap();
-            let parsed = url::Url::parse(normalized.as_str()).unwrap();
-            assert_eq!(
-                is_private_host(&parsed.host().unwrap()),
-                case["private"].as_bool().unwrap(),
-                "{input} host class"
-            );
-            let admitted = case["admitted"].as_object().unwrap();
-            for (name, policy) in [
-                ("default", Admission::default()),
-                (
-                    "allowInsecure",
-                    Admission {
-                        allow_insecure: true,
-                        allow_private_hosts: false,
-                    },
-                ),
-                (
-                    "allowPrivateHosts",
-                    Admission {
-                        allow_insecure: false,
-                        allow_private_hosts: true,
-                    },
-                ),
-                (
-                    "allowBoth",
-                    Admission {
-                        allow_insecure: true,
-                        allow_private_hosts: true,
-                    },
-                ),
-            ] {
-                let got = admit_str(input, policy).map(|url| url.as_url().as_str().to_owned());
-                let want = admitted[name].as_str().map(str::to_owned);
-                assert_eq!(got, want, "{input} under {name}");
-            }
-        }
-    }
-
     #[test]
     fn onion_ws_is_secure_for_admission() {
         let url = RelayUrl::parse("ws://abcdefghij.onion").unwrap();
