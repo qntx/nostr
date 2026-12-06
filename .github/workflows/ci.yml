@@ -81,6 +81,51 @@ jobs:
       packages: nk nk-core nk-store
       features: --no-default-features
 
+  # Bare-metal no_std coverage for the leaf crate. The two matrix legs match
+  # the local gate: minimal features and all optional crypto NIPs.
+  no-std:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        features:
+          - "--no-default-features"
+          - "--no-default-features --features nip04,nip44,nip49"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install thumbv7em target
+        run: rustup target add thumbv7em-none-eabihf
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Build nk-core for bare metal
+        env:
+          FEATURES: ${{ matrix.features }}
+          CC_thumbv7em_none_eabihf: clang
+        # cc passes the target triple to clang (verified as ARM ELF output);
+        # archiving is target-independent, so no CFLAGS or AR override is needed.
+        run: |
+          read -r -a features <<< "$FEATURES"
+          cargo build -p nk-core --target thumbv7em-none-eabihf "${features[@]}"
+
+      - name: Forbid host-runtime dependencies
+        env:
+          FEATURES: ${{ matrix.features }}
+        run: |
+          read -r -a features <<< "$FEATURES"
+          tree=$(cargo tree -p nk-core -e normal --target thumbv7em-none-eabihf "${features[@]}" --prefix none --format '{p}')
+          printf '%s\n' "$tree"
+          if printf '%s\n' "$tree" | grep -E '^(getrandom|tokio)([[:space:]]|$)'; then
+            echo "::error::nk-core thumbv7em dependency tree must not contain getrandom or tokio"
+            exit 1
+          fi
+
   # nk-store with rusqlite bundled: the C SQLite sources must build for the
   # mobile targets. --all-features enables `sqlite`.
   portable-store:
