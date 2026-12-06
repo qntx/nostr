@@ -11,161 +11,127 @@ A `vX.Y.Z` tag runs `publish-npm.yml` (publishing `packages/nostr`, `packages/no
 
 ### Security
 
-- **F4:** `NwcClient` and `Nip46Signer` requests now have a single cancellation scope registered
-  before the first asynchronous step — an abort or `close()` during encryption negotiation,
-  encryption, signing, the subscription wait, or the publish settles the caller synchronously,
-  and the background work stops without ever publishing the request.
-- **F8:** NIP-46 `auth_url` responses are validated (https, no credentials, parseable) and
-  delivered at most once per request; they no longer extend the request deadline.
-- **F9:** a `nostrconnect://` handshake that settles while the signer is still being built now
-  closes that signer's subscription instead of leaking it onto the shared pool.
-- **I9:** NWC encryption negotiation is monotonic — once an authentic wallet info event has
-  advertised `nip44_v2`, the client never downgrades to NIP-04 for that wallet again.
-- **I13:** the fake NIP-46 bunker enforces the connection secret, and the fake relay enforces
-  NIP-42's ten-minute `created_at` window on AUTH events, so tests exercise real rejection paths.
-- **F6:** NIP-44 conversation keys are now held in a bounded LRU (256 entries per signer) that
-  zero-fills evicted and disposed keys — a remote party can no longer make a signer retain
-  unbounded secret material by messaging it from fresh keys. NIP-59 gift-wrap ephemeral keys are
-  never cached at all (`cache: false`), and a failed decrypt never inserts a key.
-- **I6:** NIP-49 `encrypt` zero-fills the scrypt-derived key on every path, validates the key
-  security byte at runtime, and the NFKC password bytes are zero-filled after the KDF returns or
-  throws.
-- **F15:** the wasm crypto module now exports `nostr_wipe` and every secret-bearing operation
-  (sign, publicKey, ecdhX) wipes its entire scratch region — input copies, outputs, spill — once
-  results are copied out, closing secret-residue retention in linear memory; the native
-  `ecdhX` failure path wipes the output buffer before throwing.
-- **F7:** relay URLs learned from untrusted data (NIP-19 relay hints, e/a/p tag hints, NIP-65/10050
-  lists, bunker pointers, `switch_relays` results) now go through one admission function before any
-  socket is opened: at most 3 hints per source, plaintext `ws://` is dropped unless the host is a
-  `.onion` or `allowInsecure` is set, and loopback/RFC1918/link-local/ULA hosts are dropped unless
-  `allowPrivateHosts` is set. The pool gains a soft default connection cap of 64 relays
-  (`DEFAULT_MAX_RELAYS`; idle non-pinned connections beyond it are recycled, requests never fail).
+- `NwcClient` never publishes a request after its `signal` aborted or `close()` ran: each request
+  owns one cancellation scope registered before its first await, every step (encryption
+  negotiation, encrypt, sign, response-subscription wait, publish) re-checks it, and cancellation
+  settles the caller synchronously (audit F4). `Nip46Signer` requests get the same scope:
+  `close()` while the client signer is encrypting or signing rejects the request and nothing is
+  published.
+- NIP-42: at most one AUTH signature is in flight per connection, challenges arriving meanwhile
+  coalesce onto one follow-up that signs the latest, and a connection gets at most
+  `MAX_AUTH_SIGNATURES_PER_CONNECTION` (8) signatures, after which challenges are ignored and
+  `authlimit` is emitted once (audit F5). The reconnect backoff resets only after a connection
+  stayed open `STABLE_CONNECTION_MS` (10 s), so an accept-then-close relay cannot hold the
+  reconnect rate (and a fresh AUTH budget) at the first backoff step.
+- `KeysSigner`/`DelegatedSigner` keep NIP-44 conversation keys in one bounded LRU
+  (`CONVERSATION_KEY_CACHE_SIZE`, 256) that zero-fills evicted and disposed keys and inserts a key
+  only after the operation succeeded; NIP-59 unwrap marks the gift-wrap layer's ephemeral peer
+  `{ cache: false }`, so one-off peers are never cached (audit F6).
+- Relay URLs learned from untrusted data — NIP-19 pointer hints, `e`/`a` tag hints, NIP-65 and
+  kind-10050 lists, bunker pointers and `switch_relays` results — pass through one admission
+  function before any socket is opened: explicit `wss://` (`ws://` only for `.onion` or with
+  `allowInsecure`), loopback/RFC 1918/link-local/ULA/`.local` hosts dropped unless
+  `allowPrivateHosts`, de-duplicated, at most 3 per pointer or event (audit F7). Previously one
+  `nevent` with 150 hints opened 150 sockets.
+- NIP-46 `auth_url` is passed to `onAuthUrl` at most once per request and only as an `https:` URL
+  without credentials; anything else is reported through `onError` (audit F8). A
+  `nostrconnect://` handshake that times out or aborts while its signer is being built closes
+  that signer, and a closed signer no longer resubscribes from an in-flight `switch_relays`
+  (audit F9).
+- NIP-05, NIP-11 and Blossom HTTP exchanges have a whole-exchange deadline (`HTTP_TIMEOUT_MS`,
+  10 s, also when the fetch adapter ignores the abort signal) and a response-size cap enforced
+  from `content-length` and while reading the body stream (`MAX_JSON_BYTES` 1 MiB,
+  `MAX_BLOB_BYTES` 16 MiB); a response with neither a body stream nor a `content-length` is
+  refused instead of buffered (audit F12).
+- NIP-05 `names`/`relays` lookups use own properties only and return only 64-hex pubkeys:
+  `queryProfile("constructor@example.com")` no longer returns `{ pubkey: Object }` (audit F11).
+- `subscribePrivateMessages` and every `onEventSeen` consumer only see EVENTs that matched the
+  REQ filters and verified; the DM receipt buffer and the fan-in, DM and outbox dedupe sets are
+  bounded (`RecentIds`, `RECENT_EVENT_IDS` 10 000) (audit F14).
+- `@qntx/nostr-wasm` wipes the whole scratch region after every secret-bearing call (sign,
+  public key, ECDH), so neither the ECDH shared secret nor the secret key or `aux` bytes stay in
+  linear memory (audit F15). The native `ecdhX` wipes its output buffer before throwing.
+- Relay ingest accepts an event only when the verifier returns exactly `true`; any other return
+  value (a Promise, `1`) disables the verifier like a throw and emits `verifiererror`. NWC
+  response/notification/info checks and NIP-59 unwrap apply the same rule (audit I2).
+- `Client.sync` down-sync requests each id batch with the sync filter intersected with the batch,
+  drops anything outside both, and downloads at most `SYNC_MAX_NEED_PER_RELAY` (10 000) ids per
+  relay per run (audit I3).
+- Blossom `upload`/`mirrorBlob` accept a descriptor only if its `sha256` matches and its `url` is
+  `https:` (or the configured server's own scheme) with the hash in its path; the server's
+  `x-reason` is no longer the error message (audit I5).
+- NIP-49 `encrypt` wipes the derived key and both directions wipe the NFKC password bytes; the
+  key security byte is validated at runtime (audit I6).
+- Once an `NwcClient` has seen an authentic wallet info event advertising `nip44_v2`, it never
+  negotiates NIP-04 for that wallet again; first contact remains exposed to a relay withholding
+  the newest info event, as the spec treats an absent `encryption` tag as NIP-04 (audit I9).
+- Error messages no longer embed input or remote text: relay URLs are shown without userinfo,
+  NIP-05 identifiers, Blossom server URLs, `ncryptsec` strings (also dropped as `cause`), NIP-46
+  connect/logout/ping results, and relay rejection details are not interpolated.
 
 ### Changed
 
-- **BREAKING:** `NwcClient` requests cancelled by abort or `close()` now reject with
-  `NwcCancelledError` (`code` `"not-sent"` or `"outcome-unknown"`; an abort carries
-  `signal.reason` as `cause`) instead of rejecting with the bare abort reason or
-  `"client closed"`. `outcome-unknown` means the request may have reached the wallet — a payment
-  must not be retried blindly.
-- **BREAKING:** `Nip46SignerOptions.authTimeoutMs` is removed — an `auth_url` response no longer
-  extends the request deadline; `timeoutMs` must cover the user's out-of-band approval.
-- **BREAKING:** `createFakeNip46Signer` answers a mismatched connect secret with an error rather
-  than `ack`; pass the new `secret` option when the test signer uses one.
-- NIP-46 and NWC error messages no longer interpolate relay-supplied text, connect results, or
-  URLs (`connect result…`, `logout result…`, `ping result…`, `request not accepted…`,
-  `no relay accepted the wallet request` are now fixed strings).
-- **BREAKING:** `@qntx/nostr-wasm` now requires ABI version 5 — an older `nostr_wasm.wasm`
-  artifact fails to instantiate; consumers loading the wasm bytes themselves must ship the
-  rebuilt artifact from this version.
-- NIP-49 error messages no longer echo the input: a corrupted `ncryptsec` drops its scure
-  `cause` (which quoted the input) and the wrong-prefix error is a fixed string.
-
-- **BREAKING:** relay admission — `LoaderContextOptions.pool` and `OutboxFeedOptions.pool` are now
-  `dialer: RelayDialer`; `Nip46Transport` requires an `admit` method and branded
-  `AdmittedRelayUrl` relay parameters; `Gossip` route URLs and `Pool.connectedUrls()` are branded
-  `AdmittedRelayUrl`; the pool's `maxRelays` now defaults to 64 (`Infinity` disables);
-  `publish({ gossip: true })` caps e/a tag relay hints at 3 per event (was 5); untrusted
-  `ws://` and private-host relay URLs are dropped unless `allowInsecure`/`allowPrivateHosts` is set
-  on the Pool/Client — development setups on loopback must now pass both
-  (`allowInsecure: true, allowPrivateHosts: true`). `Client` passes its policy to the `Gossip` it
-  constructs; `pool.setAllowInsecure` afterwards does not change an existing gossip instance.
-- `DmDeps.pool`/`SyncDeps.pool` are now `dialer` (breaking for direct users of those modules).
-
-### Added
-
-- `NwcCancelledError` with `code` `"not-sent" | "outcome-unknown"`.
-- Relay admission: `admitRelayUrls`, `configuredRelayUrls`, `isPrivateRelayHost`,
-  `AdmittedRelayUrl`, `RelayAdmissionPolicy`, `DEFAULT_RELAY_ADMISSION`, `MAX_RELAY_HINTS_PER_SOURCE`
-  (exported from the package root and `@qntx/nostr/relay`); `DEFAULT_MAX_RELAYS`, `Pool.admit`,
-  `Pool.fetchRouted`/`subscribeRouted`, `RelayDialer`, `AdmittedRoutedJob`,
-  `PoolOptions.allowPrivateHosts`, `GossipOptions.admission`.
-
-- `Nip46SignerOptions.onError` for non-fatal protocol violations by the remote signer.
-- `createFakeNip46Signer` options `secret` and `authUrlRepeat`; `AUTH_CREATED_AT_WINDOW_SECONDS`
-  in the testing relay core.
-- `Nip44DecryptOptions` (`{ cache?: boolean }`) — the optional third parameter of
-  `NostrSigner.nip44Decrypt` (additive, not breaking); `CONVERSATION_KEY_CACHE_SIZE`.
-
-### Security
-
-- **BREAKING (F5):** NIP-42 AUTH signing is bounded per connection — a hostile relay can trigger
-  at most 8 signature prompts (or remote-signer round-trips) per connection; concurrent `auth()`
-  calls coalesce onto one follow-up that signs only the latest challenge, and reconnect backoff
-  no longer resets for accept-then-close relays (a connection must stay open 10 s before the
-  backoff restarts). Consumers running automatic AUTH need no action; relays that once could
-  flood a signer now hit `authlimit` instead.
-- **I2:** event verifiers are strict — `Relay`, NIP-47 response matching, and NIP-59 unwrapping
-  now accept an event only when the injected verifier returns exactly `true`. A throw or any
-  non-boolean return kills the verifier (`verifiererror` once) instead of being coerced by
-  truthiness. Consumers with compliant synchronous verifiers need no action; a verifier that
-  (incorrectly) returned a truthy non-boolean now drops events.
-- **F14:** `onEventSeen` fires only for events that matched the subscription filters and passed
-  verification — forged or non-matching EVENT frames no longer reach the callback or the
-  dedupe/pending bookkeeping (which is now FIFO-bounded, closing an unbounded-memory vector).
-  Consumers relying on `onEventSeen` for unverified traffic (none should) must verify themselves.
-- **I3:** `Client.sync` downloads are scoped and capped — batch REQs are the intersection of the
-  sync filter and the batch ids, a direct filter/id guard runs before ingest, at most 10 000 ids
-  are fetched per relay per run, and the remainder is reported in `SyncSummary.deferred`. A
-  relay can no longer push out-of-scope or unlimited events through the sync download path.
-- **I3-sibling:** the NIP-77 responder no longer drops an entire IdList that exceeds the 60 kB
-  frame limit — it truncates like the reference implementation (hoytech/negentropy), so syncing
-  a relay with thousands of divergent events converges instead of reporting zero differences.
-- **F12:** NIP-05, NIP-11, and Blossom HTTP exchanges now run through one bounded implementation:
-  a 10 s deadline covering request, headers, and body (even when the fetch adapter ignores the
-  abort signal), response-size caps enforced before and during body reads, and no unbounded
-  buffering on adapters without a readable stream. A malicious or broken HTTP endpoint can no
-  longer hang the caller forever or exhaust memory with an unbounded response.
-- **F11:** NIP-05 documents are resolved with own-property lookups only — a `constructor`,
-  `__proto__`, or `toString` local part can no longer read prototype-chain values or write to
-  `Object.prototype` through the parsed document.
-- **I5:** Blossom upload/mirror descriptors are validated before acceptance: the SHA-256 must
-  match exactly, the URL must parse, use `https:` (or the server's own protocol for http dev
-  servers), and carry the hash in its path. A server can no longer redirect clients to arbitrary
-  or hash-less URLs through a forged descriptor.
-- **item-12:** error messages in `nips/http.ts`, `nips/nip05.ts`, `nips/nip11.ts`, and
-  `nips/blossom.ts` never interpolate server-controlled text, URLs, or user input — Blossom
-  `x-reason` is carried only as a trimmed, 256-character-capped `HttpError.serverText`, and no
-  error `cause` chains a runtime exception whose text may echo the URL (including userinfo).
-
-### Changed
-
-- **BREAKING:** `BlossomError` no longer carries `status` or server-controlled message text;
-  HTTP failures are `HttpError` (`code`/`status`/`serverText`). Read `HttpError.status` and
-  `HttpError.serverText` instead of `BlossomError.status`/message, and expect `HttpError` with
-  `code` `"timeout" | "too-large" | "bad-status" | "bad-content" | "network"` from Blossom,
-  `fetchRelayInformation`, and NIP-05 plumbing.
-- **BREAKING:** `BlossomUploadError` has a fixed message (`"blossom upload failed on every
-  server"`), no `status`, and its `failures[].error` is `BlossomError | HttpError`. Consumers
-  branching on the old `status` should inspect `failures` entries individually.
-- **BREAKING:** `ManualFetch` adapters no longer need `json()` — responses are decoded by the
-  library; adapters must expose a readable `body` stream or a truthful `content-length` header,
-  because a buffered-only response without a length is rejected as `too-large` (buffering cannot
-  be bounded, e.g. on React Native).
-- **BREAKING:** `Nip11Error` is now only for relay URL/scheme validation, with fixed messages;
-  HTTP failures from `fetchRelayInformation` throw `HttpError` instead.
-- Blossom callers transferring large media or slow networks should pass `timeoutMs` (and
-  `maxBytes` for `getBlob`/`upload`/`uploadToServers`/`mirrorBlob`/`listBlobs`) — the 10 s
-  whole-exchange deadline and the byte caps (1 MiB JSON, 16 MiB blobs) now apply by default.
+- **BREAKING:** an aborted or closed `NwcClient` request rejects with `NwcCancelledError` instead
+  of the bare `signal.reason` / `NwcError("client closed")`. `code` is `"not-sent"` (safe to
+  retry) or `"outcome-unknown"` (the request was handed to the relays — do not retry a payment
+  blindly); the abort reason is the `cause`. Consumer action: catch `NwcCancelledError` and branch
+  on `code`.
+- **BREAKING:** `Nip46SignerOptions.authTimeoutMs` is removed; an `auth_url` reply no longer
+  extends the deadline. Consumer action: size `timeoutMs` to cover the user's out-of-band
+  approval.
+- **BREAKING:** relay URLs from untrusted data are admitted as above. Consumer action for
+  development setups on loopback/LAN relays: set `allowInsecure: true` and `allowPrivateHosts:
+  true` on the `Client`/`Pool` (and `GossipOptions.admission` for a custom `Gossip`).
+  `publish({ gossip: true })` uses at most 3 `e`/`a` hints (was 5).
+- **BREAKING:** `PoolOptions.maxRelays` defaults to `DEFAULT_MAX_RELAYS` (64) instead of no cap;
+  the cap stays soft (only idle non-pinned relays are closed). Pass `Number.POSITIVE_INFINITY` to
+  disable.
+- **BREAKING:** `LoaderContextOptions.pool` and `OutboxFeedOptions.pool` are replaced by
+  `dialer: RelayDialer` (a `Pool` satisfies it); `Nip46Transport` needs `admit(urls, max?)` and
+  takes `AdmittedRelayUrl` relays (a `Pool` satisfies it); `Gossip` routes, `RoutedFilter.perRelay`
+  and `Pool.connectedUrls()` return `AdmittedRelayUrl`.
+- **BREAKING:** HTTP failures of NIP-05/NIP-11/Blossom helpers are `HttpError` with `code`
+  (`timeout`, `too-large`, `bad-status`, `bad-content`, `network`), `status` and capped
+  `serverText`; `BlossomError.status` is removed, `BlossomUploadError` has a fixed message and
+  `failures[].error: BlossomError | HttpError`, and `Nip11Error` covers only URL validation.
+  Consumer action: read `HttpError.status`/`serverText` instead of `BlossomError.status`/`message`.
+- **BREAKING:** the `ManualFetch` adapter contract drops `json()`; an adapter response must expose
+  a readable `body` stream or a truthful `content-length`. Consumer action: pre-buffering
+  adapters (e.g. a React Native egress wrapper) report the buffered length as `content-length`.
+  Large Blossom transfers should pass `timeoutMs` (and `maxBytes` where needed).
+- **BREAKING:** `onEventSeen` (Relay, Pool, Client) fires only for verified, filter-matching
+  EVENTs, including duplicates; duplicates are verified when an `onEventSeen` handler is set.
+- **BREAKING:** `SyncSummary` gains the required field `deferred` (need ids beyond the per-relay
+  cap, picked up by the next run).
+- **BREAKING:** `@qntx/nostr-wasm` requires wasm ABI version 5 (`nostr_wipe` export); an older
+  `nostr_wasm.wasm` is rejected at load. `NOSTR_WASM_INTEGRITY` changes accordingly.
+- **BREAKING:** `createFakeNip46Signer` rejects a `connect` whose secret differs from the new
+  `secret` option, and the fake relay rejects AUTH events outside NIP-42's ten-minute
+  `created_at` window. Consumer action: pass `secret` in tests that connect with one.
 
 ### Added
 
-- `MAX_AUTH_SIGNATURES_PER_CONNECTION` and the `authlimit` event (Relay and Pool) for the
-  per-connection NIP-42 signing budget; `STABLE_CONNECTION_MS` for the reconnect-backoff reset
-  window.
-- `RecentIds` (FIFO-bounded id set) and `RECENT_EVENT_IDS` in `@qntx/nostr/relay`.
-- `SYNC_MAX_NEED_PER_RELAY` and `SyncSummary.deferred` for capped NIP-77 down-syncs.
-- `HttpError`, `HttpErrorCode`, `HTTP_TIMEOUT_MS`, `MAX_JSON_BYTES`, `MAX_BLOB_BYTES`, and
-  `MAX_SERVER_TEXT_CHARS` re-exported from the nip05/nip11/blossom modules; `timeoutMs` options
-  across the NIP-05/NIP-11/Blossom HTTP functions and `maxBytes` on the Blossom data functions.
+- `admitRelayUrls`, `configuredRelayUrls`, `isPrivateRelayHost`, `AdmittedRelayUrl`,
+  `RelayAdmissionPolicy`, `DEFAULT_RELAY_ADMISSION`, `MAX_RELAY_HINTS_PER_SOURCE`; `Pool.admit`,
+  `Pool.fetchRouted`, `Pool.subscribeRouted`, `RelayDialer`, `AdmittedRoutedJob`,
+  `DEFAULT_MAX_RELAYS`, `PoolOptions.allowPrivateHosts`, `GossipOptions.admission`.
+- `authlimit` event on `Relay` and `Pool`; `MAX_AUTH_SIGNATURES_PER_CONNECTION`,
+  `STABLE_CONNECTION_MS`.
+- `NwcCancelledError`; `Nip46SignerOptions.onError`.
+- `HttpError`, `HttpErrorCode`, `HTTP_TIMEOUT_MS`, `MAX_JSON_BYTES`, `MAX_BLOB_BYTES`,
+  `MAX_SERVER_TEXT_CHARS` (from the nip05, nip11 and blossom entries); `timeoutMs` on every
+  NIP-05/NIP-11/Blossom HTTP function and `maxBytes` on the Blossom functions that read a body.
+- `Nip44DecryptOptions` (optional third parameter of `NostrSigner.nip44Decrypt`),
+  `CONVERSATION_KEY_CACHE_SIZE`.
+- `RecentIds`, `RECENT_EVENT_IDS`, `SYNC_MAX_NEED_PER_RELAY`, `SyncSummary.deferred`.
+- Testing: `createFakeNip46Signer` options `secret`, `authUrlRepeat`, `silentMethods`;
+  `FakeRelayOptions.unscopedNegentropy`; `AUTH_CREATED_AT_WINDOW_SECONDS`.
 
 ### Fixed
 
-- A new NIP-42 challenge no longer discards the in-flight AUTH attempt, which previously let a
-  challenge flood multiply concurrent signature requests.
-- Duplicate events are verified per relay before `onEventSeen`/delivery decisions, so a forged
-  copy from one relay can no longer suppress or poison bookkeeping for the authentic copy.
-- NIP-77 batch REQ filters no longer inherit a `limit` that could truncate the requested ids.
+- The NIP-77 responder truncates an IdList that exceeds the frame limit like the reference
+  `reconcileAux` instead of dropping it and fingerprinting the empty tail, so a large divergence
+  converges instead of reconciling to nothing.
 
 ## [0.18.0] - 2026-11-28
 
