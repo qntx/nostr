@@ -336,6 +336,30 @@ describe("FakeRelay matchingLiveSubscribers", () => {
   });
 });
 
+describe("FakeRelay NIP-40 expiry", () => {
+  test("refuses an expired put and never serves it", async () => {
+    const core = new FakeRelayCore("wss://expiry.example");
+    const received: unknown[][] = [];
+    const session = core.connect({
+      send: (data) => received.push(JSON.parse(data) as unknown[]),
+      close: () => {},
+    });
+    const expired = EventBuilder.textNote("expired")
+      .tags([["expiration", "1"]])
+      .createdAt(1)
+      .signWithKeys(Keys.fromSecretKey(SK));
+    core.handleMessage(session, JSON.stringify(["EVENT", expired]));
+    await session.queue;
+    expect(received.at(-1)).toStrictEqual(["OK", expired.id, false, "invalid: event expired"]);
+    core.handleMessage(session, JSON.stringify(["REQ", "sub", { kinds: [1] }]));
+    await session.queue;
+    const eventIds = received
+      .filter((msg) => msg[0] === "EVENT")
+      .map((msg) => (msg[2] as Event).id);
+    expect(eventIds).not.toContain(expired.id);
+  });
+});
+
 describe("FakeRelay NIP-42 auth", () => {
   const keys = Keys.fromSecretKey(SK);
   const authSigner = async (template: EventTemplate): Promise<Event> =>

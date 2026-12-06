@@ -365,6 +365,10 @@ export class FakeRelayCore implements FakeRelay {
           this.#send(session, ["OK", event.id, false, "invalid: malformed event"]);
           return;
         }
+        if (result === "expired") {
+          this.#send(session, ["OK", event.id, false, "invalid: event expired"]);
+          return;
+        }
         if (result === "duplicate") {
           this.#send(session, ["OK", event.id, true, "duplicate: already have this event"]);
           return;

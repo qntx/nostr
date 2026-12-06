@@ -44,7 +44,7 @@ import {
   parseClientMessage,
   parseRelayMessage,
 } from "../../src/core/message.ts";
-import { formatEventAddress, parseEventAddress, Tag } from "../../src/core/tag.ts";
+import { eventExpiration, formatEventAddress, parseEventAddress, Tag } from "../../src/core/tag.ts";
 import { assertHex32, bytesToHex, hexToBytes, isHex32, normalizeURL } from "../../src/core/util.ts";
 
 // Shared vectors also replayed against rust-nostr by crates/interop; regenerate with
@@ -158,12 +158,23 @@ const orderWinnerCases = eventOrderCases.filter(
   (c): c is Extract<EventOrderCase, { op: "winner" }> => c.op === "winner",
 );
 
+const expirationCases = readVector<{ name: string; tags: string[][]; expiration: number | null }>(
+  "expiration.json",
+);
+
 const signedMatchesCases = readVector<{
   unsigned: UnsignedEvent;
   event: Event;
   matches: boolean;
   rust?: boolean;
 }>("event-signed-matches.json");
+
+function expirationExpectation(value: number | null): number | undefined {
+  if (value === null) {
+    return undefined;
+  }
+  return value;
+}
 
 function runTagBuildCase(c: TagBuildCase): ReadonlyArray<string> {
   switch (c.op) {
@@ -494,6 +505,13 @@ describe("vectors/core", () => {
   test("event order: isReplaceableWinner", () => {
     for (const c of orderWinnerCases) {
       expect(isReplaceableWinner(c.candidate, c.incumbent)).toBe(c.wins);
+    }
+  });
+
+  test("event expiration follows NIP-40 parsing rules", () => {
+    for (const c of expirationCases) {
+      const event = { tags: c.tags } as unknown as Event;
+      expect(eventExpiration(event)).toBe(expirationExpectation(c.expiration));
     }
   });
 

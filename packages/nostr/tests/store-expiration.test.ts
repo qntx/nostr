@@ -1,6 +1,3 @@
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
-
 import { afterEach, beforeEach, describe, expect, test, vi } from "vite-plus/test";
 
 import {
@@ -12,35 +9,15 @@ import {
   SqliteEventStore,
 } from "../src/index.ts";
 import type { Event } from "../src/index.ts";
-import { eventExpiration } from "../src/storage/put.ts";
 import { installIdbMock } from "./helpers/idb-mock.ts";
 import type { IdbMock } from "./helpers/idb-mock.ts";
 import { SqliteTestDriver } from "./helpers/sqlite-driver.ts";
 
-type VectorCase = {
-  name: string;
-  tags: string[][];
-  expiration: number | null;
-};
-
-const vectorPath = join(import.meta.dirname, "../../../vectors/store/expiration.json");
-const vector = JSON.parse(readFileSync(vectorPath, "utf8")) as { cases: VectorCase[] };
 const keys = Keys.fromSecretKey("0000000000000000000000000000000000000000000000000000000000000101");
-
-function expirationOrNull(event: Event): number | null {
-  return eventExpiration(event) ?? null;
-}
 
 function note(content: string, createdAt: number, tags: string[][] = []): Event {
   return new EventBuilder(1, content).tags(tags).createdAt(createdAt).signWithKeys(keys);
 }
-
-describe("store expiration vectors", () => {
-  test.each(vector.cases)("eventExpiration matches $name", (testCase) => {
-    const event = note("vector", 1, testCase.tags);
-    expect(expirationOrNull(event)).toBe(testCase.expiration);
-  });
-});
 
 describe("NIP-40 physical expiry", () => {
   let mock: IdbMock;

@@ -165,6 +165,34 @@ impl Event {
         }
     }
 
+    /// Parses the first NIP-40 `expiration` tag that has a value.
+    ///
+    /// The value must be one or more ASCII digits and at most 2^53-1;
+    /// leading zeros are allowed. A malformed or out-of-range first value
+    /// means no expiration, even when a later tag is valid. Expiry is
+    /// inclusive: an event is expired when this timestamp is `<= now`.
+    /// See [NIP-40](https://github.com/nostr-protocol/nips/blob/master/40.md).
+    #[must_use]
+    pub fn expiration(&self) -> Option<Timestamp> {
+        for tag in self.tags() {
+            if tag.name() != "expiration" {
+                continue;
+            }
+            let Some(value) = tag.value() else {
+                continue;
+            };
+            if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+                return None;
+            }
+            return value
+                .parse::<u64>()
+                .ok()
+                .filter(|value| *value <= MAX_SAFE_INTEGER)
+                .map(Timestamp::from_secs);
+        }
+        None
+    }
+
     /// Whether this is the signed form of `unsigned`: `kind`, `content`,
     /// `created_at`, `tags`, and `pubkey` all equal.
     #[must_use]

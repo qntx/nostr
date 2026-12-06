@@ -46,6 +46,7 @@ function emptySummary(): SyncSummary {
     remote: [],
     sent: [],
     received: [],
+    expired: [],
     deferred: [],
     sendFailures: {},
     persistFailures: {},
@@ -60,6 +61,7 @@ function mergeSyncSummary(into: SyncSummary, other: SyncSummary): SyncSummary {
     remote: uniqueIds([...into.remote, ...other.remote]),
     sent: uniqueIds([...into.sent, ...other.sent]),
     received: uniqueIds([...into.received, ...other.received]),
+    expired: uniqueIds([...into.expired, ...other.expired]),
     deferred: uniqueIds([...into.deferred, ...other.deferred]),
     sendFailures,
     persistFailures,
@@ -103,6 +105,7 @@ export async function syncToRelay(
 
   const sent: string[] = [];
   const received: string[] = [];
+  const expired: string[] = [];
   const sendFailures: Record<string, string> = {};
   const persistFailures: Record<string, Error> = {};
   const summary: SyncSummary = {
@@ -110,6 +113,7 @@ export async function syncToRelay(
     remote: need,
     sent,
     received,
+    expired,
     deferred,
     sendFailures,
     persistFailures,
@@ -235,6 +239,10 @@ export async function syncToRelay(
       }
       for (const [j, event] of events.entries()) {
         if (results[j] === "rejected" || results[j] === "invalid") {
+          continue;
+        }
+        if (results[j] === "expired") {
+          expired.push(event.id);
           continue;
         }
         ingestAll(event);

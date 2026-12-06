@@ -43,6 +43,7 @@ export {
   type KnownKind,
   Tag,
   eventAddress,
+  eventExpiration,
   formatEventAddress,
   getDTag,
   isTag,

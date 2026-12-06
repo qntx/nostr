@@ -46,6 +46,7 @@ export {
 export {
   Tag,
   eventAddress,
+  eventExpiration,
   firstTagValue,
   formatEventAddress,
   getDTag,

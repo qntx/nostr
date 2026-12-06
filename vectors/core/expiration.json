@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "capability": "store.expiration",
+  "capability": "core.expiration",
   "source": {
     "kind": "generated",
     "generator": "@qntx/nostr",

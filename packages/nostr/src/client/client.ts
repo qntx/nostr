@@ -397,7 +397,12 @@ export class Client {
         const applied: Event[] = [];
         for (const [i, event] of events.entries()) {
           const result = results[i];
-          if (result === "rejected" || result === "ephemeral" || result === "invalid") {
+          if (
+            result === "rejected" ||
+            result === "ephemeral" ||
+            result === "invalid" ||
+            result === "expired"
+          ) {
             continue;
           }
           this.#ingest(event, undefined, { persist: false });

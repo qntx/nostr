@@ -1,3 +1,4 @@
+import type { Event } from "./event.ts";
 import { isAddressableKind, isReplaceableKind } from "./kind.ts";
 import { isHex32, lowerAscii } from "./util.ts";
 
@@ -80,6 +81,30 @@ export const Tag = {
     return ["k", String(kind)];
   },
 } as const;
+
+const MAX_EXPIRATION = 9_007_199_254_740_991;
+
+/**
+ * NIP-40 expiration from the first `expiration` tag that has a value. The value must be ASCII
+ * digits and at most 2^53-1; malformed or out-of-range values mean no expiration.
+ */
+export function eventExpiration(event: Event): number | undefined {
+  for (const tag of event.tags) {
+    if (tag[0] !== "expiration") {
+      continue;
+    }
+    const { 1: value } = tag;
+    if (value === undefined) {
+      continue;
+    }
+    if (!/^[0-9]+$/.test(value)) {
+      return undefined;
+    }
+    const parsed = Number(value);
+    return parsed <= MAX_EXPIRATION ? parsed : undefined;
+  }
+  return undefined;
+}
 
 /** First tag value with the given name, or undefined when no such tag has a value. */
 export function firstTagValue(tags: ReadonlyArray<Tag>, name: string): string | undefined {

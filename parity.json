@@ -535,7 +535,7 @@
     },
     "vectors": ["vectors/store/filter-plans.json"],
     "rust": {
-      "tests": ["crates/nk-store/src/policy.rs"]
+      "tests": ["crates/nk-store/tests/it/main.rs"]
     }
   },
   {
@@ -546,18 +546,29 @@
     },
     "vectors": ["vectors/store/pending-deletions.json"],
     "rust": {
-      "tests": ["crates/nk-store/src/policy.rs", "crates/nk-store/src/sqlite/mod.rs"]
+      "tests": ["crates/nk-store/tests/it/main.rs"]
     }
   },
   {
-    "id": "store.expiration",
+    "id": "store.sqlite-schema",
     "ts": {
-      "module": "packages/nostr/src/storage/put.ts",
-      "tests": ["packages/nostr/tests/store-expiration.test.ts"]
+      "module": "packages/nostr/src/storage/sqlite.ts",
+      "tests": ["packages/nostr/tests/sqlite-store.test.ts"]
     },
-    "vectors": ["vectors/store/expiration.json"],
+    "vectors": ["vectors/store/sqlite-schema.sql"],
     "rust": {
-      "tests": ["crates/nk-store/src/policy.rs"]
+      "tests": ["crates/nk-store/tests/it/main.rs"]
+    }
+  },
+  {
+    "id": "core.expiration",
+    "ts": {
+      "module": "packages/nostr/src/core/tag.ts",
+      "tests": ["packages/nostr/tests/vectors/core.test.ts"]
+    },
+    "vectors": ["vectors/core/expiration.json"],
+    "rust": {
+      "tests": ["crates/nk-core/tests/it/core.rs"]
     }
   }
 ]
