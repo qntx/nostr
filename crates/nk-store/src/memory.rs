@@ -342,6 +342,9 @@ impl EventStore for MemoryStore {
     }
 
     fn query(&self, filters: &[Filter]) -> Result<Vec<Event>> {
+        for filter in filters {
+            policy::admit_filter(filter)?;
+        }
         let mut seen: HashSet<EventId> = HashSet::new();
         let mut out: Vec<Arc<Event>> = Vec::new();
         for filter in filters {
@@ -356,6 +359,9 @@ impl EventStore for MemoryStore {
     }
 
     fn count(&self, filters: &[Filter]) -> Result<usize> {
+        for filter in filters {
+            policy::admit_filter(filter)?;
+        }
         let mut seen: HashSet<EventId> = HashSet::new();
         for filter in filters {
             seen.extend(self.matches_filter(filter).into_iter().map(|e| e.id()));
@@ -364,6 +370,7 @@ impl EventStore for MemoryStore {
     }
 
     fn negentropy_items(&self, filter: &Filter) -> Result<Vec<NegentropyItem>> {
+        policy::admit_filter(filter)?;
         let mut items: Vec<NegentropyItem> = self
             .matches_filter(filter)
             .into_iter()

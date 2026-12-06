@@ -37,11 +37,11 @@
 mod common;
 
 use nk_core::{
-    Coordinate, Event, EventId, Filter, Kind, SecretKey, SingleLetterTag, Tag, Timestamp,
+    Coordinate, Event, EventId, Filter, Kind, PublicKey, SecretKey, SingleLetterTag, Tag, Timestamp,
 };
 #[cfg(feature = "sqlite")]
 use nk_store::SqliteStore;
-use nk_store::{EventStore, MemoryStore, PutOutcome};
+use nk_store::{Error, EventStore, MemoryStore, PutOutcome};
 
 use common::{addressable, alice, bob, note, replaceable, sign};
 use nk_core::{DeletionTarget, EventBuilder, Keys};
@@ -69,6 +69,16 @@ fn tag_filter(letter: char, values: Vec<String>) -> Filter {
 
 fn ids(events: &[Event]) -> Vec<EventId> {
     events.iter().map(Event::id).collect()
+}
+
+fn assert_filter_too_complex<T>(result: nk_store::Result<T>, label: &str) {
+    match result {
+        Err(Error::FilterTooComplex { plans, max }) => {
+            assert_eq!(plans, 2048, "{label} plan count");
+            assert_eq!(max, 1024, "{label} plan maximum");
+        }
+        _ => panic!("{label}: expected FilterTooComplex"),
+    }
 }
 
 fn deletion(keys: &Keys, targets: Vec<DeletionTarget>, created_at: u64) -> Event {
@@ -545,6 +555,32 @@ fn conformance(store: &impl EventStore) {
     );
     store.clear().unwrap_or_else(|e| panic!("{e}"));
 
+    // "filters compiling to too many statements are refused"
+    let hexes: Vec<String> = (0..501u64).map(|i| format!("{i:064x}")).collect();
+    let byte32 = |i: u64| {
+        let mut bytes = [0u8; 32];
+        bytes[24..].copy_from_slice(&i.to_be_bytes());
+        bytes
+    };
+    let mut complex = Filter::new()
+        .ids((0..501u64).map(|i| EventId::from_bytes(byte32(i))))
+        .expect("ids")
+        .authors((0..501u64).map(|i| PublicKey::from_bytes(byte32(i))))
+        .expect("authors")
+        .kinds((0..501u16).map(Kind::new))
+        .expect("kinds");
+    for letter in ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'] {
+        complex = complex
+            .tag(
+                SingleLetterTag::new(letter).unwrap_or_else(|| panic!("letter")),
+                hexes.clone(),
+            )
+            .expect("tag");
+    }
+    assert_filter_too_complex(store.query(std::slice::from_ref(&complex)), "query");
+    assert_filter_too_complex(store.count(std::slice::from_ref(&complex)), "count");
+    assert_filter_too_complex(store.negentropy_items(&complex), "negentropy");
+
     // "remove deletes by id and tombstones"
     let a = note(&alice(), "a", 1, vec![]);
     store.put(&a).unwrap_or_else(|e| panic!("{e}"));
@@ -727,7 +763,7 @@ fn collect_interop(
         Filter::new()
             .kinds([Kind::new(k)])
             .expect("filter")
-            .authors([nk_core::PublicKey::from_hex(alice_pk).unwrap_or_else(|e| panic!("{e}"))])
+            .authors([PublicKey::from_hex(alice_pk).unwrap_or_else(|e| panic!("{e}"))])
             .expect("filter")
     };
     serde_json::json!({

@@ -9,6 +9,17 @@ A `vX.Y.Z` tag runs `publish-npm.yml` (publishing `packages/nostr`, `packages/no
 
 ## [Unreleased]
 
+### Changed
+
+- **BREAKING:** `EventStore.query`, `count` and `negentropyItems` in the TS `MemoryEventStore`,
+  `IndexedDbEventStore` and `SqliteEventStore` — and `query`, `count` and `negentropy_items` in
+  nk-store's `MemoryStore` and `SqliteStore` — now refuse a filter whose IN-list chunks compile to
+  more than `MAX_FILTER_PLANS` (1024) SQL statements, before any backend operation. Such filters
+  previously executed an unbounded cartesian product of chunked statements. TS throws `StorageError`
+  with the new `readonly code: StorageErrorCode` set to `"filter-too-complex"` (`StorageErrorCode`
+  is exported from `@qntx/nostr/storage`; existing errors default to `"backend"`); nk-store returns
+  the new `Error::FilterTooComplex { plans, max }` variant.
+
 ### Fixed
 
 - `EventStore.query`, `count` and `negentropyItems` in the TS stores — and `query`, `count` and

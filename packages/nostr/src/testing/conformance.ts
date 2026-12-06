@@ -2,6 +2,7 @@ import type { Filter } from "../core/filter.ts";
 import { EventBuilder, Keys } from "../core/index.ts";
 import type { Event } from "../core/index.ts";
 import { nowSeconds } from "../core/util.ts";
+import { StorageError } from "../storage/error.ts";
 import type { EventStore } from "../storage/types.ts";
 
 export { type Filter } from "../core/filter.ts";
@@ -54,6 +55,18 @@ function eq<T>(got: T, want: T, what: string): void {
 
 function ids(events: ReadonlyArray<Event>): string[] {
   return events.map((e) => e.id);
+}
+
+async function assertFilterRefusal(op: () => Promise<unknown>, label: string): Promise<void> {
+  let error: unknown;
+  try {
+    await op();
+  } catch (error_) {
+    error = error_;
+  }
+  if (!(error instanceof StorageError) || error.code !== "filter-too-complex") {
+    fail(`${label}: expected filter-too-complex StorageError, got ${String(error)}`);
+  }
 }
 
 /**
@@ -379,6 +392,28 @@ export const eventStoreConformanceCases: ReadonlyArray<EventStoreConformanceCase
         [...queried].reverse(),
         "negentropy keeps the same newest five ascending",
       );
+    },
+  },
+  {
+    name: "filters compiling to too many statements are refused",
+    async run(store) {
+      const hexes = Array.from({ length: 501 }, (_, i) => i.toString(16).padStart(64, "0"));
+      const filter: Filter = {
+        ids: hexes,
+        authors: hexes,
+        kinds: Array.from({ length: 501 }, (_, i) => i),
+        "#a": hexes,
+        "#b": hexes,
+        "#c": hexes,
+        "#d": hexes,
+        "#e": hexes,
+        "#f": hexes,
+        "#g": hexes,
+        "#h": hexes,
+      };
+      await assertFilterRefusal(async () => store.query([filter]), "query");
+      await assertFilterRefusal(async () => store.count([filter]), "count");
+      await assertFilterRefusal(async () => store.negentropyItems(filter), "negentropy");
     },
   },
   {

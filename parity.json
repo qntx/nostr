@@ -526,5 +526,16 @@
     "rust": {
       "tests": ["crates/nk-core/tests/it/nip47.rs"]
     }
+  },
+  {
+    "id": "store.filter-plans",
+    "ts": {
+      "module": "packages/nostr/src/storage/query.ts",
+      "tests": ["packages/nostr/tests/store-policy.test.ts"]
+    },
+    "vectors": ["vectors/store/filter-plans.json"],
+    "rust": {
+      "tests": ["crates/nk-store/src/policy.rs"]
+    }
   }
 ]

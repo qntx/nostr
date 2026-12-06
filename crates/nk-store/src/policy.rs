@@ -5,12 +5,13 @@
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::hash::Hash;
 use std::ops::Bound;
 use std::str::FromStr;
 
 use nk_core::{Coordinate, Event, EventId, Filter, Kind, PublicKey, Timestamp};
 
-use crate::PutOutcome;
+use crate::{Error, PutOutcome, Result};
 
 /// The addressable coordinate of a replaceable/addressable event; `None`
 /// for regular and ephemeral kinds.
@@ -97,6 +98,62 @@ pub(crate) fn plan_deletion(
         }
     }
     plan
+}
+
+/// Values bound per SQLite `IN (...)` list; below every supported host's
+/// variable limit.
+pub(crate) const IN_CHUNK: usize = 500;
+
+/// Maximum compiled statements admitted for one filter. Chunking is
+/// multiplicative: `k` lists of 501 values compile to `2^k` statements and
+/// lists of 1001 to `3^k`; 729 statements measured 1.4 s in TypeScript and
+/// 5.1 s in Rust. 1024 admits 32×32 chunks (two lists of 16 000 values)
+/// while refusing eleven 501-value lists.
+pub(crate) const MAX_FILTER_PLANS: usize = 1024;
+
+fn chunk_factor<T: Eq + Hash>(values: &[T]) -> usize {
+    values
+        .iter()
+        .collect::<HashSet<_>>()
+        .len()
+        .div_ceil(IN_CHUNK)
+}
+
+/// The saturating number of SQLite statements one filter compiles to: the
+/// product of the 500-value chunk counts of every present list field.
+pub(crate) fn filter_plan_count(filter: &Filter) -> usize {
+    let mut plans = 1usize;
+    let mut multiply = |factor: usize| {
+        plans = plans.saturating_mul(factor);
+    };
+    if let Some(ids) = filter.get_ids() {
+        multiply(chunk_factor(ids));
+    }
+    if let Some(authors) = filter.get_authors() {
+        multiply(chunk_factor(authors));
+    }
+    if let Some(kinds) = filter.get_kinds() {
+        multiply(chunk_factor(kinds));
+    }
+    for letter in filter.tag_letters() {
+        if let Some(values) = filter.tag_values(letter) {
+            multiply(chunk_factor(values));
+        }
+    }
+    plans
+}
+
+/// Admits a filter whose compiled statement count is bounded. This check
+/// precedes the empty-window check and every backend operation.
+pub(crate) fn admit_filter(filter: &Filter) -> Result<()> {
+    let plans = filter_plan_count(filter);
+    if plans > MAX_FILTER_PLANS {
+        return Err(Error::FilterTooComplex {
+            plans,
+            max: MAX_FILTER_PLANS,
+        });
+    }
+    Ok(())
 }
 
 /// A validated non-empty time window. The constructor is the only way to
@@ -280,4 +337,139 @@ pub(crate) fn coordinate_removals(
             replaceable(key).and_then(|(created_at, id)| (created_at <= *until).then_some(id))
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(
+        clippy::panic,
+        clippy::unwrap_used,
+        clippy::indexing_slicing,
+        clippy::cast_possible_truncation,
+        clippy::missing_assert_message,
+        clippy::too_many_lines,
+        clippy::cognitive_complexity,
+        reason = "vector assertions build synthetic filters directly"
+    )]
+
+    use nk_core::{EventId, Kind, PublicKey, SingleLetterTag};
+
+    use super::{Filter, MAX_FILTER_PLANS, filter_plan_count};
+    use crate::{Error, EventStore, MemoryStore};
+
+    fn bytes32(i: u64) -> [u8; 32] {
+        let mut bytes = [0u8; 32];
+        bytes[24..].copy_from_slice(&i.to_be_bytes());
+        bytes
+    }
+
+    fn hex(i: u64) -> String {
+        format!("{i:064x}")
+    }
+
+    fn vector_filter(case: &serde_json::Value) -> Filter {
+        let mut filter = Filter::new();
+        for entry in case["fields"].as_array().unwrap() {
+            let field = entry["field"].as_str().unwrap();
+            let size = entry["size"].as_u64().unwrap();
+            filter = match field {
+                "ids" => filter
+                    .ids((0..size).map(|i| EventId::from_bytes(bytes32(i))))
+                    .unwrap(),
+                "authors" => filter
+                    .authors((0..size).map(|i| PublicKey::from_bytes(bytes32(i))))
+                    .unwrap(),
+                "kinds" => filter
+                    .kinds((0..size).map(|i| Kind::new(u16::try_from(i).unwrap())))
+                    .unwrap(),
+                tag if tag.starts_with('#') && tag.len() == 2 => filter
+                    .tag(
+                        SingleLetterTag::new(tag.as_bytes()[1] as char).unwrap(),
+                        (0..size).map(hex),
+                    )
+                    .unwrap(),
+                _ => panic!("unknown vector field {field}"),
+            };
+        }
+        filter
+    }
+
+    fn vector_cases() -> Vec<serde_json::Value> {
+        serde_json::from_str::<serde_json::Value>(include_str!(
+            "../../../vectors/store/filter-plans.json"
+        ))
+        .unwrap()["cases"]
+            .as_array()
+            .unwrap()
+            .clone()
+    }
+
+    fn assert_refused<T>(result: crate::Result<T>, plans: usize, label: &str) {
+        match result {
+            Err(Error::FilterTooComplex {
+                plans: got,
+                max: MAX_FILTER_PLANS,
+            }) => assert_eq!(got, plans, "{label}"),
+            _ => panic!("{label}: expected FilterTooComplex"),
+        }
+    }
+
+    fn assert_store_refusal(store: &impl EventStore, filter: &Filter, plans: usize, label: &str) {
+        assert_refused(
+            store.query(std::slice::from_ref(filter)),
+            plans,
+            &format!("{label} query"),
+        );
+        assert_refused(
+            store.count(std::slice::from_ref(filter)),
+            plans,
+            &format!("{label} count"),
+        );
+        assert_refused(
+            store.negentropy_items(filter),
+            plans,
+            &format!("{label} negentropy"),
+        );
+    }
+
+    #[test]
+    fn filter_plan_count_vectors() {
+        for case in vector_cases() {
+            let name = case["name"].as_str().unwrap();
+            let got = filter_plan_count(&vector_filter(&case));
+            match &case["plans"] {
+                serde_json::Value::Number(want) => {
+                    assert_eq!(got, want.as_u64().unwrap() as usize, "{name}")
+                }
+                serde_json::Value::String(saturated) if saturated == "saturated" => {
+                    assert_eq!(got, usize::MAX, "{name}")
+                }
+                other => panic!("unexpected plans expectation {other}"),
+            }
+            assert_eq!(
+                got > MAX_FILTER_PLANS,
+                case["refused"].as_bool().unwrap(),
+                "{name} refused",
+            );
+        }
+    }
+
+    #[test]
+    fn stores_refuse_complex_vector_filters() {
+        for case in vector_cases()
+            .into_iter()
+            .filter(|case| case["refused"].as_bool().unwrap())
+        {
+            let name = case["name"].as_str().unwrap();
+            let filter = vector_filter(&case);
+            let plans = filter_plan_count(&filter);
+            let memory = MemoryStore::new();
+            assert_store_refusal(&memory, &filter, plans, &format!("memory {name}"));
+            #[cfg(feature = "sqlite")]
+            {
+                let sqlite = crate::SqliteStore::open_in_memory().unwrap();
+                assert_store_refusal(&sqlite, &filter, plans, &format!("sqlite {name}"));
+            }
+        }
+    }
 }

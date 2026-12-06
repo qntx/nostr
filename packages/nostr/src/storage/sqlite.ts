@@ -12,7 +12,7 @@ import type { DeletionPlan } from "./deletion.ts";
 import { toStorageError } from "./error.ts";
 import { decidePut } from "./put.ts";
 import type { PutDecision, PutLookup } from "./put.ts";
-import { matchesNothing } from "./query.ts";
+import { IN_CHUNK, admitFilter, matchesNothing } from "./query.ts";
 import type { EventStore, NegentropyItem, OutboxBound, PutResult } from "./types.ts";
 
 /** Value bindable to a SQLite statement parameter. */
@@ -66,8 +66,6 @@ export type SqlDriver = {
   transaction: <T>(fn: (tx: SqlDriver) => Promise<T>) => Promise<T>;
 };
 
-/** Bound values per `IN (...)` list; stays below every host's variable limit. */
-const IN_CHUNK = 500;
 // Bump on any schema change: a database whose user_version does not match is
 // dropped and recreated, not migrated (the stores are caches of relay data).
 const SCHEMA_VERSION = 3;
@@ -542,6 +540,9 @@ export class SqliteEventStore implements EventStore {
 
   async query(filters: ReadonlyArray<Filter>): Promise<Event[]> {
     try {
+      for (const filter of filters) {
+        admitFilter(filter);
+      }
       const perFilter: Event[][] = [];
       for (const filter of filters) {
         perFilter.push(await this.#filterRows(filter, "*"));
@@ -565,6 +566,9 @@ export class SqliteEventStore implements EventStore {
 
   async count(filters: ReadonlyArray<Filter>): Promise<number> {
     try {
+      for (const filter of filters) {
+        admitFilter(filter);
+      }
       const perFilter: NegentropyItem[][] = [];
       for (const filter of filters) {
         perFilter.push(await this.#filterRows(filter, "id, created_at"));
@@ -583,6 +587,7 @@ export class SqliteEventStore implements EventStore {
 
   async negentropyItems(filter: Filter): Promise<NegentropyItem[]> {
     try {
+      admitFilter(filter);
       const items = await this.#filterRows(filter, "id, created_at");
       return [...items].sort(itemCompare);
     } catch (error) {

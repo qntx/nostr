@@ -39,6 +39,7 @@ import type {
   Tombstone,
 } from "./idb-types.ts";
 import { decidePut, outboxBoundKey } from "./put.ts";
+import { admitFilter } from "./query.ts";
 import type { EventStore, NegentropyItem, OutboxBound, PutResult } from "./types.ts";
 
 /** Options for {@link IndexedDbEventStore}. */
@@ -355,6 +356,9 @@ export class IndexedDbEventStore implements EventStore {
   }
 
   async query(filters: ReadonlyArray<Filter>): Promise<Event[]> {
+    for (const filter of filters) {
+      admitFilter(filter);
+    }
     const canonical = filters.map(canonicalizeFilter);
     const db = await this.#ensure();
     const tx = db.transaction([EVENTS, TAG_REFS], "readonly");
@@ -377,6 +381,9 @@ export class IndexedDbEventStore implements EventStore {
   }
 
   async count(filters: ReadonlyArray<Filter>): Promise<number> {
+    for (const filter of filters) {
+      admitFilter(filter);
+    }
     const canonical = filters.map(canonicalizeFilter);
     const db = await this.#ensure();
     const tx = db.transaction([EVENTS, TAG_REFS], "readonly");
@@ -397,6 +404,7 @@ export class IndexedDbEventStore implements EventStore {
   }
 
   async negentropyItems(filter: Filter): Promise<NegentropyItem[]> {
+    admitFilter(filter);
     const canonical = canonicalizeFilter(filter);
     const db = await this.#ensure();
     const tx = db.transaction([EVENTS, TAG_REFS], "readonly");

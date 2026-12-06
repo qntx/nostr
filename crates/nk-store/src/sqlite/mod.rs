@@ -19,9 +19,6 @@ use crate::policy::{self, DeletionPlan, DeletionState};
 use crate::{BackendError, Error, EventStore, NegentropyItem, PutOutcome, Result};
 use schema::{DROP_SQL, SCHEMA_SQL, SCHEMA_VERSION};
 
-/// `IN` list chunk size — the reference `IN_CHUNK`.
-const IN_CHUNK: usize = 500;
-
 /// `Timestamp` → the SQLite INTEGER bound value; the column is `i64`.
 fn ts_to_i64(ts: Timestamp) -> i64 {
     i64::try_from(ts.as_secs()).unwrap_or(i64::MAX)
@@ -95,7 +92,7 @@ fn backend(error: rusqlite::Error) -> Error {
 
 /// Splits `values` into `IN_CHUNK`-sized chunks.
 fn chunk<T>(values: &[T]) -> Vec<&[T]> {
-    values.chunks(IN_CHUNK).collect()
+    values.chunks(policy::IN_CHUNK).collect()
 }
 
 /// `column IN (?, …)` for `count` placeholders.
@@ -775,6 +772,9 @@ impl EventStore for SqliteStore {
     }
 
     fn query(&self, filters: &[Filter]) -> Result<Vec<Event>> {
+        for filter in filters {
+            policy::admit_filter(filter)?;
+        }
         let conn = self
             .conn
             .lock()
@@ -793,6 +793,9 @@ impl EventStore for SqliteStore {
     }
 
     fn count(&self, filters: &[Filter]) -> Result<usize> {
+        for filter in filters {
+            policy::admit_filter(filter)?;
+        }
         let conn = self
             .conn
             .lock()
@@ -809,6 +812,7 @@ impl EventStore for SqliteStore {
     }
 
     fn negentropy_items(&self, filter: &Filter) -> Result<Vec<NegentropyItem>> {
+        policy::admit_filter(filter)?;
         let conn = self
             .conn
             .lock()

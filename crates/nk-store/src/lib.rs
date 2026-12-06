@@ -115,14 +115,16 @@ pub trait EventStore: Send + Sync {
     ///
     /// # Errors
     ///
-    /// [`Error::Backend`] on a backend failure.
+    /// [`Error::FilterTooComplex`] when a filter compiles to too many SQL
+    /// statements; [`Error::Backend`] on a backend failure.
     fn query(&self, filters: &[Filter]) -> Result<Vec<Event>>;
 
     /// Same cardinality as [`EventStore::query`], without materializing.
     ///
     /// # Errors
     ///
-    /// [`Error::Backend`] on a backend failure.
+    /// [`Error::FilterTooComplex`] when a filter compiles to too many SQL
+    /// statements; [`Error::Backend`] on a backend failure.
     fn count(&self, filters: &[Filter]) -> Result<usize>;
 
     /// `(created_at, id)` pairs for one filter — its `limit` keeps the
@@ -131,7 +133,8 @@ pub trait EventStore: Send + Sync {
     ///
     /// # Errors
     ///
-    /// [`Error::Backend`] on a backend failure.
+    /// [`Error::FilterTooComplex`] when `filter` compiles to too many SQL
+    /// statements; [`Error::Backend`] on a backend failure.
     fn negentropy_items(&self, filter: &Filter) -> Result<Vec<NegentropyItem>>;
 
     /// Deletes and tombstones `ids` (local NIP-09). Returns how many of them

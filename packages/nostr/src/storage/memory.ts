@@ -2,6 +2,7 @@ import type { Event } from "../core/event.ts";
 import type { Filter } from "../core/filter.ts";
 import { nowSeconds } from "../core/util.ts";
 import { MemoryIndex } from "./memory-index.ts";
+import { admitFilter } from "./query.ts";
 import type { EventStore, NegentropyItem, OutboxBound, PutResult } from "./types.ts";
 
 /** In-memory event store: async {@link EventStore} facade over the synchronous {@link MemoryIndex}. */
@@ -39,14 +40,21 @@ export class MemoryEventStore implements EventStore {
   }
 
   async query(filters: ReadonlyArray<Filter>): Promise<Event[]> {
+    for (const filter of filters) {
+      admitFilter(filter);
+    }
     return this.#index.query(filters);
   }
 
   async count(filters: ReadonlyArray<Filter>): Promise<number> {
+    for (const filter of filters) {
+      admitFilter(filter);
+    }
     return this.#index.count(filters);
   }
 
   async negentropyItems(filter: Filter): Promise<NegentropyItem[]> {
+    admitFilter(filter);
     return this.#index.negentropyItems(filter);
   }
 

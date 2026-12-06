@@ -43,11 +43,16 @@ export type EventStore = {
    * `since`/`until` window matches nothing.
    */
   query: (filters: ReadonlyArray<Filter>) => Promise<Event[]>;
-  /** Unique events matching `filters` (same cardinality as {@link query}). */
+  /**
+   * Unique events matching `filters` (same cardinality as {@link query}), with the same
+   * `"filter-too-complex"` admission error.
+   */
   count: (filters: ReadonlyArray<Filter>) => Promise<number>;
   /**
    * Matching `{ id, created_at }` for one filter, sorted created_at asc then id. Does not allocate
-   * an `Event[]`. `limit: 0` or an empty inclusive `since`/`until` window yields an empty array.
+   * an `Event[]`. `limit: 0` or an empty inclusive `since`/`until` window yields an empty array. A
+   * filter whose IN-list chunks compile to too many SQL statements rejects with `StorageError` code
+   * `"filter-too-complex"`.
    */
   negentropyItems: (filter: Filter) => Promise<NegentropyItem[]>;
   getOutboxBound: (pubkey: string, kind: number) => Promise<OutboxBound | undefined>;
