@@ -326,3 +326,42 @@ describe("nip27 parseContent", () => {
     expect(parseContent(c.content, c.opts)).toStrictEqual(c.want);
   });
 });
+
+function bestOf3(content: string): number {
+  let best = Number.POSITIVE_INFINITY;
+  for (let i = 0; i < 3; i++) {
+    const t0 = performance.now();
+    parseContent(content);
+    best = Math.min(best, performance.now() - t0);
+  }
+  return best;
+}
+
+describe("nip27 parseContent scaling", () => {
+  test.each([
+    {
+      name: "trailing closers",
+      build: (n: number) => `https://a.com/${")".repeat(n)}`,
+    },
+    {
+      name: "repeated http scheme",
+      build: (n: number) => "http://".repeat(n),
+    },
+    {
+      name: "repeated http query",
+      build: (n: number) => "http://a?".repeat(n),
+    },
+    {
+      name: "repeated http query with closer tail",
+      build: (n: number) => `${"http://a?".repeat(n)};?)`,
+    },
+  ])(
+    "$name grows linearly",
+    ({ build }) => {
+      const small = bestOf3(build(8000));
+      const large = bestOf3(build(64_000));
+      expect(large / small).toBeLessThan(24);
+    },
+    60_000,
+  );
+});

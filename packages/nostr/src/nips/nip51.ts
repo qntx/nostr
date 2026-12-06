@@ -12,10 +12,10 @@ import { Kind } from "../core/kind.ts";
 import { firstTagValue, getDTag, isTag, Tag } from "../core/tag.ts";
 import {
   assertHex32,
-  containsLoneSurrogate,
   isHex32,
   normalizeRelayUrls,
   lowerAscii,
+  hasLoneSurrogateJson,
 } from "../core/util.ts";
 
 /**
@@ -177,13 +177,13 @@ export async function decryptPrivateTags(
   let parsed: unknown;
   try {
     parsed = JSON.parse(plaintext);
-  } catch (error) {
-    throw new EventValidationError("invalid NIP-51 private tags", { cause: error });
+  } catch {
+    throw new EventValidationError("invalid NIP-51 private tags");
   }
   // Scan the parsed value before the shape check: `JSON.parse` accepts lone
   // surrogates via `\ud800`-style escapes while serde_json rejects them, so
   // both sides must agree on the invalid-tags error (N10).
-  if (containsLoneSurrogate(parsed) || !Array.isArray(parsed) || !parsed.every(isTag)) {
+  if (hasLoneSurrogateJson(plaintext, parsed) || !Array.isArray(parsed) || !parsed.every(isTag)) {
     throw new EventValidationError("invalid NIP-51 private tags");
   }
   return parsed;

@@ -27,10 +27,8 @@ export function randomBytes(length: number): Uint8Array {
 export function hexToBytes(hex: string): Uint8Array {
   try {
     return nobleHexToBytes(hex);
-  } catch (error) {
-    throw new HexError(`invalid hex string of length ${hex.length}`, {
-      cause: error,
-    });
+  } catch {
+    throw new HexError(`invalid hex string of length ${hex.length}`);
   }
 }
 
@@ -163,7 +161,7 @@ export function normalizeURL(url: string): string {
       p.protocol = "wss:";
     }
     if (p.protocol !== "ws:" && p.protocol !== "wss:") {
-      throw new UrlError(`unsupported relay URL scheme: ${p.protocol}`);
+      throw new UrlError("unsupported relay URL scheme");
     }
     p.pathname = p.pathname.replaceAll(/\/+/g, "/");
     if (p.pathname.endsWith("/") && p.pathname.length > 1) {
@@ -179,9 +177,7 @@ export function normalizeURL(url: string): string {
     if (error instanceof UrlError) {
       throw error;
     }
-    throw new UrlError(`invalid URL: ${url}`, {
-      cause: error,
-    });
+    throw new UrlError("invalid URL");
   }
 }
 
@@ -202,4 +198,48 @@ export function normalizeRelayUrls(urls: Iterable<string>): string[] {
     }
   }
   return [...seen];
+}
+
+// `isWellFormed` is es2024 — lib is es2023, so the method is typed through
+// this local shape and detected once at module load (Hermes may lack it).
+// Reflect access keeps this free of type assertions on the es2023 lib type;
+// the method is held directly and invoked with `.call` — no per-call closure
+// allocation or Reflect round trip.
+const maybeWellFormed: unknown = Reflect.get(String.prototype, "isWellFormed");
+const isWellFormedMethod = (value: unknown): value is (this: string) => boolean =>
+  typeof value === "function";
+const nativeIsWellFormed: ((this: string) => boolean) | undefined = isWellFormedMethod(
+  maybeWellFormed,
+)
+  ? maybeWellFormed
+  : undefined;
+
+/**
+ * True when the raw JSON text carries an unpaired UTF-16 surrogate — literal or as a `\uXXXX`
+ * escape — anywhere in the document. Exact on every branch:
+ *
+ * - No `\u` in the raw text: no escape can decode to a surrogate, so a lone surrogate can only be a
+ *   literal code unit — the native `isWellFormed` scan decides it exactly.
+ * - `\u` present but no `\uD`/`\ud` introducer: escapes cannot spell a surrogate either, so the same
+ *   literal scan still decides.
+ * - Otherwise the parsed value is scanned with {@link containsLoneSurrogate}: after `JSON.parse` the
+ *   literal and escaped forms are indistinguishable code units, while `\\ud800` (an escaped
+ *   backslash) never decodes to a surrogate and is correctly ignored.
+ *
+ * Measured fastest of the exact variants: `includes` + direct `isWellFormed` calls beat a regex
+ * introducer scan, a combined regex over the raw text, and a deep scan with per-string native
+ * checks (object-walk overhead dominates).
+ */
+export function hasLoneSurrogateJson(raw: string, parsed: unknown): boolean {
+  if (nativeIsWellFormed !== undefined) {
+    if (!raw.includes(String.raw`\u`)) {
+      return !nativeIsWellFormed.call(raw);
+    }
+    if (!/\\u[dD]/.test(raw)) {
+      return !nativeIsWellFormed.call(raw);
+    }
+  } else if (!/\\u[dD]/.test(raw)) {
+    return hasLoneSurrogate(raw);
+  }
+  return containsLoneSurrogate(parsed);
 }

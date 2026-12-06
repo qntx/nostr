@@ -666,6 +666,7 @@ fn decrypt_layer(ciphertext: &str, recipient: &Keys, peer: &PublicKey) -> Result
 /// JSON` parse failures) from well-formed JSON of the wrong shape
 /// (event-shape validation failure) — the same split as nip98.
 fn parse_event_json(json: &str, shape_message: &'static str) -> Result<Event> {
+    crate::json::check_surrogates(json).map_err(Error::Json)?;
     serde_json::from_str(json).map_err(|e| {
         if matches!(
             e.classify(),

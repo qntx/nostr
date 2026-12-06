@@ -33,6 +33,7 @@ mod common;
 mod core;
 mod diff;
 mod ecdh;
+mod errors;
 mod nip05;
 mod nip10;
 mod nip11;

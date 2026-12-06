@@ -107,48 +107,44 @@ impl Kind {
         self.0
     }
 
-    /// `kind < 10000` except the replaceable 0 and 3 — the NIP-01
-    /// definition, which leaves kinds 40000+ non-"regular" even though they
-    /// are stored like regular events (see [`Kind::class`]).
+    /// Stored like a regular event: everything outside the replaceable,
+    /// ephemeral and addressable ranges, including kinds 40000+.
     #[must_use]
     pub const fn is_regular(self) -> bool {
-        self.0 < 10000 && self.0 != 0 && self.0 != 3
+        matches!(self.class(), KindClass::Regular)
     }
 
     /// Replaceable: latest per (pubkey, kind) wins.
     #[must_use]
     pub const fn is_replaceable(self) -> bool {
-        let k = self.0;
-        k == 0 || k == 3 || (k >= 10000 && k < 20000)
+        matches!(self.class(), KindClass::Replaceable)
     }
 
     /// Ephemeral: not expected to be stored.
     #[must_use]
     pub const fn is_ephemeral(self) -> bool {
-        let k = self.0;
-        k >= 20000 && k < 30000
+        matches!(self.class(), KindClass::Ephemeral)
     }
 
     /// Addressable (parameterized replaceable): latest per (pubkey, kind,
     /// d-tag) wins.
     #[must_use]
     pub const fn is_addressable(self) -> bool {
-        let k = self.0;
-        k >= 30000 && k < 40000
+        matches!(self.class(), KindClass::Addressable)
     }
 
-    /// The kind's NIP-01 storage class.
-    ///
-    /// Kinds 40000+ are not "regular" per [`Kind::is_regular`], but relays
-    /// store them like regular events, so they classify as
-    /// [`KindClass::Regular`] anyway.
+    /// The kind's NIP-01 storage class, decided by the ranges alone:
+    /// replaceable 0, 3, 10000-19999; ephemeral 20000-29999; addressable
+    /// 30000-39999; everything else (including kinds 40000+) is stored like
+    /// a regular event.
     #[must_use]
     pub const fn class(self) -> KindClass {
-        if self.is_replaceable() {
+        let k = self.0;
+        if k == 0 || k == 3 || (k >= 10000 && k < 20000) {
             KindClass::Replaceable
-        } else if self.is_ephemeral() {
+        } else if k >= 20000 && k < 30000 {
             KindClass::Ephemeral
-        } else if self.is_addressable() {
+        } else if k >= 30000 && k < 40000 {
             KindClass::Addressable
         } else {
             KindClass::Regular
@@ -209,10 +205,27 @@ mod tests {
     }
 
     #[test]
-    fn undefined_ranges_are_regular_in_class_but_not_is_regular() {
-        let parameterized = Kind::new(40000);
-        assert!(!parameterized.is_regular());
-        assert_eq!(parameterized.class(), KindClass::Regular);
+    fn kinds_above_39999_are_regular() {
+        assert!(Kind::from(40000).is_regular());
+        assert!(Kind::from(65535).is_regular());
+    }
+
+    #[test]
+    fn every_kind_has_exactly_one_class_matching_its_predicate() {
+        for value in 0..=u16::MAX {
+            let kind = Kind::new(value);
+            let hits = [
+                (kind.is_regular(), KindClass::Regular),
+                (kind.is_replaceable(), KindClass::Replaceable),
+                (kind.is_ephemeral(), KindClass::Ephemeral),
+                (kind.is_addressable(), KindClass::Addressable),
+            ]
+            .into_iter()
+            .filter(|(hit, _)| *hit)
+            .map(|(_, class)| class)
+            .collect::<alloc::vec::Vec<_>>();
+            assert_eq!(hits, alloc::vec![kind.class()], "kind {value}");
+        }
     }
 
     #[test]

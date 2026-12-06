@@ -4,7 +4,7 @@
   "source": {
     "kind": "generated",
     "generator": "@qntx/nostr",
-    "version": "0.16.0",
+    "version": "0.18.0",
     "cross_check": null
   },
   "cases": [
@@ -110,6 +110,18 @@
     {
       "raw": "[\"NEG-CLOSE\",\"s\",\"x\"]",
       "encoded": "[\"NEG-CLOSE\",\"s\"]"
+    },
+    {
+      "raw": "[\"REQ\",\"s\",{\"kinds\":[1],\"x\":\"\\ud800\"}]",
+      "error": "MessageError"
+    },
+    {
+      "raw": "[\"REQ\",\"s\",{\"#t\":[\"\\ud800\"]}]",
+      "error": "MessageError"
+    },
+    {
+      "raw": "[\"REQ\",\"s\",{\"search\":\"\\ud800\"}]",
+      "error": "MessageError"
     },
     {
       "raw": "not json",

@@ -4,9 +4,13 @@
 //! The wire profile: integers are plain JSON integers in
 //! `0..=2^53-1` (`1e3`, `1.0`, `-0` and negative spellings are rejected —
 //! `serde_json` itself reports them as floats or negatives), object keys
-//! are unique, and unknown fields are ignored.
+//! are unique, unknown fields are ignored, and an unpaired UTF-16
+//! surrogate — only expressible as a `\uXXXX` escape, since `&str`
+//! cannot hold a literal one — invalidates the whole text
+//! ([`JsonErrorKind::LoneSurrogate`]) before the parser runs.
 
 use alloc::borrow::Cow;
+use alloc::collections::BTreeSet;
 use alloc::vec::Vec;
 use core::fmt;
 
@@ -17,28 +21,160 @@ use crate::event::{Tag, Tags};
 use crate::limits::MAX_SAFE_INTEGER;
 
 /// A `serde_json` parse/validation failure, wrapped so no `serde_json`
-/// type leaks into the public API.
+/// type — and no input text — leaks into the public API.
 ///
-/// `Display` and [`core::error::Error::source`] both render the underlying
-/// parser message, which names the offending field.
-#[derive(Debug)]
-pub struct JsonError(serde_json::Error);
+/// `serde_json` messages quote input values, so only the category and
+/// position are kept; the message is dropped.
+#[derive(Debug, Clone, Copy)]
+pub struct JsonError {
+    kind: JsonErrorKind,
+    line: usize,
+    column: usize,
+}
+
+impl JsonError {
+    /// The failure category.
+    #[must_use]
+    pub const fn kind(&self) -> JsonErrorKind {
+        self.kind
+    }
+
+    /// The 1-based line of the failure.
+    #[must_use]
+    pub const fn line(&self) -> usize {
+        self.line
+    }
+
+    /// The 1-based column of the failure.
+    #[must_use]
+    pub const fn column(&self) -> usize {
+        self.column
+    }
+}
+
+/// The failure category of a [`JsonError`].
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JsonErrorKind {
+    /// The input is not valid JSON.
+    Syntax,
+    /// The JSON is valid but does not fit the target type.
+    Data,
+    /// The input ended mid-value.
+    Eof,
+    /// A `\uXXXX` escape decodes to an unpaired UTF-16 surrogate.
+    LoneSurrogate,
+}
 
 impl fmt::Display for JsonError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(f)
+        let kind = match self.kind {
+            JsonErrorKind::Syntax => "syntax error",
+            JsonErrorKind::Data => "data error",
+            JsonErrorKind::Eof => "end of input",
+            JsonErrorKind::LoneSurrogate => "lone surrogate escape",
+        };
+        if self.line == 0 {
+            write!(f, "invalid JSON ({kind})")
+        } else {
+            write!(
+                f,
+                "invalid JSON ({kind}) at line {}, column {}",
+                self.line, self.column
+            )
+        }
     }
 }
 
-impl core::error::Error for JsonError {
-    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
-        Some(&self.0)
-    }
-}
+impl core::error::Error for JsonError {}
 
 impl From<serde_json::Error> for JsonError {
     fn from(error: serde_json::Error) -> Self {
-        Self(error)
+        use serde_json::error::Category;
+        let kind = match error.classify() {
+            Category::Syntax => JsonErrorKind::Syntax,
+            Category::Eof => JsonErrorKind::Eof,
+            // `Io` cannot occur for in-memory input.
+            Category::Data | Category::Io => JsonErrorKind::Data,
+        };
+        Self {
+            kind,
+            line: error.line(),
+            column: error.column(),
+        }
+    }
+}
+
+/// Rejects the raw text when any `\uXXXX` escape decodes to an unpaired
+/// UTF-16 surrogate. Literal lone surrogates cannot exist in `&str`, so
+/// only escapes matter. Runs before serde so every text entry point fails
+/// with [`JsonErrorKind::LoneSurrogate`] consistently — including ignored
+/// members, which serde decodes through `IgnoredAny` without decoding
+/// escapes.
+pub(crate) fn check_surrogates(raw: &str) -> Result<()> {
+    let mut index = 0;
+    while let Some(offset) = raw[index..].find('\\') {
+        index += offset;
+        let step = scan_escape(raw.as_bytes(), index).map_err(|()| surrogate_error(raw, index))?;
+        index += step;
+    }
+    Ok(())
+}
+
+/// The length of the escape sequence at `index` (a `\\`), erroring when it
+/// decodes to an unpaired surrogate.
+fn scan_escape(bytes: &[u8], index: usize) -> core::result::Result<usize, ()> {
+    if bytes.get(index + 1) != Some(&b'u') {
+        // `\\`-escaped backslashes and every other escape skip two bytes —
+        // `\\ud800` never decodes to a surrogate.
+        return Ok(2);
+    }
+    let Some(unit) = hex4(bytes, index + 2) else {
+        // Malformed escape — the parser reports it.
+        return Ok(2);
+    };
+    if (0xD800..=0xDBFF).contains(&unit) {
+        // A high surrogate must be immediately followed by a low-surrogate
+        // escape, consumed with it.
+        return if is_low_escape(bytes, index + 6) {
+            Ok(12)
+        } else {
+            Err(())
+        };
+    }
+    if (0xDC00..=0xDFFF).contains(&unit) {
+        return Err(());
+    }
+    Ok(6)
+}
+
+fn hex4(bytes: &[u8], start: usize) -> Option<u16> {
+    let mut unit: u16 = 0;
+    for i in 0..4 {
+        let byte = *bytes.get(start + i)?;
+        let digit = u8::try_from((byte as char).to_digit(16)?).ok()?;
+        unit = (unit << 4) | u16::from(digit);
+    }
+    Some(unit)
+}
+
+fn is_low_escape(bytes: &[u8], index: usize) -> bool {
+    bytes.get(index) == Some(&b'\\')
+        && bytes.get(index + 1) == Some(&b'u')
+        && hex4(bytes, index + 2).is_some_and(|low| (0xDC00..=0xDFFF).contains(&low))
+}
+
+fn surrogate_error(raw: &str, index: usize) -> JsonError {
+    let prefix = &raw[..index];
+    let line = prefix.bytes().filter(|byte| *byte == b'\n').count() + 1;
+    let column = prefix
+        .rsplit('\n')
+        .next()
+        .map_or(index + 1, |tail| tail.len() + 1);
+    JsonError {
+        kind: JsonErrorKind::LoneSurrogate,
+        line,
+        column,
     }
 }
 
@@ -46,15 +182,15 @@ impl From<serde_json::Error> for JsonError {
 pub(crate) type Result<T> = core::result::Result<T, JsonError>;
 
 /// Records `key` in `seen`, failing on a duplicate object key — known and
-/// unknown keys share the one set (objects have unique keys).
+/// unknown keys share the one set (objects have unique keys). The set is a
+/// `BTreeSet` so duplicate detection stays linear-log in the key count.
 pub(crate) fn unique_key<'de, E: DeError>(
-    seen: &mut Vec<Cow<'de, str>>,
+    seen: &mut BTreeSet<Cow<'de, str>>,
     key: Cow<'de, str>,
 ) -> core::result::Result<(), E> {
-    if seen.contains(&key) {
-        return Err(E::custom(alloc::format!("duplicate key `{key}`")));
+    if !seen.insert(key) {
+        return Err(E::custom("duplicate key"));
     }
-    seen.push(key);
     Ok(())
 }
 
@@ -186,7 +322,7 @@ impl<'de> Deserialize<'de> for WireTags {
 /// is read (unique keys only; the error fires on the key, not the value).
 pub(crate) fn next_key<'de, M: MapAccess<'de>>(
     map: &mut M,
-    seen: &mut Vec<Cow<'de, str>>,
+    seen: &mut BTreeSet<Cow<'de, str>>,
 ) -> core::result::Result<Option<Cow<'de, str>>, M::Error> {
     match map.next_key::<Cow<'de, str>>()? {
         Some(key) => {
@@ -199,7 +335,7 @@ pub(crate) fn next_key<'de, M: MapAccess<'de>>(
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used, reason = "tests fail by panicking")]
+    use super::JsonErrorKind;
 
     use alloc::string::ToString;
 
@@ -239,12 +375,13 @@ mod tests {
     }
 
     #[test]
-    fn json_error_displays_and_sources_serde() {
+    fn json_error_reports_kind_and_position_only() {
         let error = serde_json::from_str::<u64>("\"x\"")
-            .map_err(JsonError)
+            .map_err(JsonError::from)
             .unwrap_err();
-        let text = error.to_string();
-        assert_ne!(text.len(), 0);
-        assert!(core::error::Error::source(&error).is_some());
+        assert_eq!(error.kind(), JsonErrorKind::Data);
+        assert!(error.to_string().starts_with("invalid JSON (data error)"));
+        assert!(!error.to_string().contains('x'));
+        assert!(core::error::Error::source(&error).is_none());
     }
 }

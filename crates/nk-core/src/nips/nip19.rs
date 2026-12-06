@@ -9,7 +9,6 @@
 //!
 //! @see <https://github.com/nostr-protocol/nips/blob/master/19.md>
 
-use alloc::borrow::ToOwned;
 use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -18,7 +17,7 @@ use core::fmt;
 use core::str::FromStr;
 
 use crate::{EventId, Kind, PublicKey, SecretKey};
-use bech32::primitives::decode::{CheckedHrpstring, CheckedHrpstringError};
+use bech32::primitives::decode::CheckedHrpstring;
 use bech32::{ByteIterExt, Checksum, Fe32, Fe32IterExt, Fe1024, Hrp};
 use zeroize::Zeroizing;
 
@@ -78,18 +77,15 @@ pub enum Error {
         len: usize,
     },
     /// The human-readable prefix is not a NIP-19 prefix.
-    #[error("unknown bech32 prefix {prefix}")]
-    UnknownPrefix {
-        /// The unrecognized prefix.
-        prefix: String,
-    },
+    #[error("unknown bech32 prefix")]
+    UnknownPrefix,
     /// The string carries a different NIP-19 prefix than required.
     #[error("expected a {expected} string, got {found}")]
     UnexpectedPrefix {
         /// The required prefix.
         expected: &'static str,
-        /// The prefix that was found.
-        found: String,
+        /// The prefix that was found — always a known NIP-19 prefix.
+        found: &'static str,
     },
     /// A payload is not the required byte length.
     #[error("invalid length: expected {expected} bytes, got {found}")]
@@ -128,13 +124,16 @@ pub enum Error {
     },
 }
 
-/// The decode failure inside [`Error::Bech32`]: a checksum/format error
-/// from the `bech32` crate or the non-canonical-padding check NIP-19 adds
-/// on top.
-#[derive(Debug)]
+/// The decode failure inside [`Error::Bech32`].
+///
+/// A checksum/format error or the non-canonical-padding check NIP-19
+/// adds on top. Carries no input text — the `bech32` crate's error chain
+/// cannot be shown to be
+/// input-free at every depth, so it is dropped.
+#[derive(Debug, Clone, Copy)]
 pub enum DecodeError {
     /// Bech32 encoding/decoding failure.
-    Bech32(CheckedHrpstringError),
+    Bech32,
     /// Non-canonical or invalid padding.
     Padding,
 }
@@ -142,7 +141,7 @@ pub enum DecodeError {
 impl fmt::Display for DecodeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Bech32(error) => fmt::Display::fmt(error, f),
+            Self::Bech32 => f.write_str("invalid bech32"),
             Self::Padding => f.write_str("non-zero padding in bech32 payload"),
         }
     }
@@ -173,16 +172,26 @@ fn encode_bech32_tlv(hrp: Hrp, data: &[u8]) -> Result<String, Error> {
 /// Parses and checksum-verifies `code`, returning the hrp and payload bytes.
 /// Fails on any format, checksum, or canonical-padding violation.
 pub(crate) fn decode_bech32(code: &str) -> Result<(Hrp, Vec<u8>), DecodeError> {
-    let checked = CheckedHrpstring::new::<Nip19Bech32>(code).map_err(DecodeError::Bech32)?;
-    let fes: Vec<Fe32> = checked.fe32_iter().collect();
+    let checked = CheckedHrpstring::new::<Nip19Bech32>(code).map_err(|_| DecodeError::Bech32)?;
+    // `Fe32` is a foreign type without `Zeroize`, so the working vector
+    // holds the field values as bytes inside a `Zeroizing` guard and maps
+    // them back for the byte conversion.
+    let fes: Zeroizing<Vec<u8>> = Zeroizing::new(checked.fe32_iter().map(Fe32::to_u8).collect());
     // Canonical-padding rule: the trailing partial byte must be shorter
     // than one field element and carry only zero bits.
     let leftover = (fes.len() * 5) % 8;
-    let last = fes.last().map_or(0, |fe| fe.to_u8());
+    let last = fes.last().copied().unwrap_or(0);
     if leftover >= 5 || (leftover > 0 && last & ((1u8 << leftover) - 1) != 0) {
         return Err(DecodeError::Padding);
     }
-    Ok((checked.hrp(), fes.iter().copied().fes_to_bytes().collect()))
+    Ok((
+        checked.hrp(),
+        fes.iter()
+            .copied()
+            .filter_map(|byte| Fe32::try_from(byte).ok())
+            .fes_to_bytes()
+            .collect(),
+    ))
 }
 
 /// [`decode_bech32`] with the module error.
@@ -360,7 +369,7 @@ impl ProfilePointer {
             Entity::Profile(pointer) => Ok(pointer),
             other => Err(Error::UnexpectedPrefix {
                 expected: "nprofile",
-                found: other.prefix().to_owned(),
+                found: other.prefix(),
             }),
         }
     }
@@ -401,7 +410,7 @@ impl EventPointer {
             Entity::Event(pointer) => Ok(pointer),
             other => Err(Error::UnexpectedPrefix {
                 expected: "nevent",
-                found: other.prefix().to_owned(),
+                found: other.prefix(),
             }),
         }
     }
@@ -442,7 +451,7 @@ impl AddressPointer {
             Entity::Address(pointer) => Ok(pointer),
             other => Err(Error::UnexpectedPrefix {
                 expected: "naddr",
-                found: other.prefix().to_owned(),
+                found: other.prefix(),
             }),
         }
     }
@@ -574,9 +583,7 @@ impl Entity {
                 })?;
             Ok(Self::Note(EventId::from_bytes(bytes)))
         } else {
-            Err(Error::UnknownPrefix {
-                prefix: hrp.as_str().to_owned(),
-            })
+            Err(Error::UnknownPrefix)
         }
     }
 }
@@ -609,7 +616,7 @@ impl PublicKey {
             Entity::Public(pubkey) => Ok(pubkey),
             other => Err(Error::UnexpectedPrefix {
                 expected: "npub",
-                found: other.prefix().to_owned(),
+                found: other.prefix(),
             }),
         }
     }
@@ -633,7 +640,7 @@ impl EventId {
             Entity::Note(id) => Ok(id),
             other => Err(Error::UnexpectedPrefix {
                 expected: "note",
-                found: other.prefix().to_owned(),
+                found: other.prefix(),
             }),
         }
     }
@@ -660,7 +667,7 @@ impl SecretKey {
             Entity::Secret(secret) => Ok(secret),
             other => Err(Error::UnexpectedPrefix {
                 expected: "nsec",
-                found: other.prefix().to_owned(),
+                found: other.prefix(),
             }),
         }
     }
@@ -949,7 +956,7 @@ mod tests {
         let code = craft("nzzz", &[1, 2, 3]);
         assert!(matches!(
             Entity::from_bech32(&code),
-            Err(Error::UnknownPrefix { .. })
+            Err(Error::UnknownPrefix)
         ));
     }
 

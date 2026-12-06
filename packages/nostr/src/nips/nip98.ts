@@ -12,7 +12,14 @@ import { validateSignedEvent } from "../core/event.ts";
 import { Kind } from "../core/kind.ts";
 import { firstTagValue } from "../core/tag.ts";
 import type { Tag } from "../core/tag.ts";
-import { bytesToHex, nowSeconds, utf8Decoder, utf8Encoder, lowerAscii } from "../core/util.ts";
+import {
+  hasLoneSurrogateJson,
+  bytesToHex,
+  nowSeconds,
+  utf8Decoder,
+  utf8Encoder,
+  lowerAscii,
+} from "../core/util.ts";
 import { verifyEvent } from "../core/verifier.ts";
 
 const AUTHORIZATION_SCHEME = "Nostr ";
@@ -22,14 +29,12 @@ export class Nip98Error extends NostrError {
   override name = "Nip98Error";
 }
 
-/** SHA-256 of the request body: raw bytes for string/Uint8Array, else JSON.stringify. */
-function hashPayload(payload: unknown): string {
-  const bytes =
-    typeof payload === "string"
-      ? utf8Encoder.encode(payload)
-      : payload instanceof Uint8Array
-        ? payload
-        : utf8Encoder.encode(JSON.stringify(payload));
+/** SHA-256 of the request body: strings hash as UTF-8, bytes as-is. */
+function hashPayload(payload: string | Uint8Array): string {
+  if (typeof payload !== "string" && !(payload instanceof Uint8Array)) {
+    throw new TypeError("payload must be a string or Uint8Array");
+  }
+  const bytes = typeof payload === "string" ? utf8Encoder.encode(payload) : payload;
   return bytesToHex(sha256(bytes));
 }
 
@@ -56,7 +61,12 @@ export async function getToken(
   opts?: {
     includeAuthorizationScheme?: boolean | undefined;
     content?: string | undefined;
-    payload?: unknown;
+    /**
+     * The request body the token is bound to: strings hash as UTF-8, bytes as-is; anything else
+     * throws `TypeError`. Convert `ArrayBuffer`/`Blob`/objects explicitly first (`new
+     * Uint8Array(await req.arrayBuffer())`, `JSON.stringify(obj)`).
+     */
+    payload?: string | Uint8Array | undefined;
     now?: number | undefined;
   },
 ): Promise<string> {
@@ -106,8 +116,8 @@ export function unpackEventFromToken(token: string): Event {
   let json: string;
   try {
     json = utf8Decoder.decode(decodeStandardBase64(encoded));
-  } catch (error) {
-    throw new Nip98Error("invalid token encoding", { cause: error });
+  } catch {
+    throw new Nip98Error("invalid token encoding");
   }
   if (!json.startsWith("{")) {
     throw new Nip98Error("invalid token");
@@ -116,8 +126,11 @@ export function unpackEventFromToken(token: string): Event {
   let parsed: unknown;
   try {
     parsed = JSON.parse(json);
-  } catch (error) {
-    throw new Nip98Error("invalid token JSON", { cause: error });
+  } catch {
+    throw new Nip98Error("invalid token JSON");
+  }
+  if (hasLoneSurrogateJson(json, parsed)) {
+    throw new Nip98Error("invalid token JSON");
   }
   if (!validateSignedEvent(parsed)) {
     throw new Nip98Error("token is not a signed event");
@@ -133,7 +146,15 @@ export function validateAuthEvent(
   event: Event,
   url: string,
   method: string,
-  opts?: { payload?: unknown; maxSkewSec?: number },
+  opts?: {
+    /**
+     * The request body the token must be bound to: strings hash as UTF-8, bytes as-is; anything
+     * else throws `TypeError`. Convert `ArrayBuffer`/`Blob`/objects explicitly first (`new
+     * Uint8Array(await req.arrayBuffer())`, `JSON.stringify(obj)`).
+     */
+    payload?: string | Uint8Array | undefined;
+    maxSkewSec?: number;
+  },
 ): boolean {
   if (!verifyEvent(event)) {
     return false;

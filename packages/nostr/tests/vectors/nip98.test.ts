@@ -19,13 +19,11 @@ type AuthCase = {
   url: string;
   method: string;
   payload_hex?: string;
-  payload_json?: unknown;
   content: string;
   created_at: number;
   event: Event;
   token: string;
   header: string;
-  rust?: false;
 };
 
 type UnpackOk = { token: string; event: Event };
@@ -36,11 +34,9 @@ type ValidateCase = {
   url: string;
   method: string;
   payload_hex?: string;
-  payload_json?: unknown;
   now: number;
   max_skew_secs: number;
   result: boolean;
-  rust?: false;
 };
 
 const vector = JSON.parse(
@@ -61,10 +57,7 @@ function sign(template: EventTemplate): Event {
   return signEvent({ ...template, pubkey: keys.publicKey }, keys, aux);
 }
 
-function payloadOf(c: { payload_hex?: string; payload_json?: unknown }): unknown {
-  if (c.payload_json !== undefined) {
-    return c.payload_json;
-  }
+function payloadOf(c: { payload_hex?: string }): Uint8Array | undefined {
   if (c.payload_hex === undefined) {
     return undefined;
   }

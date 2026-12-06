@@ -53,6 +53,12 @@ JSON files share a single envelope:
   TypeScript accepts the input (`JSON.parse` normalizes
   it, last duplicate wins); Rust must reject it. The flag only appears on
   raw-text inputs; the field is absent otherwise.
+- Unpaired UTF-16 surrogates are NOT a platform-difference class: both
+  languages reject any wire text carrying one, literal or as a `\uXXXX`
+  escape, in keys or values, known or unknown members. Vector raw texts
+  always write them as ASCII `\uXXXX` escapes — a literal lone surrogate
+  cannot be stored in a UTF-8 file (and Rust strings cannot hold one);
+  literal-surrogate coverage lives in language-specific unit tests.
 
 `vectors/core/*.json` are generated deterministically by
 `bun packages/nostr/scripts/parity/gen/all.ts` (`gen/core.ts`, `gen/nip19.ts`); never edit them by hand.

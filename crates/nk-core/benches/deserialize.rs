@@ -8,7 +8,10 @@
     reason = "benches link the lib target's dependencies but exercise only the public API"
 )]
 
+extern crate alloc;
+
 use criterion::{Criterion, criterion_group, criterion_main};
+use nk_core::message::RelayMessage;
 use nk_core::{Event, Filter};
 
 /// A realistic signed event: five tags and ~200 chars of content with a
@@ -62,6 +65,14 @@ fn bench_deserialize(c: &mut Criterion) {
     });
     group.bench_function("filter", |b| {
         b.iter(|| serde_json::from_str::<Filter>(FILTER_JSON).expect("valid filter"));
+    });
+    let frame = alloc::format!("[\"EVENT\",\"s\",{EVENT_JSON}]");
+    assert!(
+        RelayMessage::from_json(&frame).is_ok(),
+        "bench fixture frame must parse"
+    );
+    group.bench_function("relay_event_frame", |b| {
+        b.iter(|| RelayMessage::from_json(&frame).expect("valid frame"));
     });
     group.finish();
 }

@@ -40,6 +40,9 @@ export function isNonCanonicalJson(raw: string): boolean {
         return false;
       }
       for (;;) {
+        if (i >= n) {
+          return false;
+        }
         skipWs();
         const start = i;
         scanString();
@@ -69,6 +72,9 @@ export function isNonCanonicalJson(raw: string): boolean {
         return false;
       }
       for (;;) {
+        if (i >= n) {
+          return false;
+        }
         if (scanValue()) {
           return true;
         }

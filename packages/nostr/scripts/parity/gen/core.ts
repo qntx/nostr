@@ -490,6 +490,26 @@ const filterLimitInputs: Filter[] = [
   { kinds: [0, 0, 3], authors: [PK, PK.toUpperCase()] },
   { kinds: [30023], authors: [PK], "#d": ["a", "a"] },
   { ids: ["a".repeat(64), "a".repeat(64)], limit: 10 },
+  // Addressable without `#d` is unbounded: one author can publish any number of
+  // addressable events of one kind (one per d value).
+  { kinds: [30023], authors: [PK] },
+  // 2 authors x 1 addressable kind x 3 d values.
+  { kinds: [30023], authors: [PK, "f".repeat(64)], "#d": ["a", "b", "c"] },
+  // Replaceable only: `#d` does not change the bound.
+  { kinds: [0, 3], authors: [PK], "#d": ["a", "b", "c"] },
+  // Mixed replaceable + addressable with `#d`: authors x (R + A x |#d|).
+  { kinds: [0, 30023], authors: [PK], "#d": ["a", "b"] },
+  // Mixed without `#d` is unbounded (the addressable half is).
+  { kinds: [0, 30023], authors: [PK] },
+  // An ephemeral kind anywhere in the list denies the kind bound.
+  { kinds: [0, 20000], authors: [PK], "#d": ["a"] },
+  // `ids` still bounds a filter whose kind half is unbounded.
+  { ids: ["a".repeat(64), "b".repeat(64)], kinds: [30023], authors: [PK] },
+  // `limit` smaller than the kind bound wins, and a larger one loses.
+  { limit: 1, kinds: [0, 3], authors: [PK] },
+  { limit: 100, kinds: [0, 3], authors: [PK] },
+  // Kinds without authors have no kind bound.
+  { kinds: [0, 3] },
 ];
 const filterLimitCases = filterLimitInputs.map((filter) => {
   try {
@@ -687,19 +707,20 @@ const relayMessages = [
   { raw: '["EOSE","s","x"]', encoded: '["EOSE","s"]' },
   { raw: '["EOSE","s",["more",1]]', encoded: '["EOSE","s"]' },
   { raw: '["CLOSED","s","m",5]', encoded: '["CLOSED","s","m"]' },
-  // Unparseable optional elements read as absent too: `1e400` overflows f64
-  // and a lone-surrogate escape can't decode to a strict-JSON String.
+  // Surrogate controls: escaped pairs (both hex cases), an escaped
+  // backslash before the digits, and a literal emoji are accepted.
+  { raw: String.raw`["NOTICE","\ud83d\ude00"]`, encoded: '["NOTICE","😀"]' },
+  { raw: String.raw`["NOTICE","\uD83D\uDE00"]`, encoded: '["NOTICE","😀"]' },
+  { raw: String.raw`["NOTICE","\\ud800"]` },
+  { raw: '["NOTICE","a😀b"]' },
+  // Unparseable optional elements read as absent too: `1e400` overflows f64.
+  // Lone-surrogate escapes invalidate the whole frame instead (F-13).
   {
     raw: `["OK","${"a".repeat(64)}",true,"",1e400]`,
     encoded: `["OK","${"a".repeat(64)}",true,""]`,
   },
   { raw: '["EOSE","s",1e400]', encoded: '["EOSE","s"]' },
   { raw: '["EOSE","s",["more",1e400]]', encoded: '["EOSE","s"]' },
-  {
-    raw: `["OK","${"a".repeat(64)}",true,"","\\ud800"]`,
-    encoded: `["OK","${"a".repeat(64)}",true,""]`,
-  },
-  { raw: String.raw`["EOSE","s",["finish","\ud800"]]`, encoded: '["EOSE","s"]' },
   // Trailing elements beyond the defined arity are ignored.
   {
     raw: `["EVENT","s",${JSON.stringify(baseEvent)},"x"]`,
@@ -719,6 +740,9 @@ const relayMessages = [
 ];
 
 const invalidClientMessages = [
+  String.raw`["REQ","s",{"kinds":[1],"x":"\ud800"}]`,
+  String.raw`["REQ","s",{"#t":["\ud800"]}]`,
+  String.raw`["REQ","s",{"search":"\ud800"}]`,
   "not json",
   "{}",
   "[]",
@@ -805,6 +829,15 @@ const invalidClientMessages = [
 ];
 
 const invalidRelayMessages = [
+  // F-13: unpaired surrogates invalidate the whole frame in both languages.
+  String.raw`["NOTICE","\ud800"]`,
+  String.raw`["EOSE","\ud800"]`,
+  `["OK","${"a".repeat(64)}",true,"","\\ud800"]`,
+  String.raw`["CLOSED","s","\ud800"]`,
+  String.raw`["AUTH","\ud800"]`,
+  String.raw`["EOSE","s",["finish","\ud800"]]`,
+  `["EVENT","s",${JSON.stringify(baseEvent).replace('"sig":', String.raw`"x":"\ud800","sig":`)}]`,
+  `["EVENT","s",${JSON.stringify(baseEvent).replace('"sig":', String.raw`"\ud800":1,"sig":`)}]`,
   "not json",
   "{}",
   "[]",

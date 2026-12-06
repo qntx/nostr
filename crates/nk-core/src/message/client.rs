@@ -165,6 +165,7 @@ impl ClientMessage<'_> {
     /// for a bad subscription id, and [`Error::InvalidNegMessage`] for
     /// malformed NEG hex.
     pub fn from_json(raw: &str) -> Result<ClientMessage<'static>> {
+        crate::json::check_surrogates(raw).map_err(|source| Error::InvalidJson { source })?;
         serde_json::from_str(raw).map_err(|e| Error::InvalidJson {
             source: crate::json::JsonError::from(e),
         })

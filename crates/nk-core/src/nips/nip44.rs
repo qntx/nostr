@@ -156,13 +156,14 @@ impl ConversationKey {
     /// `getConversationKeyFromSharedSecret`).
     pub(crate) fn from_shared_secret(shared_x: &[u8; 32]) -> Self {
         let (mut prk, hkdf) = Hkdf::<Sha256>::extract(Some(b"nip44-v2"), shared_x);
-        let mut key = [0u8; 32];
+        let mut key = Zeroizing::new([0u8; 32]);
         key.copy_from_slice(&prk);
-        // `prk` and the `Hkdf` struct both retain the pseudorandom key —
-        // wipe what is reachable.
+        // `prk` and `hkdf` both retain the pseudorandom key; hkdf 0.13 has
+        // no zeroize feature, so wipe what is reachable — the HMAC state
+        // inside is covered transitively through hmac's zeroize feature.
         prk.as_mut_slice().zeroize();
         drop(hkdf);
-        Self(key)
+        Self(*key)
     }
 
     /// Wraps already-derived key bytes.
