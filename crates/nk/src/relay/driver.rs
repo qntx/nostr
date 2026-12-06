@@ -108,10 +108,28 @@ struct Driver {
     relay_url: RelayUrl,
     options: RelayOptions,
     status: watch::Sender<RelayStatus>,
+    /// `Some` when no request-table entry or publish is outstanding.
+    idle: watch::Sender<Option<Instant>>,
     next_sub: u64,
 }
 
 impl Driver {
+    /// Publishes busy/idle transitions to pool eviction observers.
+    fn publish_idle(&self) {
+        let busy = !self.entries.is_empty() || !self.publishes.is_empty();
+        self.idle.send_if_modified(|state| {
+            if busy && state.is_some() {
+                *state = None;
+                true
+            } else if !busy && state.is_none() {
+                *state = Some(Instant::now());
+                true
+            } else {
+                false
+            }
+        });
+    }
+
     /// The single disconnect path: drop the socket, fail every one-shot
     /// waiter, and let [`Connection`] arm the backoff.
     fn disconnect(&mut self) {
@@ -712,7 +730,9 @@ impl Driver {
         let deadline = self.conn.deadline();
         tokio::select! {
             cmd = rx.recv() => {
-                return self.dispatch(cmd).await;
+                let alive = self.dispatch(cmd).await;
+                self.publish_idle();
+                return alive;
             }
             frame = self.conn.next(), if open => {
                 self.on_wire(frame).await;
@@ -737,6 +757,7 @@ impl Driver {
                 self.on_drop(id).await;
             }
         }
+        self.publish_idle();
         true
     }
 }
@@ -757,6 +778,7 @@ pub(crate) async fn driver_loop(
     relay_url: RelayUrl,
     options: RelayOptions,
     status: watch::Sender<RelayStatus>,
+    idle: watch::Sender<Option<Instant>>,
 ) {
     // An unparseable URL yields `Error::InvalidUrl` from `connect` —
     // permanent, never retried. (`RelayUrl` can't produce one from tests.)
@@ -773,6 +795,7 @@ pub(crate) async fn driver_loop(
         relay_url,
         options,
         status,
+        idle,
         next_sub: 0,
     };
     while d.step(&mut rx).await {}

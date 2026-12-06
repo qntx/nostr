@@ -24,8 +24,8 @@ pub use subscription::ClientSubscription;
 pub use sync::{SyncDirection, SyncOptions, SyncReport};
 
 use crate::gossip::{Gossip, GossipOptions, Routes};
-use crate::pool::{PoolFetch, RelayPool};
-use crate::relay::{self, PublishOutcome, RelayOptions};
+use crate::pool::{PoolFetch, PoolOptions, RelayPool};
+use crate::relay::{self, PublishOutcome};
 
 /// The client's error type.
 #[non_exhaustive]
@@ -67,7 +67,7 @@ pub enum Error {
 /// Result type for `Client` operations.
 pub type Result<T, E = Error> = core::result::Result<T, E>;
 
-/// `Client` configuration — a public-field bag like [`RelayOptions`].
+/// `Client` configuration — a public-field bag like [`PoolOptions`].
 /// `#[non_exhaustive]` — construct via `Default::default()` and mutate
 /// the fields:
 ///
@@ -82,15 +82,15 @@ pub struct ClientOptions {
     /// Deduplicated at construction, order kept.
     pub relays: Vec<RelayUrl>,
     /// The client's signer — injected into every pool relay (it
-    /// overwrites `relay.signer`).
+    /// overwrites `pool.relay.signer`).
     pub signer: Option<Arc<dyn NostrSigner>>,
     /// The event store. Default: an in-memory `MemoryStore`.
     pub store: Arc<dyn EventStore>,
     /// Whether ingested events are written to `store` (default true).
     pub persist: bool,
-    /// Per-relay options for the pool — `signer` is overwritten by
+    /// Pool options — `pool.relay.signer` is overwritten by
     /// `ClientOptions::signer`.
-    pub relay: RelayOptions,
+    pub pool: PoolOptions,
     /// Gossip routing table options.
     pub gossip: GossipOptions,
 }
@@ -102,7 +102,7 @@ impl Default for ClientOptions {
             signer: None,
             store: Arc::new(nk_store::MemoryStore::new()),
             persist: true,
-            relay: RelayOptions::default(),
+            pool: PoolOptions::default(),
             gossip: GossipOptions::default(),
         }
     }
@@ -115,7 +115,7 @@ impl std::fmt::Debug for ClientOptions {
             .field("signer", &self.signer.as_ref().map(|_| ".."))
             .field("store", &"..")
             .field("persist", &self.persist)
-            .field("relay", &self.relay)
+            .field("pool", &self.pool)
             .field("gossip", &self.gossip)
             .finish()
     }
@@ -143,9 +143,9 @@ pub struct Client {
 }
 
 impl Client {
-    /// Builds a `Client`: deduplicates `relays`, spawns the persister
-    /// when `persist` is on, and starts the pool with `relay` options
-    /// whose signer is `options.signer`.
+    /// Builds a `Client`: deduplicates `relays`, configures them in the
+    /// pool, spawns the persister when `persist` is on, and uses `pool`
+    /// options whose relay signer is `options.signer`.
     ///
     /// # Panics
     ///
@@ -153,15 +153,19 @@ impl Client {
     #[must_use]
     pub fn new(options: ClientOptions) -> Self {
         let relays = dedup(options.relays);
-        let request_timeout = options.relay.request_timeout;
-        let mut relay = options.relay;
-        relay.signer.clone_from(&options.signer);
+        let request_timeout = options.pool.relay.request_timeout;
+        let mut pool_options = options.pool;
+        pool_options.relay.signer.clone_from(&options.signer);
+        let pool = RelayPool::new(pool_options);
+        for url in &relays {
+            drop(pool.add(url));
+        }
         let persister = options
             .persist
             .then(|| Persister::spawn(Arc::clone(&options.store)));
         Self {
             inner: Arc::new(Inner {
-                pool: RelayPool::new(relay),
+                pool,
                 gossip: Mutex::new(Gossip::new(options.gossip)),
                 store: options.store,
                 persister,

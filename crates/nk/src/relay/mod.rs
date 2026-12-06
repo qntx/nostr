@@ -130,6 +130,7 @@ pub(crate) enum Cmd {
 pub struct Relay {
     cmd: mpsc::Sender<Cmd>,
     status: watch::Receiver<RelayStatus>,
+    idle: watch::Receiver<Option<tokio::time::Instant>>,
 }
 
 impl Relay {
@@ -143,6 +144,7 @@ impl Relay {
     pub fn new(url: &RelayUrl, options: RelayOptions) -> Self {
         let (cmd, rx) = mpsc::channel(256);
         let (status_tx, status_rx) = watch::channel(RelayStatus::Disconnected);
+        let (idle_tx, idle_rx) = watch::channel(Some(tokio::time::Instant::now()));
         let (drop_tx, drop_rx) = mpsc::unbounded_channel();
         tokio::spawn(driver::driver_loop(
             rx,
@@ -151,10 +153,12 @@ impl Relay {
             url.clone(),
             options,
             status_tx,
+            idle_tx,
         ));
         Self {
             cmd,
             status: status_rx,
+            idle: idle_rx,
         }
     }
 
@@ -240,6 +244,11 @@ impl Relay {
     #[must_use]
     pub fn status(&self) -> RelayStatus {
         *self.status.borrow()
+    }
+
+    /// When the driver became idle; `None` while work is outstanding.
+    pub(crate) fn idle_since(&self) -> Option<tokio::time::Instant> {
+        *self.idle.borrow()
     }
 
     /// NIP-45 `COUNT`: returns the number of stored events matching

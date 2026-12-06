@@ -96,6 +96,7 @@ mod client;
 mod dm;
 #[cfg(feature = "http")]
 mod http;
+mod lifecycle;
 mod nip46;
 mod pool;
 mod relay;

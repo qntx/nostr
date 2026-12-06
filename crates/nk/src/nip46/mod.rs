@@ -33,7 +33,7 @@ use tokio::time::Instant;
 use tracing::debug;
 
 use crate::gossip::{Admission, P_TAG, admit_str};
-use crate::pool::{PoolEvent, RelayPool};
+use crate::pool::{PoolEvent, PoolOptions, RelayPool};
 use crate::relay::{self, PublishOutcome, RelayOptions};
 
 /// The result type for this module.
@@ -236,7 +236,10 @@ fn parse_relays(raw: &[String]) -> Result<Vec<RelayUrl>> {
 fn pool_with(options: &RemoteSignerOptions, client: &Keys) -> RelayPool {
     let mut relay = options.relay.clone();
     relay.signer = Some(Arc::new(client.clone()));
-    RelayPool::new(relay)
+    RelayPool::new(PoolOptions {
+        relay,
+        ..PoolOptions::default()
+    })
 }
 
 /// Subscribes `pool` for responses on `relays` — kinds 24133 authored
@@ -294,6 +297,9 @@ impl RemoteSigner {
         pool: RelayPool,
         options: RemoteSignerOptions,
     ) -> Result<Self> {
+        for url in &relays {
+            drop(pool.add(url));
+        }
         let conversation =
             ConversationKey::derive(client.secret_key(), &remote).map_err(Error::Encrypt)?;
         let pending = Arc::new(rpc::Pending::default());
@@ -696,6 +702,9 @@ impl RemoteSigner {
             .collect();
         if new_relays.is_empty() {
             return Err(Error::NoRelays);
+        }
+        for url in &new_relays {
+            drop(self.inner.pool.add(url));
         }
         // The new listener goes up before the old one drops — no reply
         // window is left uncovered.

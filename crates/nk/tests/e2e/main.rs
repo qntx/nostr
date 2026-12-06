@@ -17,7 +17,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::StreamExt;
-use nk::pool::RelayPool;
+use nk::pool::{PoolOptions, RelayPool};
 use nk::relay::{FetchEnd, Relay, RelayOptions, SubscriptionEvent};
 use nk_core::{
     Event, EventBuilder, Filter, Keys, Kind, NostrSigner, RelayUrl, SingleLetterTag, SysRng, Tag,
@@ -281,11 +281,9 @@ async fn pool_isolates_dead_relay() {
         drop(listener);
         RelayUrl::parse(&format!("ws://{addr}")).expect("url")
     };
-    let pool = RelayPool::new({
-        let mut o = RelayOptions::default();
-        o.reconnect = false;
-        o
-    });
+    let mut pool_options = PoolOptions::default();
+    pool_options.relay.reconnect = false;
+    let pool = RelayPool::new(pool_options);
     let out = pool
         .fetch(
             &[url(), dead.clone()],
@@ -334,7 +332,7 @@ async fn gossip_routes_to_outbox() {
     assert!(routing.remainder.is_empty(), "author routes to the outbox");
     assert_eq!(routing.per_relay.len(), 1);
     assert!(routing.per_relay.contains_key(&url()));
-    let pool = RelayPool::new(RelayOptions::default());
+    let pool = RelayPool::new(PoolOptions::default());
     let out = pool
         .fetch_routed(routing.per_relay, Duration::from_secs(10))
         .await;

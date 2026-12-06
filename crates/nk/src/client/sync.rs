@@ -93,7 +93,7 @@ impl Client {
             .into_iter()
             .map(|i| (i.created_at, i.id))
             .collect();
-        let relay = self.pool().relay(url);
+        let relay = self.pool().relay(url).map_err(Error::Relay)?;
         let rec = relay.reconcile(filter, items).await.map_err(Error::Relay)?;
         let mut report = SyncReport {
             have: rec.have,

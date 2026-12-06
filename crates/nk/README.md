@@ -64,14 +64,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 concurrent operations, per-relay results:
 
 ```rust,no_run
-use nk::pool::RelayPool;
-use nk::relay::RelayOptions;
+use nk::pool::{PoolOptions, RelayPool};
 use nk_core::nips::nip65::{RelayList, RelayListItem, RelayMarker};
 use nk_core::{EventBuilder, Filter, Keys, RelayUrl, SysRng, Timestamp};
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let pool = RelayPool::new(RelayOptions::default());
+    let pool = RelayPool::new(PoolOptions::default());
     let urls = [
         RelayUrl::parse("wss://relay.damus.io")?,
         RelayUrl::parse("wss://nos.lol")?,
@@ -97,8 +96,7 @@ and turn filters into per-relay plans for `fetch_routed`/`subscribe_routed`:
 
 ```rust,no_run
 use nk::gossip::{Gossip, GossipOptions};
-use nk::pool::RelayPool;
-use nk::relay::RelayOptions;
+use nk::pool::{PoolOptions, RelayPool};
 use nk_core::nips::nip65::{RelayList, RelayListItem, RelayMarker};
 use nk_core::{EventBuilder, Filter, Keys, RelayUrl, SysRng, Timestamp};
 
@@ -117,7 +115,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert!(gossip.ingest(&list));
     let routing = gossip.route(&[Filter::new().authors([keys.public_key()]).expect("filter")]);
     let plan = routing.with_fallback(&[RelayUrl::parse("wss://nos.lol")?])?;
-    let pool = RelayPool::new(RelayOptions::default());
+    let pool = RelayPool::new(PoolOptions::default());
     let out = pool
         .fetch_routed(plan, std::time::Duration::from_secs(5))
         .await;

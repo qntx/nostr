@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering as AOrd};
 
 use nk::client::{Client, ClientOptions, DmOptions};
 use nk::nip46::{Error as Nip46Error, RemoteSigner, RemoteSignerOptions};
-use nk::pool::{PoolEvent, RelayPool};
+use nk::pool::{PoolEvent, PoolOptions, RelayPool};
 use nk_core::nips::nip17::{DmRelayList, Recipient};
 use nk_core::nips::nip44::ConversationKey;
 use nk_core::nips::nip46::{BunkerUri, Method, NostrConnectUri, Request, Response};
@@ -174,7 +174,7 @@ async fn bunker_reply(
 
 /// The bunker loop: subscribe for requests on every relay, answer each.
 async fn bunker_loop(relays: Vec<RelayUrl>, remote: Keys, user: Keys, cfg: BunkerCfg) {
-    let pool = RelayPool::new(RelayOptions::default());
+    let pool = RelayPool::new(PoolOptions::default());
     let filter = Filter::new()
         .kinds([Kind::NOSTR_CONNECT])
         .expect("filter")

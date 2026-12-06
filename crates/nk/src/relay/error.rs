@@ -20,6 +20,10 @@ pub enum Error {
     /// `Relay::close` has run; the relay is terminal.
     #[error("the relay is closed")]
     Closed,
+    /// The pool holds `MAX_ROUTED_RELAYS` routed relays and all are
+    /// busy; the URL was not dialled.
+    #[error("the relay pool is full")]
+    PoolFull,
     /// The relay `CLOSED` a request with a reason (NIP-45 `COUNT`, and
     /// any `auth-required:` that could not be answered).
     #[error("the relay refused with reason: {0}")]
