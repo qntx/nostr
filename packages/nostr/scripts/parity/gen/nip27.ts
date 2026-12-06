@@ -256,7 +256,20 @@ tokenize(
 tokenize("bare glued inside nostr scheme", `nostr:${NPUB}`, { legacy: true });
 
 // ── mixed / resume behaviour ─────────────────────────────────────────
-tokenize("failed candidate resumes inside its span", "see https://x/wss://a.b now");
+// A URL-shaped run that fails validation stays text as a whole — the scan
+// never resumes inside it (the pre-fix output had `wss://a.b` as a relay).
+tokenize("failed url run stays whole text", "see https://x/wss://a.b now");
+tokenize("failed run with inner url stays text", "http://localhost/http://a.com");
+tokenize("failed run with inner hashtag stays text", "http://localhost/#tag x");
+// Hostile quadratic shapes (regression pins: linear output, single text block).
+tokenize("hostile closer tail", `https://a.com/${")".repeat(2000)}`);
+tokenize("hostile bracket tail", `https://a.com/${"]".repeat(2000)}`);
+tokenize("hostile repeated http scheme", "http://".repeat(2000));
+tokenize("hostile combined", `${"http://".repeat(1000)}a.com/${")".repeat(1000)}`);
+// Trim semantics pins.
+tokenize("trim wiki parens", "https://en.wikipedia.org/wiki/Foo_(bar))");
+tokenize("trim bracket tail", "https://a.com/[x]].");
+tokenize("trim wrapped url", "(https://a.com/x)");
 tokenize(
   "mixed stream",
   `gm nostr:${NPUB} check https://a.b/pic.png and wss://r.x pay lnbc10u1xyz #nostr :wave: end`,

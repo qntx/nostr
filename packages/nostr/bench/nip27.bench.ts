@@ -26,4 +26,19 @@ describe("nip27 bench", () => {
     console.log(`[nip27 bench] ${N} mixed notes tokenized: ${ms.toFixed(1)}ms total`);
     expect(Number.isFinite(ms)).toBe(true);
   }, 60_000);
+
+  test.each([
+    ["hostile closer tail", `https://a.com/${")".repeat(32_000)}`],
+    ["hostile repeated http scheme", "http://".repeat(32_000)],
+  ])(
+    "%s",
+    (_name, content) => {
+      const t0 = performance.now();
+      parseContent(content);
+      const ms = performance.now() - t0;
+      console.log(`[nip27 bench] ${_name} (32k chars): ${ms.toFixed(2)}ms`);
+      expect(Number.isFinite(ms)).toBe(true);
+    },
+    60_000,
+  );
 });

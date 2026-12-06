@@ -91,3 +91,36 @@ fn nip27_tokenize() {
         assert_eq!(got, case.out, "{}", case.name);
     }
 }
+
+fn best_of_3(content: &str) -> std::time::Duration {
+    let mut best = std::time::Duration::MAX;
+    for _ in 0..3 {
+        let t0 = std::time::Instant::now();
+        let blocks = parse_content(content, None, ParseOptions::default());
+        std::hint::black_box(&blocks);
+        best = best.min(t0.elapsed());
+    }
+    best
+}
+
+#[test]
+fn closer_tail_scaling_is_linear() {
+    let build = |n: usize| format!("https://a.com/{}", ")".repeat(n));
+    let small = best_of_3(&build(8000));
+    let large = best_of_3(&build(64_000));
+    assert!(
+        large.as_secs_f64() / small.as_secs_f64() < 24.0,
+        "8x the closers took {large:?} vs {small:?}"
+    );
+}
+
+#[test]
+fn repeated_http_scheme_scaling_is_linear() {
+    let build = |n: usize| "http://".repeat(n);
+    let small = best_of_3(&build(8000));
+    let large = best_of_3(&build(64_000));
+    assert!(
+        large.as_secs_f64() / small.as_secs_f64() < 24.0,
+        "8x the schemes took {large:?} vs {small:?}"
+    );
+}

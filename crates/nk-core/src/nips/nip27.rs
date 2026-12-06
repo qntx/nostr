@@ -4,10 +4,11 @@
 //!
 //! At position `i` the first rule whose shape matches decides — nostr,
 //! http(s), ws(s), invoice, hashtag, emoji, then (with `legacy_bech32`) bare
-//! bech32; a candidate that fails validation makes `i` text and the scan
-//! resumes at the next scalar (no later rule is tried at `i`). Keywords
-//! compare ASCII case-insensitively; there is no Unicode case folding and no
-//! backtracking.
+//! bech32; a candidate that fails validation becomes text (no later rule is
+//! tried at `i`). URL and relay candidates resume the scan at the raw run
+//! end — a URL-shaped run never yields tokens from inside it — every other
+//! kind resumes one scalar after the candidate start. Keywords compare ASCII
+//! case-insensitively; there is no Unicode case folding and no backtracking.
 //!
 //! `\p{L}`/`\p{M}`/`\p{N}` come from `unicode-properties`; `STOP` is Unicode
 //! `White_Space` (`char::is_whitespace`).
@@ -342,32 +343,42 @@ fn reference_block(code: &str, bare: bool) -> Option<ContentBlock<'_>> {
 const TRAILING_URL_CHARS: [char; 7] = ['.', ',', ';', ':', '!', '?', '\''];
 
 /// `trimUrlTail`: drop trailing sentence punctuation and closers `)`/`]`
-/// that have no matching opener inside the run.
-fn trim_url_tail(mut url: &str) -> &str {
+/// that have no matching opener inside the run. One pass: the bracket
+/// counts are computed once up front and adjusted as closers drop.
+fn trim_url_tail(url: &str) -> &str {
+    let mut open_parens = 0usize;
+    let mut close_parens = 0usize;
+    let mut open_brackets = 0usize;
+    let mut close_brackets = 0usize;
+    for c in url.chars() {
+        match c {
+            '(' => open_parens += 1,
+            ')' => close_parens += 1,
+            '[' => open_brackets += 1,
+            ']' => close_brackets += 1,
+            _ => {}
+        }
+    }
+    let mut end = url.len();
     loop {
-        let last = url.chars().next_back();
-        if last.is_some_and(|c| TRAILING_URL_CHARS.contains(&c)) {
-            url = &url[..url.len() - 1];
+        let Some(last) = url[..end].chars().next_back() else {
+            return &url[..end];
+        };
+        if TRAILING_URL_CHARS.contains(&last) {
+            end -= 1;
             continue;
         }
-        let (open, close) = match last {
-            Some(')') => ('(', ')'),
-            Some(']') => ('[', ']'),
-            _ => return url,
-        };
-        let mut opens = 0usize;
-        let mut closes = 0usize;
-        for c in url.chars() {
-            if c == open {
-                opens += 1;
-            } else if c == close {
-                closes += 1;
-            }
+        if last == ')' && close_parens > open_parens {
+            close_parens -= 1;
+            end -= 1;
+            continue;
         }
-        if closes <= opens {
-            return url;
+        if last == ']' && close_brackets > open_brackets {
+            close_brackets -= 1;
+            end -= 1;
+            continue;
         }
-        url = &url[..url.len() - 1];
+        return &url[..end];
     }
 }
 
@@ -519,6 +530,13 @@ pub fn parse_content<'a>(
         };
 
         let Some((block, next_text_start)) = outcome else {
+            if matches!(token, Token::Url | Token::Relay) {
+                // A URL-shaped run that fails validation stays text as a
+                // whole — the scan resumes at the raw run end, never inside
+                // the run.
+                pos = end;
+                continue;
+            }
             // Failed candidate → resume one char after its start (the first
             // char is ASCII for every rule).
             pos += 1;
