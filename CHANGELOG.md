@@ -62,6 +62,9 @@ A `vX.Y.Z` tag runs `publish-npm.yml` (publishing `packages/nostr`, `packages/no
   scheme-less or HTTP input, and private-host/onion checks strip every trailing dot.
 - TS NIP-05 lookups now refuse private-host domains before any network I/O with
   `HttpError.code === "private-host"` unless `allowPrivateHosts` is enabled, matching nk.
+- TS relay fetches are capped at `DEFAULT_MAX_FETCH_EVENTS` (10,000 distinct events after
+  dedupe), configurable with `RelayOptions.maxFetchEvents`; exceeding the cap closes the REQ,
+  discards the collection, and rejects with `RelayTooManyEventsError`, matching nk F-09.
 - NIP-46 `auth_url` is passed to `onAuthUrl` at most once per request and only as an `https:` URL
   without credentials; anything else is reported through `onError` (audit F8). A
   `nostrconnect://` handshake that times out or aborts while its signer is being built closes

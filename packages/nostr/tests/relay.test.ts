@@ -14,6 +14,7 @@ import {
   RelayPublishError,
   RelayStatus,
   RelayTimeoutError,
+  RelayTooManyEventsError,
   SUBSCRIPTION_ID_MAX_CHARS,
   isInsecureRelayUrl,
   verifyEvent,
@@ -1047,6 +1048,52 @@ describe("Relay", () => {
     const result = await fetchP;
     expect(result.end).toStrictEqual({ type: "eose" });
     expect(result.events.map((e) => e.content).toSorted()).toStrictEqual(["a", "b"]);
+    relay.close();
+  });
+
+  test("fetch rejects beyond the distinct event cap and closes the REQ", async () => {
+    const relay = await Relay.connect("wss://fetch-cap.example", { maxFetchEvents: 1 });
+    const keys = Keys.fromSecretKey(SK);
+    const a = EventBuilder.textNote("a").createdAt(1).signWithKeys(keys);
+    const b = EventBuilder.textNote("b").createdAt(2).signWithKeys(keys);
+
+    const fetchP = relay.fetch([{ kinds: [1] }], { timeoutMs: 2000 });
+    await Promise.resolve();
+    const ws = MockWebSocket.last();
+    const req = ws.sent.map((s) => JSON.parse(s)).find((m) => m[0] === "REQ") as [string, string];
+    ws.receive(JSON.stringify(["EVENT", req[1], a]));
+    ws.receive(JSON.stringify(["EVENT", req[1], b]));
+
+    const error = await captureError(fetchP);
+    expect(error).toBeInstanceOf(RelayTooManyEventsError);
+    expect(error).toMatchObject({
+      message: "relay fetch exceeded the event cap",
+    });
+    expect(
+      ws.sent
+        .map((s) => JSON.parse(s) as unknown[])
+        .filter((m) => m[0] === "CLOSE")
+        .map((m) => m[1]),
+    ).toContain(req[1]);
+    relay.close();
+  });
+
+  test("fetch resolves at exactly the distinct event cap", async () => {
+    const relay = await Relay.connect("wss://fetch-cap-exact.example", { maxFetchEvents: 2 });
+    const keys = Keys.fromSecretKey(SK);
+    const a = EventBuilder.textNote("a").createdAt(1).signWithKeys(keys);
+    const b = EventBuilder.textNote("b").createdAt(2).signWithKeys(keys);
+
+    const fetchP = relay.fetch([{ kinds: [1] }], { timeoutMs: 2000 });
+    await Promise.resolve();
+    const ws = MockWebSocket.last();
+    const req = ws.sent.map((s) => JSON.parse(s)).find((m) => m[0] === "REQ") as [string, string];
+    ws.receive(JSON.stringify(["EVENT", req[1], a]));
+    ws.receive(JSON.stringify(["EVENT", req[1], b]));
+    ws.receive(JSON.stringify(["EOSE", req[1]]));
+    const result = await fetchP;
+    expect(result.events).toHaveLength(2);
+    expect(result.end).toStrictEqual({ type: "eose" });
     relay.close();
   });
 

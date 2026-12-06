@@ -86,6 +86,8 @@ export type RelayOptions = {
   enablePing?: boolean | undefined;
   pingIntervalMs?: number | undefined;
   pingTimeoutMs?: number | undefined;
+  /** Distinct-event cap for one fetch. Reaching beyond it rejects and discards the collection. */
+  maxFetchEvents?: number | undefined;
   /** When set, CLOSED/OK `auth-required:` triggers AUTH then retries the REQ/EVENT/COUNT. */
   authSigner?: ((template: EventTemplate) => Promise<Event>) | undefined;
 };
@@ -136,6 +138,9 @@ type SocketHandlers = {
 export const DEFAULT_REQUEST_TIMEOUT_MS = 4400;
 export const DEFAULT_CONNECT_TIMEOUT_MS = 5000;
 
+/** Default distinct-event cap for one fetch; reaching beyond it fails the fetch. */
+export const DEFAULT_MAX_FETCH_EVENTS = 10_000;
+
 /**
  * How long a connection must stay open before the reconnect backoff resets. Without it a relay that
  * accepts and immediately closes is retried at the first backoff step forever, holding the
@@ -173,6 +178,7 @@ export class Relay {
   #verifyDead = false;
   readonly #publishTimeoutMs: number;
   readonly #connectTimeoutMs: number;
+  readonly #maxFetchEvents: number;
   readonly #enableReconnect: boolean;
   readonly #backoff: ReadonlyArray<number>;
   #serial = 0;
@@ -197,6 +203,7 @@ export class Relay {
     this.#verify = opts.verifyEvent ?? verifyEvent;
     this.#publishTimeoutMs = opts.publishTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
     this.#connectTimeoutMs = opts.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS;
+    this.#maxFetchEvents = opts.maxFetchEvents ?? DEFAULT_MAX_FETCH_EVENTS;
     this.#enableReconnect = opts.enableReconnect ?? false;
     this.#backoff = opts.reconnectBackoffMs ?? DEFAULT_BACKOFF;
     this.#enablePing = opts.enablePing ?? false;
@@ -845,6 +852,7 @@ export class Relay {
       timeoutMs: opts?.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS,
       signal: opts?.signal,
       id: opts?.id,
+      maxFetchEvents: this.#maxFetchEvents,
     });
   }
 

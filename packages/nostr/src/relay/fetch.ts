@@ -1,6 +1,7 @@
 import { abortReason, onAbort, throwIfAborted } from "../core/abort.ts";
 import type { Event } from "../core/event.ts";
 import type { Filter } from "../core/filter.ts";
+import { RelayTooManyEventsError } from "./error.ts";
 import { subscriptionToAsyncIterable } from "./subscription.ts";
 import type { Closer, RelaySubscription, SubscribeOptions } from "./subscription.ts";
 
@@ -43,6 +44,7 @@ export async function fetchFilters(
     timeoutMs: number;
     signal?: AbortSignal | undefined;
     id?: string | undefined;
+    maxFetchEvents?: number | undefined;
   },
 ): Promise<RelayFetchResult> {
   throwIfAborted(opts.signal);
@@ -101,6 +103,9 @@ export async function fetchFilters(
           }
           seen.add(event.id);
           events.push(event);
+          if (opts.maxFetchEvents !== undefined && events.length > opts.maxFetchEvents) {
+            done(new RelayTooManyEventsError());
+          }
         },
         onEose(hints) {
           end = hints === undefined ? { type: "eose" } : { type: "eose", hints };

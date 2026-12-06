@@ -68,6 +68,15 @@ export class RelayClosedError extends RelayError {
     this.params = options?.params;
   }
 }
+/** A fetch exceeded its distinct-event cap; collected events are discarded. */
+export class RelayTooManyEventsError extends RelayError {
+  override name = "RelayTooManyEventsError";
+
+  constructor(url?: string) {
+    super("relay fetch exceeded the event cap", url);
+  }
+}
+
 /** A relay operation exceeded its deadline. */
 export class RelayTimeoutError extends RelayError {
   override name = "RelayTimeoutError";
