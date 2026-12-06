@@ -309,6 +309,9 @@ A `vX.Y.Z` tag runs `publish-npm.yml` (publishing `packages/nostr`, `packages/no
 
 ### Fixed
 
+- nk relay drivers publish their busy state before answering `subscribe`, so a routed-pool idle
+  sweep can no longer evict a relay whose subscription was accepted but whose caller resumed before
+  the driver reached its end-of-command bookkeeping.
 - `onAbort` now observes an already-aborted signal asynchronously (matching Node's
   `addAbortListener`) and its disposer cancels that pending callback. NIP-77 reconciliation no
   longer waits until its timeout when the caller's signal aborts between two negentropy rounds.

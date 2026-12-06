@@ -267,6 +267,9 @@ impl Driver {
                 deadline: None,
             },
         );
+        // The waiter can resume as soon as `reply` is sent; publish the busy
+        // state first so pool eviction never observes a live subscription as idle.
+        self.publish_idle();
         self.flush().await;
         drop(reply.send(Ok(sub)));
     }
