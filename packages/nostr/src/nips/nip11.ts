@@ -6,8 +6,11 @@
 import { NostrError } from "../core/error.ts";
 import type { Mutable } from "../core/util.ts";
 import { isHex32, isRecord } from "../core/util.ts";
-import { fetchManual, requireGlobalFetch } from "./http.ts";
+import { HttpError, httpRequest, requireGlobalFetch } from "./http.ts";
 import type { ManualFetch } from "./http.ts";
+
+export { HTTP_TIMEOUT_MS, HttpError, MAX_JSON_BYTES, MAX_SERVER_TEXT_CHARS } from "./http.ts";
+export type { HttpErrorCode } from "./http.ts";
 
 const ACCEPT = "application/nostr+json";
 
@@ -81,10 +84,8 @@ export function relayInfoHttpUrl(wsUrl: string): string {
   let url: URL;
   try {
     url = new URL(wsUrl);
-  } catch (error) {
-    throw new Nip11Error(`invalid relay URL: ${wsUrl}`, {
-      cause: error,
-    });
+  } catch {
+    throw new Nip11Error("invalid relay URL");
   }
 
   if (url.protocol === "wss:") {
@@ -92,7 +93,7 @@ export function relayInfoHttpUrl(wsUrl: string): string {
   } else if (url.protocol === "ws:") {
     url.protocol = "http:";
   } else if (url.protocol !== "https:" && url.protocol !== "http:") {
-    throw new Nip11Error(`unsupported relay URL scheme: ${url.protocol}`);
+    throw new Nip11Error("unsupported relay URL scheme");
   }
 
   return url.toString();
@@ -154,35 +155,23 @@ export function parseRelayInformation(json: unknown): RelayInformation {
 
 export async function fetchRelayInformation(
   wsUrl: string,
-  opts?: { fetch?: Nip11Fetch; signal?: AbortSignal },
+  opts?: { fetch?: Nip11Fetch; signal?: AbortSignal; timeoutMs?: number | undefined },
 ): Promise<RelayInformation> {
   const httpUrl = relayInfoHttpUrl(wsUrl);
   const fetchImpl =
     opts?.fetch ??
     requireGlobalFetch(() => new Nip11Error("no fetch implementation available; pass opts.fetch"));
 
-  const res = await fetchManual(
+  const res = await httpRequest(
     fetchImpl,
     httpUrl,
-    { headers: { Accept: ACCEPT }, signal: opts?.signal },
-    (cause) =>
-      new Nip11Error(`relay information request failed: ${httpUrl}`, {
-        cause,
-      }),
+    { headers: { Accept: ACCEPT }, signal: opts?.signal, timeoutMs: opts?.timeoutMs },
+    "json",
   );
 
   if (!res.ok) {
-    throw new Nip11Error(`relay information request failed: HTTP ${res.status}`);
+    throw new HttpError("bad-status", { status: res.status });
   }
 
-  let json: unknown;
-  try {
-    json = await res.json();
-  } catch (error) {
-    throw new Nip11Error("relay information document is not valid JSON", {
-      cause: error,
-    });
-  }
-
-  return parseRelayInformation(json);
+  return parseRelayInformation(res.data);
 }

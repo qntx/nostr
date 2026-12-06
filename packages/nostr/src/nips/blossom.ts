@@ -23,8 +23,17 @@ import {
   utf8Encoder,
   trimAscii,
 } from "../core/util.ts";
-import { fetchManual, requireGlobalFetch, sendManual } from "./http.ts";
-import type { ManualFetch } from "./http.ts";
+import { HttpError, httpRequest, requireGlobalFetch } from "./http.ts";
+import type { HttpExchange, HttpRead, ManualFetch } from "./http.ts";
+
+export {
+  HTTP_TIMEOUT_MS,
+  HttpError,
+  MAX_BLOB_BYTES,
+  MAX_JSON_BYTES,
+  MAX_SERVER_TEXT_CHARS,
+} from "./http.ts";
+export type { HttpErrorCode } from "./http.ts";
 
 export type BlobDescriptor = {
   readonly url: string;
@@ -39,7 +48,7 @@ export type BlobDescriptor = {
 /** A server's failed attempt inside {@link uploadToServers}, in order. */
 export type UploadFailure = {
   readonly server: string;
-  readonly error: BlossomError;
+  readonly error: BlossomError | HttpError;
 };
 
 /** {@link uploadToServers}' result: the winning upload plus every earlier failure. */
@@ -64,13 +73,6 @@ const AUTH_EXPIRATION_SECS = 3600;
 
 export class BlossomError extends NostrError {
   override name = "BlossomError";
-  readonly status?: number | undefined;
-
-  constructor(message: string, options?: ErrorOptions & { status?: number | undefined }) {
-    const { status, ...rest } = options ?? {};
-    super(message, rest);
-    this.status = status;
-  }
 }
 
 /** Every server in {@link uploadToServers} failed: carries each attempt's error in order. */
@@ -79,8 +81,7 @@ export class BlossomUploadError extends BlossomError {
   readonly failures: ReadonlyArray<UploadFailure>;
 
   constructor(failures: ReadonlyArray<UploadFailure>) {
-    const last = failures.at(-1)?.error;
-    super(last?.message ?? "blossom upload failed", { status: last?.status });
+    super("blossom upload failed on every server");
     this.failures = failures;
   }
 }
@@ -162,7 +163,7 @@ export function createAuthTemplate(
   },
 ): EventTemplate {
   if (!AUTH_VERBS.has(verb)) {
-    throw new BlossomError(`invalid blossom auth verb: ${verb}`);
+    throw new BlossomError("invalid blossom auth verb");
   }
   if (opts?.message !== undefined && trimAscii(opts.message) === "") {
     throw new BlossomError("blossom auth message must not be empty");
@@ -214,6 +215,10 @@ export async function upload(
     fetch?: BlossomFetch | undefined;
     signal?: AbortSignal | undefined;
     sha256?: string | undefined;
+    /** Whole-exchange deadline in milliseconds; defaults to HTTP_TIMEOUT_MS. */
+    timeoutMs?: number | undefined;
+    /** Descriptor-response byte cap; defaults to MAX_JSON_BYTES. */
+    maxBytes?: number | undefined;
     /** Request-body progress, forwarded to fetch adapters that support it. */
     onProgress?: ((sent: number, total: number) => void) | undefined;
   },
@@ -227,57 +232,89 @@ export async function upload(
   if (file.type !== "") {
     headers["Content-Type"] = file.type;
   }
-  const res = await blossomRequest(opts?.fetch, blossomUrl(server, "/upload"), {
-    method: "PUT",
-    headers,
-    body: file,
-    signal: opts?.signal,
-    onUploadProgress: opts?.onProgress,
-  });
-  return requireDescriptorHash(parseBlobDescriptor(await readJson(res)), hash);
+  const res = await blossomRequest(
+    opts?.fetch,
+    blossomUrl(server, "/upload"),
+    {
+      method: "PUT",
+      headers,
+      body: file,
+      signal: opts?.signal,
+      timeoutMs: opts?.timeoutMs,
+      maxBytes: opts?.maxBytes,
+      onUploadProgress: opts?.onProgress,
+    },
+    "json",
+  );
+  return acceptDescriptor(parseBlobDescriptor(res.data), hash, server);
 }
 
 export async function listBlobs(
   server: string,
   pubkey: string,
   auth: Event | undefined,
-  opts?: { fetch?: BlossomFetch; signal?: AbortSignal },
+  opts?: {
+    fetch?: BlossomFetch;
+    signal?: AbortSignal;
+    timeoutMs?: number | undefined;
+    /** List-response byte cap; defaults to MAX_JSON_BYTES. */
+    maxBytes?: number | undefined;
+  },
 ): Promise<BlobDescriptor[]> {
   const pk = assertHex32(pubkey, "pubkey");
   const headers: Record<string, string> = {};
   if (auth) {
     headers["Authorization"] = encodeAuthorizationHeader(auth);
   }
-  const res = await blossomRequest(opts?.fetch, blossomUrl(server, `/list/${pk}`), {
-    method: "GET",
-    headers,
-    signal: opts?.signal,
-  });
-  const json = await readJson(res);
-  if (!Array.isArray(json)) {
-    throw new BlossomError("blossom list response must be a JSON array", { status: res.status });
+  const res = await blossomRequest(
+    opts?.fetch,
+    blossomUrl(server, `/list/${pk}`),
+    {
+      method: "GET",
+      headers,
+      signal: opts?.signal,
+      timeoutMs: opts?.timeoutMs,
+      maxBytes: opts?.maxBytes,
+    },
+    "json",
+  );
+  if (!Array.isArray(res.data)) {
+    throw new BlossomError("blossom list response must be a JSON array");
   }
-  return json.map(parseBlobDescriptor);
+  return res.data.map(parseBlobDescriptor);
 }
 
 export async function deleteBlob(
   server: string,
   sha256Hex: string,
   auth: Event,
-  opts?: { fetch?: BlossomFetch; signal?: AbortSignal },
+  opts?: { fetch?: BlossomFetch; signal?: AbortSignal; timeoutMs?: number | undefined },
 ): Promise<void> {
   const hash = assertHex32(sha256Hex, "blob sha256");
-  await blossomRequest(opts?.fetch, blossomUrl(server, `/${hash}`), {
-    method: "DELETE",
-    headers: { Authorization: encodeAuthorizationHeader(auth) },
-    signal: opts?.signal,
-  });
+  await blossomRequest(
+    opts?.fetch,
+    blossomUrl(server, `/${hash}`),
+    {
+      method: "DELETE",
+      headers: { Authorization: encodeAuthorizationHeader(auth) },
+      signal: opts?.signal,
+      timeoutMs: opts?.timeoutMs,
+    },
+    "none",
+  );
 }
 
 export async function mirrorBlob(
   server: string,
   blob: BlobDescriptor,
-  opts: { auth: Event; fetch?: BlossomFetch; signal?: AbortSignal },
+  opts: {
+    auth: Event;
+    fetch?: BlossomFetch;
+    signal?: AbortSignal;
+    timeoutMs?: number | undefined;
+    /** Descriptor-response byte cap; defaults to MAX_JSON_BYTES. */
+    maxBytes?: number | undefined;
+  },
 ): Promise<BlobDescriptor> {
   const hash = assertHex32(blob.sha256, "blob sha256");
   const headers: Record<string, string> = {
@@ -289,13 +326,20 @@ export async function mirrorBlob(
   if (blob.type !== undefined && blob.type !== "") {
     headers["X-Content-Type"] = blob.type;
   }
-  const res = await blossomRequest(opts.fetch, blossomUrl(server, "/mirror"), {
-    method: "PUT",
-    headers,
-    body: JSON.stringify({ url: blob.url }),
-    signal: opts.signal,
-  });
-  return requireDescriptorHash(parseBlobDescriptor(await readJson(res)), hash);
+  const res = await blossomRequest(
+    opts.fetch,
+    blossomUrl(server, "/mirror"),
+    {
+      method: "PUT",
+      headers,
+      body: JSON.stringify({ url: blob.url }),
+      signal: opts.signal,
+      timeoutMs: opts.timeoutMs,
+      maxBytes: opts.maxBytes,
+    },
+    "json",
+  );
+  return acceptDescriptor(parseBlobDescriptor(res.data), hash, server);
 }
 
 /** BUD-06 statuses meaning the server has no preflight route. */
@@ -313,6 +357,7 @@ export async function checkUpload(
     fetch?: BlossomFetch | undefined;
     signal?: AbortSignal | undefined;
     sha256?: string | undefined;
+    timeoutMs?: number | undefined;
   },
 ): Promise<"accepted" | "unsupported"> {
   const hash =
@@ -325,19 +370,24 @@ export async function checkUpload(
   if (file.type) {
     headers["X-Content-Type"] = file.type;
   }
-  const url = blossomUrl(server, "/upload");
-  const res = await blossomFetch(opts?.fetch, url, {
-    method: "HEAD",
-    headers,
-    signal: opts?.signal,
-  });
+  const res = await blossomExchange(
+    opts?.fetch,
+    blossomUrl(server, "/upload"),
+    {
+      method: "HEAD",
+      headers,
+      signal: opts?.signal,
+      timeoutMs: opts?.timeoutMs,
+    },
+    "none",
+  );
   if (res.ok) {
     return "accepted";
   }
   if (PREFLIGHT_UNSUPPORTED.has(res.status)) {
     return "unsupported";
   }
-  throw blossomHttpError("HEAD", url, res);
+  throw badStatus(res);
 }
 
 /**
@@ -347,33 +397,59 @@ export async function checkUpload(
 export async function blobExists(
   server: string,
   sha256Hex: string,
-  opts?: { fetch?: BlossomFetch; signal?: AbortSignal },
+  opts?: { fetch?: BlossomFetch; signal?: AbortSignal; timeoutMs?: number | undefined },
 ): Promise<boolean> {
   const hash = assertHex32(sha256Hex, "blob sha256");
-  const url = blossomUrl(server, `/${hash}`);
-  const res = await blossomFetch(opts?.fetch, url, { method: "HEAD", signal: opts?.signal });
+  const res = await blossomExchange(
+    opts?.fetch,
+    blossomUrl(server, `/${hash}`),
+    {
+      method: "HEAD",
+      signal: opts?.signal,
+      timeoutMs: opts?.timeoutMs,
+    },
+    "none",
+  );
   if (res.status === 404) {
     return false;
   }
   if (res.ok) {
     return true;
   }
-  throw blossomHttpError("HEAD", url, res);
+  throw badStatus(res);
 }
 
 /** GET body, then verifyBlob. Non-2xx or sha256 mismatch → throw BlossomError. */
 export async function getBlob(
   server: string,
   sha256Hex: string,
-  opts?: { fetch?: BlossomFetch; signal?: AbortSignal },
+  opts?: {
+    fetch?: BlossomFetch;
+    signal?: AbortSignal;
+    timeoutMs?: number | undefined;
+    /** Body byte cap; defaults to MAX_BLOB_BYTES. */
+    maxBytes?: number | undefined;
+  },
 ): Promise<Uint8Array> {
   const hash = assertHex32(sha256Hex, "blob sha256");
-  const url = blossomUrl(server, `/${hash}`);
-  const res = await blossomFetch(opts?.fetch, url, { method: "GET", signal: opts?.signal });
+  const res = await blossomExchange(
+    opts?.fetch,
+    blossomUrl(server, `/${hash}`),
+    {
+      method: "GET",
+      signal: opts?.signal,
+      timeoutMs: opts?.timeoutMs,
+      maxBytes: opts?.maxBytes,
+    },
+    "bytes",
+  );
   if (!res.ok) {
-    throw blossomHttpError("GET", url, res);
+    throw badStatus(res);
   }
-  const bytes = new Uint8Array(await res.arrayBuffer());
+  const bytes = res.data;
+  if (bytes === undefined) {
+    throw new HttpError("bad-content");
+  }
   if (!(await verifyBlob(bytes, hash))) {
     throw new BlossomError("blob sha256 mismatch");
   }
@@ -388,7 +464,7 @@ export async function getBlob(
 export async function healBlobUrl(
   url: string,
   servers: ReadonlyArray<string>,
-  opts?: { fetch?: BlossomFetch; signal?: AbortSignal },
+  opts?: { fetch?: BlossomFetch; signal?: AbortSignal; timeoutMs?: number | undefined },
 ): Promise<string> {
   const hash = getHashFromURL(url);
   if (hash === undefined) {
@@ -398,7 +474,7 @@ export async function healBlobUrl(
   const ext = extensionFromHashUrl(url, hash);
   const fetchImpl = opts?.fetch ?? requireGlobalFetch(missingBlossomFetch);
 
-  const originalStatus = await headStatus(fetchImpl, url, opts?.signal);
+  const originalStatus = await headStatus(fetchImpl, url, opts?.signal, opts?.timeoutMs);
   // 2xx/3xx: still available. NIP-B7 only heals URLs that are not.
   if (originalStatus !== undefined && originalStatus >= 200 && originalStatus < 400) {
     return url;
@@ -411,7 +487,7 @@ export async function healBlobUrl(
     }
     const candidate = `${base}/${hash}${ext}`;
     // oxlint-disable-next-line eslint/no-await-in-loop -- probes servers in order, returning on the first hit
-    const status = await headStatus(fetchImpl, candidate, opts?.signal);
+    const status = await headStatus(fetchImpl, candidate, opts?.signal, opts?.timeoutMs);
     if (status !== undefined && status >= 200 && status < 300) {
       return candidate;
     }
@@ -433,6 +509,10 @@ export async function uploadToServers(
     fetch?: BlossomFetch | undefined;
     signal?: AbortSignal | undefined;
     sha256?: string | undefined;
+    /** Whole-exchange deadline in milliseconds; defaults to HTTP_TIMEOUT_MS. */
+    timeoutMs?: number | undefined;
+    /** Descriptor-response byte cap; defaults to MAX_JSON_BYTES. */
+    maxBytes?: number | undefined;
     /** BUD-06 preflight threshold: files of at least `minBytes` are HEADed before the PUT. */
     preflight?: { readonly minBytes: number } | undefined;
     /** Request-body progress, forwarded to fetch adapters that support it. */
@@ -453,6 +533,7 @@ export async function uploadToServers(
           fetch: opts.fetch,
           signal: opts.signal,
           sha256: hash,
+          timeoutMs: opts.timeoutMs,
         });
       }
       // oxlint-disable-next-line eslint/no-await-in-loop -- tries servers sequentially until one succeeds
@@ -460,21 +541,21 @@ export async function uploadToServers(
         fetch: opts?.fetch,
         signal: opts?.signal,
         sha256: hash,
+        timeoutMs: opts?.timeoutMs,
+        maxBytes: opts?.maxBytes,
         onProgress: opts?.onProgress,
       });
       return { descriptor, server, failures };
     } catch (error) {
-      if (isAbortError(error)) {
+      if (opts?.signal?.aborted === true) {
         throw error;
       }
       failures.push({
         server,
         error:
-          error instanceof BlossomError
+          error instanceof BlossomError || error instanceof HttpError
             ? error
-            : new BlossomError("blossom upload failed", {
-                cause: error,
-              }),
+            : new BlossomError("blossom upload failed"),
       });
     }
   }
@@ -536,14 +617,10 @@ function parseHttpUrl(raw: string): string | undefined {
 function blossomUrl(server: string, path: string): string {
   const base = parseHttpUrl(server);
   if (base === undefined) {
-    throw new BlossomError(`invalid blossom server URL: ${server}`);
+    throw new BlossomError("invalid blossom server URL");
   }
   const suffix = path.startsWith("/") ? path : `/${path}`;
   return `${base}${suffix}`;
-}
-
-function isAbortError(err: unknown): boolean {
-  return err instanceof Error && err.name === "AbortError";
 }
 
 /** Path suffix after the last 64-hex segment (`HASH.png` → `.png`). */
@@ -562,97 +639,124 @@ function extensionFromHashUrl(url: string, hash: string): string {
   return m?.[0] ?? "";
 }
 
-function missingBlossomFetch(): BlossomError {
-  return new BlossomError("no fetch implementation available; pass opts.fetch");
-}
-
-type ManualResponse = Awaited<ReturnType<ManualFetch>>;
-
-function blossomHttpError(method: string, url: string, res: ManualResponse): BlossomError {
-  let reason: string | undefined;
+/**
+ * BUD-02 `x-reason` is server-supplied text: carried only on {@link HttpError.serverText}, trimmed
+ * and capped there — never interpolated into a message.
+ */
+function xReason(res: HttpExchange): string | undefined {
   try {
-    reason = res.headers.get("x-reason") ?? undefined;
+    return res.headers.get("x-reason") ?? undefined;
   } catch {
-    reason = undefined;
+    return undefined;
   }
-  const detail = reason === undefined ? undefined : trimAscii(reason);
-  return new BlossomError(
-    detail === undefined || detail === ""
-      ? `blossom ${method} ${url} failed (${res.status})`
-      : detail,
-    { status: res.status },
-  );
 }
 
-async function blossomFetch(
+function badStatus(res: HttpExchange): HttpError {
+  return new HttpError("bad-status", { status: res.status, serverText: xReason(res) });
+}
+
+type BlossomInit = {
+  method: string;
+  headers?: Record<string, string>;
+  body?: Blob | string;
+  signal?: AbortSignal | undefined;
+  timeoutMs?: number | undefined;
+  maxBytes?: number | undefined;
+  onUploadProgress?: ((sent: number, total: number) => void) | undefined;
+};
+
+function blossomExchange(
   fetchImpl: BlossomFetch | undefined,
   url: string,
-  init: {
-    method: string;
-    headers?: Record<string, string>;
-    body?: Blob | string;
-    signal?: AbortSignal | undefined;
-    onUploadProgress?: ((sent: number, total: number) => void) | undefined;
-  },
-): Promise<ManualResponse> {
-  return fetchManual(
-    fetchImpl ?? requireGlobalFetch(missingBlossomFetch),
-    url,
-    init,
-    (err) =>
-      new BlossomError(`blossom ${init.method} ${url} failed`, {
-        cause: err,
-      }),
-  );
+  init: BlossomInit,
+  read: "bytes",
+): Promise<HttpExchange<Uint8Array>>;
+function blossomExchange(
+  fetchImpl: BlossomFetch | undefined,
+  url: string,
+  init: BlossomInit,
+  read: HttpRead,
+): Promise<HttpExchange>;
+async function blossomExchange(
+  fetchImpl: BlossomFetch | undefined,
+  url: string,
+  init: BlossomInit,
+  read: HttpRead,
+): Promise<HttpExchange> {
+  return httpRequest(fetchImpl ?? requireGlobalFetch(missingBlossomFetch), url, init, read);
+}
+
+/** Exchange that throws {@link HttpError} `bad-status` for any non-2xx response. */
+async function blossomRequest(
+  fetchImpl: BlossomFetch | undefined,
+  url: string,
+  init: BlossomInit,
+  read: HttpRead,
+): Promise<HttpExchange> {
+  const res = await blossomExchange(fetchImpl, url, init, read);
+  if (!res.ok) {
+    throw badStatus(res);
+  }
+  return res;
 }
 
 /**
- * HEAD with redirect:manual. Network → undefined. AbortError propagates. Never throws on HTTP
- * status.
+ * HEAD with redirect:manual and the exchange deadline. Network/timeout/too-large → undefined
+ * (treated as unavailable). Caller abort propagates. Never throws on HTTP status.
  */
 async function headStatus(
   fetchImpl: ManualFetch,
   url: string,
   signal?: AbortSignal,
+  timeoutMs?: number,
 ): Promise<number | undefined> {
   try {
-    const res = await sendManual(fetchImpl, url, { method: "HEAD", signal });
+    const res = await httpRequest(fetchImpl, url, { method: "HEAD", signal, timeoutMs }, "none");
     return res.status;
   } catch (error) {
-    if (isAbortError(error)) {
+    if (signal?.aborted === true) {
       throw error;
     }
     return undefined;
   }
 }
 
-async function blossomRequest(
-  fetchImpl: BlossomFetch | undefined,
-  url: string,
-  init: {
-    method: string;
-    headers?: Record<string, string>;
-    body?: Blob | string;
-    signal?: AbortSignal | undefined;
-    onUploadProgress?: ((sent: number, total: number) => void) | undefined;
-  },
-): Promise<ManualResponse> {
-  const res = await blossomFetch(fetchImpl, url, init);
-  if (res.ok) {
-    return res;
-  }
-  throw blossomHttpError(init.method, url, res);
+function missingBlossomFetch(): BlossomError {
+  return new BlossomError("no fetch implementation available; pass opts.fetch");
 }
 
-async function readJson(res: ManualResponse): Promise<unknown> {
-  try {
-    return await res.json();
-  } catch (error) {
-    throw new BlossomError("invalid blossom JSON response", {
-      cause: error,
-      status: res.status,
-    });
+/**
+ * I5 descriptor acceptance for upload/mirror responses: the hash must match exactly and the URL
+ * must parse, be `https:` or share the configured server's protocol (an `http://127.0.0.1` dev
+ * server may return http URLs), and carry the hash in its path.
+ */
+function acceptDescriptor(desc: BlobDescriptor, expected: string, server: string): BlobDescriptor {
+  if (desc.sha256 !== expected) {
+    throw new BlossomError("blob descriptor sha256 mismatch");
   }
+  const serverBase = parseHttpUrl(server);
+  let serverProtocol: string | undefined;
+  if (serverBase !== undefined) {
+    try {
+      serverProtocol = new URL(serverBase).protocol;
+    } catch {
+      serverProtocol = undefined;
+    }
+  }
+  let parsed: URL | undefined;
+  try {
+    parsed = new URL(desc.url);
+  } catch {
+    parsed = undefined;
+  }
+  if (
+    parsed === undefined ||
+    (parsed.protocol !== "https:" && parsed.protocol !== serverProtocol) ||
+    !parsed.pathname.includes(expected)
+  ) {
+    throw new BlossomError("blob descriptor url rejected");
+  }
+  return desc;
 }
 
 export function parseBlobDescriptor(json: unknown): BlobDescriptor {
@@ -707,11 +811,4 @@ function isTagShape(value: unknown): value is string[] {
   return (
     Array.isArray(value) && value.length > 0 && value.every((item) => typeof item === "string")
   );
-}
-
-function requireDescriptorHash(desc: BlobDescriptor, expected: string): BlobDescriptor {
-  if (desc.sha256 !== expected) {
-    throw new BlossomError("blob descriptor sha256 mismatch");
-  }
-  return desc;
 }

@@ -9,6 +9,86 @@ A `vX.Y.Z` tag runs `publish-npm.yml` (publishing `packages/nostr`, `packages/no
 
 ## [Unreleased]
 
+### Security
+
+- **BREAKING (F5):** NIP-42 AUTH signing is bounded per connection — a hostile relay can trigger
+  at most 8 signature prompts (or remote-signer round-trips) per connection; concurrent `auth()`
+  calls coalesce onto one follow-up that signs only the latest challenge, and reconnect backoff
+  no longer resets for accept-then-close relays (a connection must stay open 10 s before the
+  backoff restarts). Consumers running automatic AUTH need no action; relays that once could
+  flood a signer now hit `authlimit` instead.
+- **I2:** event verifiers are strict — `Relay`, NIP-47 response matching, and NIP-59 unwrapping
+  now accept an event only when the injected verifier returns exactly `true`. A throw or any
+  non-boolean return kills the verifier (`verifiererror` once) instead of being coerced by
+  truthiness. Consumers with compliant synchronous verifiers need no action; a verifier that
+  (incorrectly) returned a truthy non-boolean now drops events.
+- **F14:** `onEventSeen` fires only for events that matched the subscription filters and passed
+  verification — forged or non-matching EVENT frames no longer reach the callback or the
+  dedupe/pending bookkeeping (which is now FIFO-bounded, closing an unbounded-memory vector).
+  Consumers relying on `onEventSeen` for unverified traffic (none should) must verify themselves.
+- **I3:** `Client.sync` downloads are scoped and capped — batch REQs are the intersection of the
+  sync filter and the batch ids, a direct filter/id guard runs before ingest, at most 10 000 ids
+  are fetched per relay per run, and the remainder is reported in `SyncSummary.deferred`. A
+  relay can no longer push out-of-scope or unlimited events through the sync download path.
+- **I3-sibling:** the NIP-77 responder no longer drops an entire IdList that exceeds the 60 kB
+  frame limit — it truncates like the reference implementation (hoytech/negentropy), so syncing
+  a relay with thousands of divergent events converges instead of reporting zero differences.
+- **F12:** NIP-05, NIP-11, and Blossom HTTP exchanges now run through one bounded implementation:
+  a 10 s deadline covering request, headers, and body (even when the fetch adapter ignores the
+  abort signal), response-size caps enforced before and during body reads, and no unbounded
+  buffering on adapters without a readable stream. A malicious or broken HTTP endpoint can no
+  longer hang the caller forever or exhaust memory with an unbounded response.
+- **F11:** NIP-05 documents are resolved with own-property lookups only — a `constructor`,
+  `__proto__`, or `toString` local part can no longer read prototype-chain values or write to
+  `Object.prototype` through the parsed document.
+- **I5:** Blossom upload/mirror descriptors are validated before acceptance: the SHA-256 must
+  match exactly, the URL must parse, use `https:` (or the server's own protocol for http dev
+  servers), and carry the hash in its path. A server can no longer redirect clients to arbitrary
+  or hash-less URLs through a forged descriptor.
+- **item-12:** error messages in `nips/http.ts`, `nips/nip05.ts`, `nips/nip11.ts`, and
+  `nips/blossom.ts` never interpolate server-controlled text, URLs, or user input — Blossom
+  `x-reason` is carried only as a trimmed, 256-character-capped `HttpError.serverText`, and no
+  error `cause` chains a runtime exception whose text may echo the URL (including userinfo).
+
+### Changed
+
+- **BREAKING:** `BlossomError` no longer carries `status` or server-controlled message text;
+  HTTP failures are `HttpError` (`code`/`status`/`serverText`). Read `HttpError.status` and
+  `HttpError.serverText` instead of `BlossomError.status`/message, and expect `HttpError` with
+  `code` `"timeout" | "too-large" | "bad-status" | "bad-content" | "network"` from Blossom,
+  `fetchRelayInformation`, and NIP-05 plumbing.
+- **BREAKING:** `BlossomUploadError` has a fixed message (`"blossom upload failed on every
+  server"`), no `status`, and its `failures[].error` is `BlossomError | HttpError`. Consumers
+  branching on the old `status` should inspect `failures` entries individually.
+- **BREAKING:** `ManualFetch` adapters no longer need `json()` — responses are decoded by the
+  library; adapters must expose a readable `body` stream or a truthful `content-length` header,
+  because a buffered-only response without a length is rejected as `too-large` (buffering cannot
+  be bounded, e.g. on React Native).
+- **BREAKING:** `Nip11Error` is now only for relay URL/scheme validation, with fixed messages;
+  HTTP failures from `fetchRelayInformation` throw `HttpError` instead.
+- Blossom callers transferring large media or slow networks should pass `timeoutMs` (and
+  `maxBytes` for `getBlob`/`upload`/`uploadToServers`/`mirrorBlob`/`listBlobs`) — the 10 s
+  whole-exchange deadline and the byte caps (1 MiB JSON, 16 MiB blobs) now apply by default.
+
+### Added
+
+- `MAX_AUTH_SIGNATURES_PER_CONNECTION` and the `authlimit` event (Relay and Pool) for the
+  per-connection NIP-42 signing budget; `STABLE_CONNECTION_MS` for the reconnect-backoff reset
+  window.
+- `RecentIds` (FIFO-bounded id set) and `RECENT_EVENT_IDS` in `@qntx/nostr/relay`.
+- `SYNC_MAX_NEED_PER_RELAY` and `SyncSummary.deferred` for capped NIP-77 down-syncs.
+- `HttpError`, `HttpErrorCode`, `HTTP_TIMEOUT_MS`, `MAX_JSON_BYTES`, `MAX_BLOB_BYTES`, and
+  `MAX_SERVER_TEXT_CHARS` re-exported from the nip05/nip11/blossom modules; `timeoutMs` options
+  across the NIP-05/NIP-11/Blossom HTTP functions and `maxBytes` on the Blossom data functions.
+
+### Fixed
+
+- A new NIP-42 challenge no longer discards the in-flight AUTH attempt, which previously let a
+  challenge flood multiply concurrent signature requests.
+- Duplicate events are verified per relay before `onEventSeen`/delivery decisions, so a forged
+  copy from one relay can no longer suppress or poison bookkeeping for the authentic copy.
+- NIP-77 batch REQ filters no longer inherit a `limit` that could truncate the requested ids.
+
 ## [0.18.0] - 2026-11-28
 
 ### Added
