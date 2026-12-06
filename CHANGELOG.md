@@ -11,6 +11,17 @@ A `vX.Y.Z` tag runs `publish-npm.yml` (publishing `packages/nostr`, `packages/no
 
 ### Security
 
+- Errors raised while decoding or parsing no longer echo input text or bytes in any language
+  surface. Rust: `JsonError` no longer carries the `serde_json` message (which quoted input
+  values, e.g. a decrypted NIP-59 rumor) and has no `source()`; its `Display` is
+  `invalid JSON (<kind>) at line L, column C` over the new `JsonErrorKind` (`Syntax`/`Data`/`Eof`)
+  and position accessors. `message::Error::UnknownType`, nip19 `UnknownPrefix`/`DecodeError`,
+  nip49 `UnexpectedPrefix`/`UnsupportedVersion`/`InvalidKeySecurity`, `url::Error::UnsupportedScheme`
+  and filter `InvalidTagLetter` no longer embed the input. TS: `hexToBytes`, `normalizeURL`,
+  `parseClientMessage`/`parseRelayMessage`, nip19 `decode`, nip21 `parseNostrURI`, nip98
+  `unpackEventFromToken`, nip51 private-tag parsing and the ECDH wrapper throw fixed messages with
+  no `cause` from the underlying parser. (ts F2)
+
 - `parseContent`/`parse_content` (NIP-27) no longer scan quadratic input: trailing closers were
   re-counted over the whole URL run for every dropped `)`/`]` and every failed `http(s)://`/`ws(s)://`
   candidate resumed the scan one scalar later, so `"https://a.com/" + ")" * n` and `"http://" * n`

@@ -18,28 +18,79 @@ use crate::event::{Tag, Tags};
 use crate::limits::MAX_SAFE_INTEGER;
 
 /// A `serde_json` parse/validation failure, wrapped so no `serde_json`
-/// type leaks into the public API.
-///
-/// `Display` and [`core::error::Error::source`] both render the underlying
-/// parser message, which names the offending field.
+/// type — and no input text — leaks into the public API. `serde_json`
+/// messages quote input values, so only the category and position are
+/// kept; the message is dropped.
 #[derive(Debug)]
-pub struct JsonError(serde_json::Error);
+pub struct JsonError {
+    kind: JsonErrorKind,
+    line: usize,
+    column: usize,
+}
+
+impl JsonError {
+    /// The failure category.
+    #[must_use]
+    pub fn kind(&self) -> JsonErrorKind {
+        self.kind
+    }
+
+    /// The 1-based line of the failure.
+    #[must_use]
+    pub fn line(&self) -> usize {
+        self.line
+    }
+
+    /// The 1-based column of the failure.
+    #[must_use]
+    pub fn column(&self) -> usize {
+        self.column
+    }
+}
+
+/// The failure category of a [`JsonError`].
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JsonErrorKind {
+    /// The input is not valid JSON.
+    Syntax,
+    /// The JSON is valid but does not fit the target type.
+    Data,
+    /// The input ended mid-value.
+    Eof,
+}
 
 impl fmt::Display for JsonError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(f)
+        let kind = match self.kind {
+            JsonErrorKind::Syntax => "syntax error",
+            JsonErrorKind::Data => "data error",
+            JsonErrorKind::Eof => "end of input",
+        };
+        if self.line == 0 {
+            write!(f, "invalid JSON ({kind})")
+        } else {
+            write!(f, "invalid JSON ({kind}) at line {}, column {}", self.line, self.column)
+        }
     }
 }
 
-impl core::error::Error for JsonError {
-    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
-        Some(&self.0)
-    }
-}
+impl core::error::Error for JsonError {}
 
 impl From<serde_json::Error> for JsonError {
     fn from(error: serde_json::Error) -> Self {
-        Self(error)
+        use serde_json::error::Category;
+        let kind = match error.classify() {
+            Category::Syntax => JsonErrorKind::Syntax,
+            Category::Eof => JsonErrorKind::Eof,
+            // `Io` cannot occur for in-memory input.
+            Category::Data | Category::Io => JsonErrorKind::Data,
+        };
+        Self {
+            kind,
+            line: error.line(),
+            column: error.column(),
+        }
     }
 }
 
@@ -240,12 +291,13 @@ mod tests {
     }
 
     #[test]
-    fn json_error_displays_and_sources_serde() {
+    fn json_error_reports_kind_and_position_only() {
         let error = serde_json::from_str::<u64>("\"x\"")
-            .map_err(JsonError)
+            .map_err(JsonError::from)
             .unwrap_err();
-        let text = error.to_string();
-        assert_ne!(text.len(), 0);
-        assert!(core::error::Error::source(&error).is_some());
+        assert_eq!(error.kind(), crate::JsonErrorKind::Data);
+        assert!(error.to_string().starts_with("invalid JSON (data error)"));
+        assert!(!error.to_string().contains('x'));
+        assert!(core::error::Error::source(&error).is_none());
     }
 }

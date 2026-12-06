@@ -56,11 +56,8 @@ impl fmt::Display for Field {
 #[non_exhaustive]
 pub enum Error {
     /// A tag-condition key is not a single ASCII letter.
-    #[error("invalid tag letter: {letter:?} is not a single ASCII letter")]
-    InvalidTagLetter {
-        /// The offending character.
-        letter: char,
-    },
+    #[error("invalid tag letter: not a single ASCII letter")]
+    InvalidTagLetter,
     /// A list field was given no values — empty lists are invalid both on
     /// the wire and at construction.
     #[error("empty filter list: {field}")]
@@ -104,7 +101,7 @@ impl TryFrom<char> for SingleLetterTag {
     type Error = Error;
 
     fn try_from(letter: char) -> Result<Self> {
-        Self::new(letter).ok_or(Error::InvalidTagLetter { letter })
+        Self::new(letter).ok_or(Error::InvalidTagLetter)
     }
 }
 
@@ -470,8 +467,8 @@ impl Filter {
     ///
     /// # Errors
     ///
-    /// [`JsonError`] on any malformed input; the message names the
-    /// offending field.
+    /// [`JsonError`] on any malformed input, reported by category and
+    /// position — never with input text.
     pub fn from_json(json: &str) -> json::Result<Self> {
         serde_json::from_str(json).map_err(JsonError::from)
     }
@@ -842,7 +839,7 @@ mod tests {
         assert_eq!(SingleLetterTag::try_from('p').unwrap(), letter('p'));
         assert!(matches!(
             SingleLetterTag::try_from('-'),
-            Err(Error::InvalidTagLetter { letter: '-' })
+            Err(Error::InvalidTagLetter)
         ));
     }
 

@@ -46,11 +46,8 @@ pub enum Error {
     #[error("message must be a non-empty JSON array")]
     NotAMessageArray,
     /// The message type string is not a known NIP-01/42/45/77 type.
-    #[error("unknown message type {ty}")]
-    UnknownType {
-        /// The unrecognized type string.
-        ty: String,
-    },
+    #[error("unknown message type")]
+    UnknownType,
     /// A known message type has the wrong arity or field types.
     #[error("invalid {ty} message")]
     InvalidMessage {
@@ -96,7 +93,7 @@ pub(crate) fn read_type<'de, A: SeqAccess<'de>>(
         .iter()
         .copied()
         .find(|known| *known == label)
-        .ok_or_else(|| DeError::custom(Error::UnknownType { ty: label.clone() }))
+        .ok_or_else(|| DeError::custom(Error::UnknownType))
 }
 
 /// A non-empty, even-length lowercase hex string.

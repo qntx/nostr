@@ -119,8 +119,8 @@ export const nobleBackend: NostrBackend = {
     let shared: Uint8Array;
     try {
       shared = secp256k1.getSharedSecret(secretKey, new Uint8Array([0x02, ...publicKeyX]));
-    } catch (error) {
-      throw new CryptoError("invalid ECDH input", { cause: error });
+    } catch {
+      throw new CryptoError("invalid ECDH input");
     }
     const x = shared.slice(1, 33);
     shared.fill(0);

@@ -109,8 +109,8 @@ export function unpackEventFromToken(token: string): Event {
   let json: string;
   try {
     json = utf8Decoder.decode(decodeStandardBase64(encoded));
-  } catch (error) {
-    throw new Nip98Error("invalid token encoding", { cause: error });
+  } catch {
+    throw new Nip98Error("invalid token encoding");
   }
   if (!json.startsWith("{")) {
     throw new Nip98Error("invalid token");
@@ -119,8 +119,8 @@ export function unpackEventFromToken(token: string): Event {
   let parsed: unknown;
   try {
     parsed = JSON.parse(json);
-  } catch (error) {
-    throw new Nip98Error("invalid token JSON", { cause: error });
+  } catch {
+    throw new Nip98Error("invalid token JSON");
   }
   if (!validateSignedEvent(parsed)) {
     throw new Nip98Error("token is not a signed event");

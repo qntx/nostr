@@ -25,11 +25,8 @@ pub enum Error {
         source: url::ParseError,
     },
     /// The scheme is not `http`, `https`, `ws`, or `wss`.
-    #[error("unsupported relay URL scheme: {scheme}:")]
-    UnsupportedScheme {
-        /// The offending scheme, without the colon.
-        scheme: String,
-    },
+    #[error("unsupported relay URL scheme")]
+    UnsupportedScheme,
     /// Rewriting `http:`/`https:` to `ws:`/`wss:` failed —
     /// `url::Url::set_scheme` reports no detail.
     #[error("could not rewrite the relay URL scheme")]
@@ -68,9 +65,7 @@ impl RelayUrl {
             "https" => Some("wss"),
             "ws" | "wss" => None,
             scheme => {
-                return Err(Error::UnsupportedScheme {
-                    scheme: String::from(scheme),
-                });
+                return Err(Error::UnsupportedScheme);
             }
         };
         if let Some(target) = rewrite {

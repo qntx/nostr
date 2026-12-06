@@ -878,3 +878,43 @@ describe("hasLoneSurrogate", () => {
     expect(hasLoneSurrogate("🚀")).toBe(false);
   });
 });
+
+// F2 regression: core parse errors never echo input.
+describe("core errors never echo input", () => {
+  function expectNoLeak(error: unknown, secrets: string[]): void {
+    const err = error as Error & { cause?: unknown };
+    const serialized = JSON.stringify(error, Object.getOwnPropertyNames(error));
+    for (const secret of secrets) {
+      expect(err.message).not.toContain(secret);
+      expect(String(error)).not.toContain(secret);
+      expect(String(err.cause)).not.toContain(secret);
+      expect(serialized).not.toContain(secret);
+    }
+  }
+
+  test("relay URL with marker scheme and invalid URL", () => {
+    for (const input of ["secretmarker123x://relay.example", "wss://secretmarker123 example"]) {
+      let error: unknown;
+      try {
+        normalizeURL(input);
+      } catch (error_) {
+        error = error_;
+      }
+      expect(error).toBeInstanceOf(Error);
+      expectNoLeak(error, ["secretmarker123"]);
+    }
+  });
+
+  test("unknown message types with marker", () => {
+    for (const parse of [parseClientMessage, parseRelayMessage]) {
+      let error: unknown;
+      try {
+        parse(JSON.stringify(["SECRETTYPE", "SECRETMARKER123"]));
+      } catch (error_) {
+        error = error_;
+      }
+      expect(error).toBeInstanceOf(Error);
+      expectNoLeak(error, ["SECRETMARKER123", "SECRETTYPE"]);
+    }
+  });
+});

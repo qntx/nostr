@@ -44,7 +44,7 @@ export function parseNostrURI(uri: string): NostrURI {
   const match = /^[Nn][Oo][Ss][Tt][Rr]:([A-Za-z0-9]+1[02-9AC-HJ-NP-Zac-hj-np-z]+)$/.exec(uri);
   const entity = match?.at(1);
   if (entity === undefined) {
-    throw new Nip21Error(`invalid Nostr URI: ${uri}`);
+    throw new Nip21Error("invalid Nostr URI");
   }
   if (lowerAscii(entity).startsWith("nsec1")) {
     throw new Nip21Error("NIP-21 identifiers exclude nsec");
@@ -52,8 +52,8 @@ export function parseNostrURI(uri: string): NostrURI {
   let decoded: DecodedResult;
   try {
     decoded = decode(entity);
-  } catch (error) {
-    throw new Nip21Error(`invalid Nostr URI: ${uri}`, { cause: error });
+  } catch {
+    throw new Nip21Error("invalid Nostr URI");
   }
   return {
     uri: `nostr:${entity}`,

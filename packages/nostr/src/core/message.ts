@@ -198,7 +198,7 @@ export function parseClientMessage(raw: string): ClientMessage {
       return ["NEG-CLOSE", assertSubscriptionId(items[1])];
 
     default:
-      throw new MessageError(`unknown client message type: ${String(type)}`);
+      throw new MessageError("unknown client message type");
   }
 }
 
@@ -318,7 +318,7 @@ export function parseRelayMessage(raw: string): RelayMessage {
       return ["NEG-ERR", assertSubscriptionId(items[1]), items[2]];
 
     default:
-      throw new MessageError(`unknown relay message type: ${String(type)}`);
+      throw new MessageError("unknown relay message type");
   }
 }
 

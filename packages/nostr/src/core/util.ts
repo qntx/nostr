@@ -27,10 +27,8 @@ export function randomBytes(length: number): Uint8Array {
 export function hexToBytes(hex: string): Uint8Array {
   try {
     return nobleHexToBytes(hex);
-  } catch (error) {
-    throw new HexError(`invalid hex string of length ${hex.length}`, {
-      cause: error,
-    });
+  } catch {
+    throw new HexError(`invalid hex string of length ${hex.length}`);
   }
 }
 
@@ -163,7 +161,7 @@ export function normalizeURL(url: string): string {
       p.protocol = "wss:";
     }
     if (p.protocol !== "ws:" && p.protocol !== "wss:") {
-      throw new UrlError(`unsupported relay URL scheme: ${p.protocol}`);
+      throw new UrlError("unsupported relay URL scheme");
     }
     p.pathname = p.pathname.replaceAll(/\/+/g, "/");
     if (p.pathname.endsWith("/") && p.pathname.length > 1) {
@@ -179,9 +177,7 @@ export function normalizeURL(url: string): string {
     if (error instanceof UrlError) {
       throw error;
     }
-    throw new UrlError(`invalid URL: ${url}`, {
-      cause: error,
-    });
+    throw new UrlError("invalid URL");
   }
 }
 

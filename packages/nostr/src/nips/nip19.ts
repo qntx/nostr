@@ -1,7 +1,7 @@
 import { secp256k1 } from "@noble/curves/secp256k1.js";
 import { bech32 } from "@scure/base";
 
-import { NostrError, errorMessage } from "../core/error.ts";
+import { NostrError } from "../core/error.ts";
 import type { Mutable } from "../core/util.ts";
 import {
   assertByteLength,
@@ -216,8 +216,8 @@ export function decode(code: string): DecodedResult {
     const { prefix: hrp, words } = bech32.decode(code, Bech32MaxSize);
     prefix = hrp;
     data = new Uint8Array(bech32.fromWords(words));
-  } catch (error) {
-    throw new Nip19Error(`invalid bech32: ${errorMessage(error)}`, { cause: error });
+  } catch {
+    throw new Nip19Error("invalid bech32 encoding");
   }
 
   switch (prefix) {
@@ -310,6 +310,6 @@ export function decode(code: string): DecodedResult {
       }
       return { type: prefix, data: bytesToHex(data) };
     default:
-      throw new Nip19Error(`unknown prefix ${prefix}`);
+      throw new Nip19Error("unknown bech32 prefix");
   }
 }

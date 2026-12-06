@@ -245,3 +245,31 @@ describe("nip98", () => {
     expect(unpackEventFromToken(`NOSTR ${raw}`).id).toBe(event.id);
   });
 });
+
+// F2 regression: parse errors never echo input.
+function expectNoLeak(error: unknown, secrets: string[]): void {
+  const err = error as Error & { cause?: unknown };
+  const serialized = JSON.stringify(error, Object.getOwnPropertyNames(error));
+  for (const secret of secrets) {
+    expect(err.message).not.toContain(secret);
+    expect(String(error)).not.toContain(secret);
+    expect(String(err.cause)).not.toContain(secret);
+    expect(serialized).not.toContain(secret);
+  }
+}
+
+describe("nip98 errors never echo input", () => {
+  test.each([
+    ["bad base64", "Nostr !!!SECRETMARKER123!!!"],
+    ["bad json", `Nostr ${btoa("SECRETMARKER123 not json")}`],
+  ])("%s", (_name, input) => {
+    let error: unknown;
+    try {
+      unpackEventFromToken(input);
+    } catch (error_) {
+      error = error_;
+    }
+    expect(error).toBeInstanceOf(Error);
+    expectNoLeak(error, ["SECRETMARKER123"]);
+  });
+});

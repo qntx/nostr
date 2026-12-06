@@ -58,11 +58,8 @@ pub enum Error {
         source: crate::nips::nip19::DecodeError,
     },
     /// The human-readable prefix is not `ncryptsec`.
-    #[error("unexpected prefix {found}: expected ncryptsec")]
-    UnexpectedPrefix {
-        /// The prefix that was found.
-        found: String,
-    },
+    #[error("unexpected prefix: expected ncryptsec")]
+    UnexpectedPrefix,
     /// The decoded payload is not the 91-byte NIP-49 record.
     #[error("invalid ncryptsec length: {found} bytes")]
     InvalidLength {
@@ -70,17 +67,11 @@ pub enum Error {
         found: usize,
     },
     /// The payload version byte is not `0x02`.
-    #[error("unsupported ncryptsec version {version:#04x}")]
-    UnsupportedVersion {
-        /// The version byte that was found.
-        version: u8,
-    },
+    #[error("unsupported ncryptsec version")]
+    UnsupportedVersion,
     /// The key-security byte is not 0x00, 0x01, or 0x02.
-    #[error("invalid key security byte {byte:#04x}")]
-    InvalidKeySecurity {
-        /// The byte that was found.
-        byte: u8,
-    },
+    #[error("invalid key security byte")]
+    InvalidKeySecurity,
     /// `rng` failed to fill the salt or nonce.
     #[error("rng failed")]
     Rng,
@@ -293,9 +284,7 @@ impl FromStr for EncryptedSecretKey {
         let (hrp, payload) = crate::nips::nip19::decode_bech32(ncryptsec)
             .map_err(|e| Error::Bech32 { source: e })?;
         if hrp != HRP_NCRYPTSEC {
-            return Err(Error::UnexpectedPrefix {
-                found: hrp.as_str().to_owned(),
-            });
+            return Err(Error::UnexpectedPrefix);
         }
         let record: [u8; PAYLOAD_LEN] =
             payload
@@ -306,14 +295,14 @@ impl FromStr for EncryptedSecretKey {
                 })?;
         let version = record[0];
         if version != VERSION {
-            return Err(Error::UnsupportedVersion { version });
+            return Err(Error::UnsupportedVersion);
         }
         let byte = record[KSB_INDEX];
         let key_security = match byte {
             0x00 => KeySecurity::Insecure,
             0x01 => KeySecurity::Secure,
             0x02 => KeySecurity::Unknown,
-            _ => return Err(Error::InvalidKeySecurity { byte }),
+            _ => return Err(Error::InvalidKeySecurity),
         };
         let mut salt = [0u8; SALT_LEN];
         salt.copy_from_slice(&record[2..2 + SALT_LEN]);
@@ -447,7 +436,7 @@ mod tests {
         let bad_version = crate::nips::nip19::encode_bech32(HRP_NCRYPTSEC, &payload);
         assert!(matches!(
             bad_version.parse::<EncryptedSecretKey>(),
-            Err(Error::UnsupportedVersion { version: 0x01 })
+            Err(Error::UnsupportedVersion)
         ));
         // Bad key-security byte.
         payload[0] = VERSION;
@@ -455,7 +444,7 @@ mod tests {
         let bad_ksb = crate::nips::nip19::encode_bech32(HRP_NCRYPTSEC, &payload);
         assert!(matches!(
             bad_ksb.parse::<EncryptedSecretKey>(),
-            Err(Error::InvalidKeySecurity { byte: 0x07 })
+            Err(Error::InvalidKeySecurity)
         ));
     }
 
