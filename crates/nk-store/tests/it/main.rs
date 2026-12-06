@@ -35,6 +35,8 @@
 //! "clear wipes events and bounds" is ported without the bound assertions.
 
 mod common;
+#[cfg(feature = "sqlite")]
+mod differential;
 
 use nk_core::{
     Coordinate, Event, EventId, Filter, Kind, PublicKey, SecretKey, SingleLetterTag, Tag, Timestamp,
@@ -927,8 +929,8 @@ fn replaceable_tie_breaks_by_id() {
 /// The result set `packages/nostr/scripts/parity/sqlite.ts collect`
 /// produces: query/count/negentropy results plus each fixture id's
 /// `first_seen_at` (`null` when the event is not stored — `firstSeen`
-/// values are wall-clock, so each writing side records its own
-/// `*-results.json`).
+/// values use the same injected fixed clock, so each writing side records
+/// a fully comparable `*-results.json`).
 #[cfg(feature = "sqlite")]
 fn collect_interop(
     store: &SqliteStore,
@@ -976,6 +978,110 @@ fn collect_interop(
                 })
             })
             .collect::<Vec<_>>(),
+    })
+}
+
+#[cfg(feature = "sqlite")]
+fn expected_interop_checks() -> serde_json::Value {
+    serde_json::json!({
+        "xPut": "duplicate",
+        "yPut": "accepted",
+        "expiredAfterAdvance": {
+            "queryRows": 0,
+            "count": 0,
+            "get": null,
+            "firstSeen": null,
+        },
+        "triggerPut": "duplicate",
+        "physicalExpiringRows": 0,
+    })
+}
+
+#[cfg(feature = "sqlite")]
+fn interop_baseline(value: &serde_json::Value) -> serde_json::Value {
+    let mut baseline = value.clone();
+    if let Some(object) = baseline.as_object_mut() {
+        object.remove("checks");
+    }
+    baseline
+}
+
+#[cfg(feature = "sqlite")]
+fn interop_with_checks(
+    baseline: &serde_json::Value,
+    checks: serde_json::Value,
+) -> serde_json::Value {
+    let mut value = baseline.clone();
+    value
+        .as_object_mut()
+        .unwrap_or_else(|| panic!("interop result object"))
+        .insert("checks".to_owned(), checks);
+    value
+}
+
+#[cfg(feature = "sqlite")]
+const fn interop_put_outcome(outcome: PutOutcome) -> &'static str {
+    match outcome {
+        PutOutcome::Accepted => "accepted",
+        PutOutcome::Duplicate => "duplicate",
+        PutOutcome::Replaced => "replaced",
+        PutOutcome::Rejected => "rejected",
+        PutOutcome::Ephemeral => "ephemeral",
+        PutOutcome::Expired => "expired",
+        PutOutcome::Deleted => "deleted",
+    }
+}
+
+/// Performs the deterministic reader-side mutation checks against `path`.
+/// The store starts at the writer clock, then advances beyond the fixture's
+/// expiration before one final write physically purges it.
+#[cfg(feature = "sqlite")]
+fn run_interop_checks(
+    store: SqliteStore,
+    path: &std::path::Path,
+    clock: &Arc<AtomicU64>,
+    x: &Event,
+    y: &Event,
+    expiring: &Event,
+) -> serde_json::Value {
+    let x_put = store.put(x).unwrap_or_else(|e| panic!("{e}"));
+    let y_put = store.put(y).unwrap_or_else(|e| panic!("{e}"));
+    clock.store(1_101, Ordering::Relaxed);
+    let expired_filter = Filter::new()
+        .ids([expiring.id()])
+        .unwrap_or_else(|e| panic!("{e}"));
+    let query_rows = store
+        .query(std::slice::from_ref(&expired_filter))
+        .unwrap_or_else(|e| panic!("{e}"))
+        .len();
+    let count = store
+        .count(std::slice::from_ref(&expired_filter))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let get = store.get(&expiring.id()).unwrap_or_else(|e| panic!("{e}"));
+    let first_seen = store
+        .first_seen_at(&expiring.id())
+        .unwrap_or_else(|e| panic!("{e}"));
+    let trigger_put = store.put(x).unwrap_or_else(|e| panic!("{e}"));
+    drop(store);
+    let conn = rusqlite::Connection::open(path).unwrap_or_else(|e| panic!("{e}"));
+    let physical: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM events WHERE id = ?",
+            [expiring.id().to_hex()],
+            |row| row.get(0),
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+    serde_json::json!({
+        "xPut": interop_put_outcome(x_put),
+        "yPut": interop_put_outcome(y_put),
+        "expiredAfterAdvance": {
+            "queryRows": query_rows,
+            "count": count,
+            "get": get,
+            "firstSeen": first_seen.map(Timestamp::as_secs),
+        },
+        "triggerPut": interop_put_outcome(trigger_put),
+        "physicalExpiringRows": physical,
     })
 }
 
@@ -1055,22 +1161,6 @@ fn sqlite_interop() {
                 .unwrap_or_else(|e| panic!("{e}"))
         })
         .collect();
-
-    // Open the TS-written database and collect the same result set.
-    let store = SqliteStore::open(dir.join("ts.db")).unwrap_or_else(|e| panic!("{e}"));
-    let results = collect_interop(&store, &alice_pk, &target_id, &fixture_ids);
-    let expected: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(dir.join("ts-results.json")).unwrap_or_else(|e| panic!("{e}")),
-    )
-    .unwrap_or_else(|e| panic!("{e}"));
-    assert_eq!(results, expected, "ts.db must produce ts-results.json");
-    drop(store);
-
-    // Write rust.db by putting events.json in order.
-    for path in ["rust.db", "rust.db-wal", "rust.db-shm"] {
-        let _ = std::fs::remove_file(dir.join(path));
-    }
-    let store = SqliteStore::open(dir.join("rust.db")).unwrap_or_else(|e| panic!("{e}"));
     let mut parsed = Vec::new();
     for raw in rows {
         parsed.push(
@@ -1078,12 +1168,56 @@ fn sqlite_interop() {
                 .unwrap_or_else(|e| panic!("{e}")),
         );
     }
-    store.put_many(&parsed).unwrap_or_else(|e| panic!("{e}"));
-    let rust_results = collect_interop(&store, &alice_pk, &target_id, &fixture_ids);
-    // Everything but the wall-clock firstSeen must match ts-results.json.
-    assert_eq!(rust_results["queries"], expected["queries"]);
-    assert_eq!(rust_results["counts"], expected["counts"]);
-    assert_eq!(rust_results["negentropy"], expected["negentropy"]);
+    assert!(parsed.len() >= 14, "interop fixture shape");
+    let x = parsed[parsed.len() - 2].clone();
+    let y = parsed[parsed.len() - 1].clone();
+    // initialFixtures() in sqlite.ts ends with the expiration fixture.
+    let expiring = parsed[parsed.len() - 3].clone();
+    let initial = &parsed[..parsed.len() - 2];
+
+    // Read ts.db at the writer's fixed clock. The baseline must match before
+    // any mutation; mutation outcomes are then compared to the recorded checks.
+    let clock = Arc::new(AtomicU64::new(1_000));
+    let reader_clock = Arc::clone(&clock);
+    let ts_path = dir.join("ts.db");
+    let store = SqliteStore::open(&ts_path)
+        .unwrap_or_else(|e| panic!("{e}"))
+        .with_clock(move || Timestamp::from_secs(reader_clock.load(Ordering::Relaxed)));
+    let baseline = collect_interop(&store, &alice_pk, &target_id, &fixture_ids);
+    let expected: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("ts-results.json")).unwrap_or_else(|e| panic!("{e}")),
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(
+        baseline,
+        interop_baseline(&expected),
+        "ts.db baseline must produce ts-results.json"
+    );
+    let checks = run_interop_checks(store, &ts_path, &clock, &x, &y, &expiring);
+    assert_eq!(
+        interop_with_checks(&baseline, checks),
+        expected,
+        "ts.db mutation checks must match ts-results.json"
+    );
+
+    // Write rust.db by putting only the initial fixtures in order. The final
+    // two events are reader inputs, not writer input.
+    for path in ["rust.db", "rust.db-wal", "rust.db-shm"] {
+        let _ = std::fs::remove_file(dir.join(path));
+    }
+    let writer_clock = Arc::new(AtomicU64::new(1_000));
+    let rust_clock = Arc::clone(&writer_clock);
+    let store = SqliteStore::open(dir.join("rust.db"))
+        .unwrap_or_else(|e| panic!("{e}"))
+        .with_clock(move || Timestamp::from_secs(rust_clock.load(Ordering::Relaxed)));
+    store.put_many(initial).unwrap_or_else(|e| panic!("{e}"));
+    let rust_baseline = collect_interop(&store, &alice_pk, &target_id, &fixture_ids);
+    assert_eq!(
+        rust_baseline, baseline,
+        "rust.db baseline must match ts.db baseline"
+    );
+    drop(store);
+    let rust_results = interop_with_checks(&rust_baseline, expected_interop_checks());
     std::fs::write(
         dir.join("rust-results.json"),
         serde_json::to_string(&rust_results).unwrap_or_else(|e| panic!("{e}")),
