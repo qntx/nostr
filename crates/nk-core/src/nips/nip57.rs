@@ -364,7 +364,7 @@ pub struct ValidZapReceipt {
 #[must_use]
 pub fn zap_request_from_receipt(receipt: &Event) -> Option<Event> {
     let raw = receipt.tags().first_value("description")?;
-    let request = serde_json::from_str::<Event>(raw).ok()?;
+    let request = crate::json::from_str::<Event>(raw).ok()?;
     if request.kind() != Kind::ZAP_REQUEST || request.verify().is_err() {
         return None;
     }
@@ -690,6 +690,16 @@ mod tests {
         assert_eq!(amount_msats_from_hrp("lnbc90071992547410n"), None);
         assert_eq!(amount_msats_from_hrp("xyz"), None);
         assert_eq!(amount_msats_from_hrp("lnbc1x"), None);
+    }
+
+    #[test]
+    fn zap_request_rejects_lone_surrogate_in_ignored_member() {
+        let valid = r#"{"kind":9734,"tags":[["p","438a4f623099e7c238970a8481b03d449fd45cc2c2185e739b28f28ce5342bb3"],["amount","21000"],["relays","wss://zap.example/"],["lnurl","lnurl1provider0"],["P","6aa3da9b5c1d61956076cb3014ffdaa0996bacdae29ba4b89e39b4088f86ec78"]],"content":"","created_at":1700000000,"pubkey":"ab5d2e79cfd621b1b027ffb24e2453ed7fb571ba9a841ff0e2473466cabd168d","id":"492fdc33039afdb1765eefeb9f99f515fd25b589bcc15616d584929d6e082724","sig":"382c272bc6b3b4d18fa8ef6d7dd0db33ef4a137d2b14f7afd22e8f81305de7f41f9a43a942efc2ca34dccb1cfc7ea5e54dda0dea5e05a42ff96c6e3085d1cb8c"}"#;
+        let receipt = event(9735, &[&["description", valid]]);
+        assert!(zap_request_from_receipt(&receipt).is_some());
+        let rejected = valid.replacen('{', r#"{"ignored":"\ud800","#, 1);
+        let rejected_receipt = event(9735, &[&["description", &rejected]]);
+        assert!(zap_request_from_receipt(&rejected_receipt).is_none());
     }
 
     #[test]

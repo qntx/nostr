@@ -8,13 +8,18 @@
 //! surrogate — only expressible as a `\uXXXX` escape, since `&str`
 //! cannot hold a literal one — invalidates the whole text
 //! ([`JsonErrorKind::LoneSurrogate`]) before the parser runs.
+//!
+//! The rule applies to every JSON text document the crate parses, not only
+//! events and frames: NIP-05, NIP-11 and Blossom documents plus NIP-46/NWC
+//! RPC payloads are re-serialized into events or shared by both SDKs, and a
+//! lone surrogate is malformed JSON text under RFC 8259 §8.2.
 
 use alloc::borrow::Cow;
 use alloc::collections::BTreeSet;
 use alloc::vec::Vec;
 use core::fmt;
 
-use serde::de::{Error as DeError, MapAccess, Visitor};
+use serde::de::{DeserializeOwned, Error as DeError, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 
 use crate::event::{Tag, Tags};
@@ -187,6 +192,47 @@ fn surrogate_error(raw: &str, index: usize) -> JsonError {
 
 /// The result type for `from_json` entry points.
 pub(crate) type Result<T> = core::result::Result<T, JsonError>;
+
+/// Parses JSON text after enforcing the crate-wide lone-surrogate rule.
+///
+/// This is the only non-test JSON text entry point in the crate. The error
+/// is deliberately the shared [`JsonError`], so no serde message can quote
+/// input text into a public error.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "this module is the single JSON text entry point"
+)]
+pub(crate) fn from_str<'a, T: Deserialize<'a>>(raw: &'a str) -> Result<T> {
+    check_surrogates(raw)?;
+    serde_json::from_str(raw).map_err(JsonError::from)
+}
+
+/// Creates a streaming deserializer after enforcing the lone-surrogate
+/// rule. Used only where the caller needs `Deserializer::end` trailing-text
+/// validation rather than a plain typed parse.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "this module is the single JSON text entry point"
+)]
+pub(crate) fn deserializer_from_str(
+    raw: &str,
+) -> Result<serde_json::Deserializer<serde_json::de::StrRead<'_>>> {
+    check_surrogates(raw)?;
+    Ok(serde_json::Deserializer::from_str(raw))
+}
+
+/// Parses a raw sub-element whose containing JSON text already passed the
+/// surrogate scan. The precondition is necessary because the sub-element
+/// text is not scanned a second time here.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the complete frame text was already checked by the JSON entry point"
+)]
+pub(crate) fn from_checked_raw<T: DeserializeOwned>(
+    raw: &serde_json::value::RawValue,
+) -> Option<T> {
+    serde_json::from_str(raw.get()).ok()
+}
 
 /// Records `key` in `seen`, failing on a duplicate object key — known and
 /// unknown keys share the one set (objects have unique keys). The set is a

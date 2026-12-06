@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods, reason = "tests and benches may parse fixture JSON freely")]
 #![no_main]
 
 use core::str::FromStr;

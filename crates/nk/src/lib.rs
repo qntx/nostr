@@ -5,6 +5,13 @@
     unused_crate_dependencies,
     reason = "`nk` is a dev-dependency of itself so `tests/` can enable `test-util`; the lib target never uses it"
 )]
+#![cfg_attr(
+    test,
+    allow(
+        clippy::disallowed_methods,
+        reason = "unit tests may parse fixture JSON freely"
+    )
+)]
 
 /// A type-erased failure newtype: boxed source, `Display` passthrough.
 macro_rules! erased_error {

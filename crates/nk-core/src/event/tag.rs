@@ -192,6 +192,19 @@ impl Tags {
         Self(Vec::new())
     }
 
+    /// Parses the wire JSON array.
+    ///
+    /// This is structural validation only; it does not verify any event the
+    /// tags belong to.
+    ///
+    /// # Errors
+    ///
+    /// [`crate::JsonError`] on any malformed input, reported by category and
+    /// position — never with input text.
+    pub fn from_json(json: &str) -> crate::json::Result<Self> {
+        crate::json::from_str(json)
+    }
+
     /// Appends a tag.
     pub fn push(&mut self, tag: Tag) {
         self.0.push(tag);

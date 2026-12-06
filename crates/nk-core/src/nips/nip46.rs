@@ -556,7 +556,7 @@ impl Request {
     ///
     /// [`Error::InvalidJson`] on malformed JSON or a wrong wire shape.
     pub fn from_json(json: &str) -> Result<Self, Error> {
-        serde_json::from_str(json).map_err(|e| Error::InvalidJson { source: e.into() })
+        crate::json::from_str(json).map_err(|source| Error::InvalidJson { source })
     }
 
     /// `{"id":…,"method":…,"params":…}` in field order.
@@ -575,7 +575,7 @@ impl Request {
 /// on malformed JSON or a non-array/non-string payload.
 pub fn parse_switch_relays(result: &str) -> Result<Option<Vec<String>>, Error> {
     let parsed: Option<Vec<String>> =
-        serde_json::from_str(result).map_err(|e| Error::InvalidJson { source: e.into() })?;
+        crate::json::from_str(result).map_err(|source| Error::InvalidJson { source })?;
     match parsed {
         None => Ok(None),
         Some(urls) if urls.is_empty() => Err(Error::MissingRelays),
@@ -605,7 +605,7 @@ impl Response {
     ///
     /// [`Error::InvalidJson`] on malformed JSON or a wrong wire shape.
     pub fn from_json(json: &str) -> Result<Self, Error> {
-        serde_json::from_str(json).map_err(|e| Error::InvalidJson { source: e.into() })
+        crate::json::from_str(json).map_err(|source| Error::InvalidJson { source })
     }
 
     /// `{"id":…,"result":…,"error":…}` in field order — absent options are
@@ -848,6 +848,14 @@ relay=wss%3A%2F%2Frelay.damus.io&secret=hunter2&perms=nip44_encrypt%2Csign_event
             assert!(matches!(err, Error::InvalidJson { .. }), "{input}");
             assert!(err.source().is_some(), "{input}");
         }
+    }
+
+    #[test]
+    fn switch_relays_rejects_lone_surrogate_json() {
+        assert!(matches!(
+            parse_switch_relays(r#"["wss://a.example","\ud800"]"#),
+            Err(Error::InvalidJson { .. })
+        ));
     }
 
     #[test]

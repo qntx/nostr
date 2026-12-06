@@ -1,3 +1,7 @@
+#![allow(
+    clippy::disallowed_methods,
+    reason = "tests and benches may parse fixture JSON freely"
+)]
 //! `MemoryStore` planner benchmarks: 10k mixed events, three query shapes.
 
 #![expect(

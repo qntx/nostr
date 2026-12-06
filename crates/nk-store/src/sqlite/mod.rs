@@ -70,7 +70,7 @@ fn decode_event_row(
     let pubkey = PublicKey::from_hex(pubkey).map_err(|_| Error::Corrupt("events.pubkey"))?;
     let kind = u16::try_from(kind).map_err(|_| Error::Corrupt("events.kind"))?;
     let sig = Signature::from_hex(sig).map_err(|_| Error::Corrupt("events.sig"))?;
-    let tags: Tags = serde_json::from_str(tags).map_err(|_| Error::Corrupt("events.tags"))?;
+    let tags = Tags::from_json(tags).map_err(|_| Error::Corrupt("events.tags"))?;
     Ok(Event::new(
         id,
         pubkey,

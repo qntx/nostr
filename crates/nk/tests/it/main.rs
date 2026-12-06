@@ -1,3 +1,7 @@
+#![allow(
+    clippy::disallowed_methods,
+    reason = "tests and benches may parse fixture JSON freely"
+)]
 //! Integration tests: `Relay` + `Subscription` against `testing::MockRelay`.
 
 #![allow(

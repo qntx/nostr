@@ -1,3 +1,7 @@
+#![allow(
+    clippy::disallowed_methods,
+    reason = "tests and benches may parse fixture JSON freely"
+)]
 //! NIP-27 tokenizer benchmark: [`parse_content`] over a 1,000-entry mixed
 //! fixture touching every rule — references, URLs/media, relays, invoices,
 //! hashtags, emoji, and plain text (including CJK and astral characters).

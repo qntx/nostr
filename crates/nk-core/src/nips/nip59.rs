@@ -172,8 +172,7 @@ impl Rumor {
     /// [`Error::Json`] on malformed JSON, [`Error::RumorSigned`] when a `sig`
     /// is present, [`Error::InvalidRumor`] on shape or id mismatch.
     pub fn from_json(json: &str) -> Result<Self> {
-        let value =
-            serde_json::from_str::<serde_json::Value>(json).map_err(|e| Error::Json(e.into()))?;
+        let value = crate::json::from_str::<serde_json::Value>(json).map_err(Error::Json)?;
         let object = value.as_object().ok_or(Error::InvalidRumor)?;
         if object.contains_key("sig") {
             return Err(Error::RumorSigned);
@@ -666,15 +665,16 @@ fn decrypt_layer(ciphertext: &str, recipient: &Keys, peer: &PublicKey) -> Result
 /// JSON` parse failures) from well-formed JSON of the wrong shape
 /// (event-shape validation failure) — the same split as nip98.
 fn parse_event_json(json: &str, shape_message: &'static str) -> Result<Event> {
-    crate::json::check_surrogates(json).map_err(Error::Json)?;
-    serde_json::from_str(json).map_err(|e| {
+    crate::json::from_str(json).map_err(|error| {
         if matches!(
-            e.classify(),
-            serde_json::error::Category::Syntax | serde_json::error::Category::Eof
+            error.kind(),
+            crate::JsonErrorKind::Syntax
+                | crate::JsonErrorKind::Eof
+                | crate::JsonErrorKind::LoneSurrogate
         ) {
-            Error::Json(e.into())
+            Error::Json(error)
         } else {
-            Error::Shape(shape_message, e.into())
+            Error::Shape(shape_message, error)
         }
     })
 }

@@ -408,7 +408,7 @@ mod metadata_json {
     /// text. `serde_json`'s own recursion limit caps nesting depth.
     pub(super) fn canonicalize(text: &str) -> Option<String> {
         let mut out = String::with_capacity(text.len());
-        let mut de = serde_json::Deserializer::from_str(text);
+        let mut de = crate::json::deserializer_from_str(text).ok()?;
         (&mut de)
             .deserialize_any(TopWriter { out: &mut out })
             .ok()?;
@@ -1288,7 +1288,7 @@ pub fn parse_response_payload(
     if utf16_len(json) > MAX_PAYLOAD_CHARS {
         return Err(Error::Payload);
     }
-    let doc: Value = serde_json::from_str(json).map_err(|_| Error::Payload)?;
+    let doc: Value = crate::json::from_str(json).map_err(|_| Error::Payload)?;
     let obj = doc.as_object().ok_or(Error::Payload)?;
     if obj.get("result_type").and_then(Value::as_str) != Some(method.as_str()) {
         return Err(Error::Payload);
@@ -1326,7 +1326,7 @@ pub fn parse_notification_payload(json: &str) -> Result<Option<Notification>> {
     if utf16_len(json) > MAX_PAYLOAD_CHARS {
         return Err(Error::Payload);
     }
-    let doc: Value = serde_json::from_str(json).map_err(|_| Error::Payload)?;
+    let doc: Value = crate::json::from_str(json).map_err(|_| Error::Payload)?;
     let obj = doc.as_object().ok_or(Error::Payload)?;
     let kind = obj.get("notification_type").and_then(Value::as_str);
     if kind != Some("payment_received") && kind != Some("payment_sent") {
@@ -1393,6 +1393,14 @@ mod tests {
         );
         assert_eq!(
             Metadata::parse("{},\"invoice\":\"lnbc1evil\""),
+            Err(Error::Metadata)
+        );
+    }
+
+    #[test]
+    fn metadata_rejects_lone_surrogate_text() {
+        assert_eq!(
+            Metadata::parse(r#"{"note":"\ud800"}"#),
             Err(Error::Metadata)
         );
     }

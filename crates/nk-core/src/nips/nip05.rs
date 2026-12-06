@@ -221,7 +221,7 @@ impl Nip05Document {
     /// [`Error::MissingNames`] when `names` is absent or not an object.
     pub fn from_json(json: &str) -> Result<Self, Error> {
         let doc_value: Value =
-            serde_json::from_str(json).map_err(|e| Error::InvalidJson { source: e.into() })?;
+            crate::json::from_str(json).map_err(|source| Error::InvalidJson { source })?;
         let object = doc_value.as_object().ok_or(Error::NotAnObject)?;
         let names = object
             .get("names")

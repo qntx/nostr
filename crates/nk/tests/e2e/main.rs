@@ -1,3 +1,7 @@
+#![allow(
+    clippy::disallowed_methods,
+    reason = "tests and benches may parse fixture JSON freely"
+)]
 //! End-to-end tests against a real nosfry relay (`run.sh` pins the
 //! binary; `NK_E2E_RELAY` carries the URL).
 #![allow(

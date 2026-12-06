@@ -11,6 +11,11 @@ A `vX.Y.Z` tag runs `publish-npm.yml` (publishing `packages/nostr`, `packages/no
 
 ### Security
 
+- nk-core now routes every non-test JSON text parse — events, filters, relay/client frames,
+  NIP-05/NIP-11/Blossom documents, NIP-46/NWC payloads, private tags, zap requests and HTTP-auth
+  tokens — through one lone-surrogate-checking entry point; the document exception list is empty.
+  `Tags::from_json` exposes the same strict parse for stored tag arrays, and clippy now rejects
+  direct serde JSON text entry points outside `nk-core::json`.
 - TS JSON parsing has one strict entry point, `parseJson` in `@qntx/nostr/core`: malformed text
   and any document containing an unpaired UTF-16 surrogate (literal or escaped, in keys or values)
   are rejected as `undefined` without carrying parser errors as `cause`. All SDK JSON consumers —

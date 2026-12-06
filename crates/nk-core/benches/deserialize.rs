@@ -1,3 +1,7 @@
+#![allow(
+    clippy::disallowed_methods,
+    reason = "tests and benches may parse fixture JSON freely"
+)]
 //! Wire deserialization benchmarks: `serde_json::from_str::<Event>` on a
 //! realistic event and `Filter` — the hottest path in the SDK (every
 //! incoming event).

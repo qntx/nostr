@@ -163,7 +163,7 @@ fn optional_value<'de, A: SeqAccess<'de>, T: DeserializeOwned>(
 ) -> Result<Option<T>, A::Error> {
     Ok(seq
         .next_element::<Box<serde_json::value::RawValue>>()?
-        .and_then(|raw| serde_json::from_str::<T>(raw.get()).ok()))
+        .and_then(|raw| crate::json::from_checked_raw::<T>(&raw)))
 }
 
 /// Reads an optional `<params>` element (NIP-01 OK/CLOSED): `Some` when the

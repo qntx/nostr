@@ -24,7 +24,7 @@ use serde::de::{MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha2::{Digest, Sha256};
 
-use crate::json::{self, JsonError, WireHex, WireInt, WireTags};
+use crate::json::{self, WireHex, WireInt, WireTags};
 use crate::key::{PublicKey, Signature};
 use crate::limits::MAX_SAFE_INTEGER;
 use crate::time::Timestamp;
@@ -286,8 +286,7 @@ impl Event {
     /// [`JsonError`] on any malformed input, reported by category and
     /// position — never with input text.
     pub fn from_json(json: &str) -> json::Result<Self> {
-        json::check_surrogates(json)?;
-        serde_json::from_str(json).map_err(JsonError::from)
+        json::from_str(json)
     }
 
     /// NIP-01 newest-first order: `created_at` descending, `id` ascending

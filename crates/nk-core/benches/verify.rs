@@ -1,3 +1,7 @@
+#![allow(
+    clippy::disallowed_methods,
+    reason = "tests and benches may parse fixture JSON freely"
+)]
 //! BIP-340 signing and verification benchmarks: `Keys::sign_event` and
 //! `Event::verify`. Run with default features (global context) and
 //! `--no-default-features` (per-call context).

@@ -1,4 +1,8 @@
 #![allow(
+    clippy::disallowed_methods,
+    reason = "tests and benches may parse fixture JSON freely"
+)]
+#![allow(
     clippy::tests_outside_test_module,
     unused_crate_dependencies,
     reason = "an integration-test binary is a test module by construction"

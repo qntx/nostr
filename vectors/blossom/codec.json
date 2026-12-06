@@ -629,6 +629,13 @@
         "sha256": "3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d",
         "size": 1
       }
+    },
+    {
+      "name": "lone surrogate in ignored member",
+      "json": "{\"url\":\"https://x.example/b\",\"sha256\":\"3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d\",\"size\":1,\"ignored\":\"\\ud800\"}",
+      "out": {
+        "err": true
+      }
     }
   ]
 }
