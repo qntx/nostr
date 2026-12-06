@@ -70,10 +70,12 @@ async fn x_reason_lands_in_status() {
 #[tokio::test]
 async fn oversized_body_is_too_large() {
     let http = MockHttp::start().await.unwrap();
-    http.route("GET", "/", MockResponse::new(200).body(vec![b'x'; 1024]));
-    let mut options = HttpOptions::default();
-    options.max_response_size = 100;
-    let client = HttpClient::new(options).unwrap();
+    http.route(
+        "GET",
+        "/",
+        MockResponse::new(200).body(vec![b'x'; nk::http::MAX_DOCUMENT_SIZE + 1]),
+    );
+    let client = client();
     let url = format!("ws://{}/", http.url().strip_prefix("http://").unwrap());
     let err = client
         .relay_information(&RelayUrl::parse(&url).unwrap())

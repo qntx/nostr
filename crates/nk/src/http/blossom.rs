@@ -7,7 +7,7 @@ use nk_core::PublicKey;
 use nk_core::event::Event;
 use nk_core::nips::blossom::{BlobDescriptor, BlobHash, Server, authorization_header};
 
-use super::{Error, HttpClient, Response, Result, utf8};
+use super::{Error, HttpClient, MAX_DOCUMENT_SIZE, Response, Result, utf8};
 
 /// BUD-06 statuses meaning the server has no preflight route.
 const PREFLIGHT_UNSUPPORTED: [u16; 3] = [404, 405, 501];
@@ -56,7 +56,9 @@ impl HttpClient {
     ///
     /// [`Error::Status`] outside 2xx (with `X-Reason` when sent);
     /// [`Error::Blossom`] on a descriptor failing the wire checks;
-    /// [`Error::HashMismatch`]; the transport errors of `send`.
+    /// [`Error::HashMismatch`]; [`Error::InvalidDescriptorUrl`] when the
+    /// descriptor URL fails the scheme/hash policy; the transport errors
+    /// of `send`.
     pub async fn upload(
         &self,
         server: &Server,
@@ -92,11 +94,15 @@ impl HttpClient {
                 &server.endpoint("/upload"),
                 &headers,
                 Some(data),
+                MAX_DOCUMENT_SIZE,
             )
             .await?;
         let desc = BlobDescriptor::from_json(utf8(&body)?).map_err(Error::Blossom)?;
         if desc.sha256 != *hash {
             return Err(Error::HashMismatch);
+        }
+        if !descriptor_url_ok(&desc.url, server_scheme(server), hash) {
+            return Err(Error::InvalidDescriptorUrl);
         }
         Ok(desc)
     }
@@ -132,6 +138,7 @@ impl HttpClient {
                 &server.endpoint("/upload"),
                 &refs,
                 None,
+                MAX_DOCUMENT_SIZE,
             )
             .await?;
         if PREFLIGHT_UNSUPPORTED.contains(&status) {
@@ -162,7 +169,7 @@ impl HttpClient {
             vec![("Authorization", authorization_header(auth))]
         });
         let body = self
-            .exchange(hyper::Method::GET, &url, &headers, None)
+            .exchange(hyper::Method::GET, &url, &headers, None, MAX_DOCUMENT_SIZE)
             .await?;
         BlobDescriptor::list_from_json(utf8(&body)?).map_err(Error::Blossom)
     }
@@ -180,6 +187,7 @@ impl HttpClient {
             &url,
             &[("Authorization", authorization_header(auth))],
             None,
+            MAX_DOCUMENT_SIZE,
         )
         .await?;
         Ok(())
@@ -193,7 +201,9 @@ impl HttpClient {
     ///
     /// [`Error::Status`] outside 2xx (with `X-Reason` when sent);
     /// [`Error::Blossom`] on an invalid descriptor;
-    /// [`Error::HashMismatch`]; the transport errors of `send`.
+    /// [`Error::HashMismatch`]; [`Error::InvalidDescriptorUrl`] when the
+    /// descriptor URL fails the scheme/hash policy; the transport errors
+    /// of `send`.
     pub async fn mirror(
         &self,
         server: &Server,
@@ -215,11 +225,15 @@ impl HttpClient {
                 &server.endpoint("/mirror"),
                 &headers,
                 Some(Bytes::from(descriptor.mirror_body())),
+                MAX_DOCUMENT_SIZE,
             )
             .await?;
         let desc = BlobDescriptor::from_json(utf8(&body)?).map_err(Error::Blossom)?;
         if desc.sha256 != descriptor.sha256 {
             return Err(Error::HashMismatch);
+        }
+        if !descriptor_url_ok(&desc.url, server_scheme(server), &desc.sha256) {
+            return Err(Error::InvalidDescriptorUrl);
         }
         Ok(desc)
     }
@@ -233,8 +247,9 @@ impl HttpClient {
     /// the transport errors of `send`.
     pub async fn blob_exists(&self, server: &Server, hash: &BlobHash) -> Result<bool> {
         let url = server.endpoint(&format!("/{hash}"));
-        let Response { status, reason, .. } =
-            self.send(hyper::Method::HEAD, &url, &[], None).await?;
+        let Response { status, reason, .. } = self
+            .send(hyper::Method::HEAD, &url, &[], None, MAX_DOCUMENT_SIZE)
+            .await?;
         match status {
             404 => Ok(false),
             _ if (200..300).contains(&status) => Ok(true),
@@ -243,14 +258,25 @@ impl HttpClient {
     }
 
     /// `GET {server}/{hash}` and verify the bytes against `hash`.
+    /// `max_size` overrides `HttpOptions::max_blob_size` for this call;
+    /// `None` uses the configured default.
     ///
     /// # Errors
     ///
     /// [`Error::Status`] outside 2xx (with `X-Reason` when sent);
-    /// [`Error::HashMismatch`]; the transport errors of `send`.
-    pub async fn get_blob(&self, server: &Server, hash: &BlobHash) -> Result<Vec<u8>> {
+    /// [`Error::BodyTooLarge`] at the size cap; [`Error::HashMismatch`];
+    /// the transport errors of `send`.
+    pub async fn get_blob(
+        &self,
+        server: &Server,
+        hash: &BlobHash,
+        max_size: Option<usize>,
+    ) -> Result<Vec<u8>> {
         let url = server.endpoint(&format!("/{hash}"));
-        let body = self.exchange(hyper::Method::GET, &url, &[], None).await?;
+        let cap = max_size.unwrap_or(self.options.max_blob_size);
+        let body = self
+            .exchange(hyper::Method::GET, &url, &[], None, cap)
+            .await?;
         if BlobHash::of(&body) != *hash {
             return Err(Error::HashMismatch);
         }
@@ -266,15 +292,24 @@ impl HttpClient {
         };
         let ext = url_extension(url, &hash);
         // 2xx/3xx — the original still serves it.
-        if let Ok(Response { status, .. }) = self.send(hyper::Method::HEAD, url, &[], None).await
+        if let Ok(Response { status, .. }) = self
+            .send(hyper::Method::HEAD, url, &[], None, MAX_DOCUMENT_SIZE)
+            .await
             && (200..400).contains(&status)
         {
             return String::from(url);
         }
         for server in servers {
             let candidate = server.blob_url(&hash, &ext);
-            if let Ok(Response { status, .. }) =
-                self.send(hyper::Method::HEAD, &candidate, &[], None).await
+            if let Ok(Response { status, .. }) = self
+                .send(
+                    hyper::Method::HEAD,
+                    &candidate,
+                    &[],
+                    None,
+                    MAX_DOCUMENT_SIZE,
+                )
+                .await
                 && (200..300).contains(&status)
             {
                 return candidate;
@@ -335,18 +370,42 @@ impl HttpClient {
         url: &str,
         headers: &[(&str, String)],
         body: Option<Bytes>,
+        max_body_size: usize,
     ) -> Result<Bytes> {
         let refs: Vec<(&str, &str)> = headers.iter().map(|(n, v)| (*n, v.as_str())).collect();
         let Response {
             status,
             reason,
             body: bytes,
-        } = self.send(method, url, &refs, body).await?;
+        } = self.send(method, url, &refs, body, max_body_size).await?;
         if !(200..300).contains(&status) {
             return Err(Error::Status { status, reason });
         }
         Ok(bytes)
     }
+}
+
+/// The configured server URL's scheme. `Server` construction validates
+/// the URL, so the split is only a cheap read of its prefix.
+fn server_scheme(server: &Server) -> &str {
+    server
+        .as_str()
+        .split_once(':')
+        .map_or("", |(scheme, _)| scheme)
+}
+
+/// Descriptor URL policy: parseable, `https` or the configured server's
+/// scheme (so `http` development servers work), and carrying the lowercase
+/// hex hash in its path.
+fn descriptor_url_ok(url: &str, server_scheme: &str, hash: &BlobHash) -> bool {
+    let Ok(parsed) = url::Url::parse(url) else {
+        return false;
+    };
+    if parsed.scheme() != "https" && parsed.scheme() != server_scheme {
+        return false;
+    }
+    let hash = hash.to_string();
+    parsed.path().contains(&hash)
 }
 
 /// The path suffix after the last 64-hex run — TS
@@ -411,5 +470,32 @@ mod tests {
             ".png"
         );
         assert_eq!(extension("not a url"), "");
+    }
+
+    #[test]
+    fn descriptor_url_policy_cases() {
+        let hash = BlobHash::from_str(HASH).unwrap();
+        let https = format!("https://cdn.example/{HASH}");
+        let http = format!("http://cdn.example/{HASH}");
+        assert!(descriptor_url_ok(&https, "https", &hash));
+        assert!(descriptor_url_ok(&https, "http", &hash));
+        assert!(!descriptor_url_ok(&http, "https", &hash));
+        assert!(descriptor_url_ok(&http, "http", &hash));
+        assert!(!descriptor_url_ok("not a url", "http", &hash));
+        assert!(!descriptor_url_ok(
+            "https://cdn.example/blob",
+            "https",
+            &hash
+        ));
+        assert!(!descriptor_url_ok(
+            &format!("https://cdn.example/blob?sha256={HASH}"),
+            "https",
+            &hash
+        ));
+        assert!(!descriptor_url_ok(
+            &format!("https://cdn.example/{}", HASH.to_uppercase()),
+            "https",
+            &hash
+        ));
     }
 }
