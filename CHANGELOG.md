@@ -123,8 +123,6 @@ A `vX.Y.Z` tag runs `publish-npm.yml` (publishing `packages/nostr`, `packages/no
 
 ### Changed
 
-<<<<<<< HEAD
-
 - **BREAKING:** an aborted or closed `NwcClient` request rejects with `NwcCancelledError` instead
   of the bare `signal.reason` / `NwcError("client closed")`. `code` is `"not-sent"` (safe to
   retry) or `"outcome-unknown"` (the request was handed to the relays — do not retry a payment
