@@ -608,10 +608,7 @@ mod vectors {
 
     #[test]
     fn vector_codec() {
-        let doc: Value = serde_json::from_str(include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../vectors/nip49/codec.json"
-        )))
+        let doc: Value = serde_json::from_str(include_str!("../testdata/nip49/codec.json"))
         .unwrap();
         for case in doc["cases"].as_array().unwrap() {
             if let (
@@ -660,10 +657,7 @@ mod vectors {
 
     #[test]
     fn vector_official() {
-        let doc: Value = serde_json::from_str(include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../vectors/nip49/official.json"
-        )))
+        let doc: Value = serde_json::from_str(include_str!("../testdata/nip49/official.json"))
         .unwrap();
         for case in doc["cases"].as_array().unwrap() {
             let esk = EncryptedSecretKey::from_str(case["ncryptsec"].as_str().unwrap()).unwrap();
@@ -683,10 +677,7 @@ mod vectors {
 
     #[test]
     fn vector_max_logn() {
-        let doc: Value = serde_json::from_str(include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../vectors/nip49/max-logn.json"
-        )))
+        let doc: Value = serde_json::from_str(include_str!("../testdata/nip49/max-logn.json"))
         .unwrap();
         for case in doc["cases"].as_array().unwrap() {
             let input = case["input"].as_str().unwrap();

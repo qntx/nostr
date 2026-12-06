@@ -320,7 +320,12 @@
       "vectors/nip44/shared-secret.json"
     ],
     "rust": {
-      "tests": ["crates/nk-core/src/nips/nip44.rs"]
+      "tests": ["crates/nk-core/src/nips/nip44.rs"],
+      "embedded": [
+        "crates/nk-core/src/testdata/nip44/official.json",
+        "crates/nk-core/src/testdata/nip44/extended.json",
+        "crates/nk-core/src/testdata/nip44/shared-secret.json"
+      ]
     }
   },
   {
@@ -334,7 +339,8 @@
     },
     "vectors": ["vectors/nip04/codec.json"],
     "rust": {
-      "tests": ["crates/nk-core/src/nips/nip04.rs"]
+      "tests": ["crates/nk-core/src/nips/nip04.rs"],
+      "embedded": ["crates/nk-core/src/testdata/nip04/codec.json"]
     }
   },
   {
@@ -349,7 +355,12 @@
       "vectors/nip49/max-logn.json"
     ],
     "rust": {
-      "tests": ["crates/nk-core/src/nips/nip49.rs"]
+      "tests": ["crates/nk-core/src/nips/nip49.rs"],
+      "embedded": [
+        "crates/nk-core/src/testdata/nip49/official.json",
+        "crates/nk-core/src/testdata/nip49/codec.json",
+        "crates/nk-core/src/testdata/nip49/max-logn.json"
+      ]
     }
   },
   {
@@ -396,7 +407,8 @@
     },
     "vectors": ["vectors/nip59/codec.json"],
     "rust": {
-      "tests": ["crates/nk-core/src/nips/nip59.rs"]
+      "tests": ["crates/nk-core/src/nips/nip59.rs"],
+      "embedded": ["crates/nk-core/src/testdata/nip59/codec.json"]
     }
   },
   {

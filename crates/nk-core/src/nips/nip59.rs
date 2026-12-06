@@ -697,10 +697,7 @@ mod vectors {
 
     use super::*;
 
-    const JSON: &str = include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../vectors/nip59/codec.json"
-    ));
+    const JSON: &str = include_str!("../testdata/nip59/codec.json");
 
     /// A `TryCryptoRng` that serves a scripted entropy stream in draw order.
     struct BytesRng(Vec<u8>);

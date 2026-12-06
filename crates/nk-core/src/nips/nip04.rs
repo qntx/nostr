@@ -199,10 +199,7 @@ mod tests {
         struct Vec_ {
             cases: Vec<Case>,
         }
-        let v: Vec_ = serde_json::from_str(include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../vectors/nip04/codec.json"
-        )))
+        let v: Vec_ = serde_json::from_str(include_str!("../testdata/nip04/codec.json"))
         .unwrap();
         for (i, c) in v.cases.iter().enumerate() {
             let secret = SecretKey::from_hex(&c.sec1).unwrap();

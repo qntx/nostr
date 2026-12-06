@@ -228,6 +228,7 @@ const config: UserConfig = defineConfig({
       "**/*.toml",
       "vectors/**",
       "crates/nk-store/src/testdata/**",
+      "crates/nk-core/src/testdata/**",
       "packages/nostr-native/vendor/**",
       "packages/nostr-native/nitrogen/generated/**",
     ],
