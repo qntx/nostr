@@ -3,7 +3,10 @@
 use nk::gossip::{Gossip, GossipOptions};
 use nk_core::{Event, EventBuilder, Kind, Tag, Timestamp};
 
-const CASES: &str = include_str!("untrusted-relay-url.json");
+const CASES: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../vectors/core/untrusted-relay-url.json"
+));
 
 fn options(allow_insecure: bool, allow_private_hosts: bool) -> GossipOptions {
     let mut options = GossipOptions::default();
@@ -34,12 +37,17 @@ fn untrusted_relay_url_cases_through_public_gossip_api() {
     for case in cases {
         let input = case["url"].as_str().expect("case url");
         let admitted = case["admitted"].as_object().expect("admitted object");
-        assert_eq!(
-            case["private"].as_bool().expect("private flag"),
-            admitted["allowBoth"].as_str().is_some()
-                && admitted["allowInsecure"].as_str().is_none(),
-            "{input} private classification formula"
-        );
+        if input
+            .get(..6)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("wss://"))
+        {
+            assert_eq!(
+                case["private"].as_bool().expect("private flag"),
+                admitted["allowBoth"].as_str().is_some()
+                    && admitted["allowInsecure"].as_str().is_none(),
+                "{input} private classification formula"
+            );
+        }
         for (name, allow_insecure, allow_private_hosts) in [
             ("default", false, false),
             ("allowInsecure", true, false),

@@ -1,5 +1,16 @@
 [
   {
+    "id": "core.untrusted-relay-url",
+    "ts": {
+      "module": "packages/nostr/src/nips/relay-admission.ts",
+      "tests": ["packages/nostr/tests/relay-admission.test.ts"]
+    },
+    "vectors": ["vectors/core/untrusted-relay-url.json"],
+    "rust": {
+      "tests": ["crates/nk/tests/it/gossip.rs"]
+    }
+  },
+  {
     "id": "core.hex",
     "ts": {
       "module": "packages/nostr/src/core/util.ts",

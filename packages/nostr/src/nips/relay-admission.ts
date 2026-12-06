@@ -208,7 +208,11 @@ export function admitRelayUrls(
     if (hostname === undefined) {
       continue;
     }
-    if (normalized.startsWith("ws:") && !hostname.endsWith(".onion") && !policy.allowInsecure) {
+    if (
+      normalized.startsWith("ws:") &&
+      !hostname.toLowerCase().replace(/\.+$/, "").endsWith(".onion") &&
+      !policy.allowInsecure
+    ) {
       continue;
     }
     if (!policy.allowPrivateHosts && isPrivateRelayHost(hostname)) {
