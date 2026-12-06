@@ -11,6 +11,17 @@
     }
   },
   {
+    "id": "core.shared-limits",
+    "ts": {
+      "module": "packages/nostr/src/core/limits.ts",
+      "tests": ["packages/nostr/tests/vectors/core.test.ts"]
+    },
+    "vectors": ["vectors/core/shared-limits.json"],
+    "rust": {
+      "tests": ["crates/nk/tests/it/limits.rs"]
+    }
+  },
+  {
     "id": "core.hex",
     "ts": {
       "module": "packages/nostr/src/core/util.ts",

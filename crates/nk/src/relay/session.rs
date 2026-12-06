@@ -242,7 +242,7 @@ struct Auth {
 /// This matches the TS SDK. A relay rotating challenges after every
 /// signature would otherwise drive one signer call — for a remote signer,
 /// one bunker RPC — per challenge for as long as a request waits.
-pub(crate) const AUTH_SIGNATURE_BUDGET: u8 = 8;
+use super::AUTH_SIGNATURE_BUDGET;
 
 /// What [`Session::disconnected`] reports — every one-shot in flight.
 #[derive(Debug, Default)]

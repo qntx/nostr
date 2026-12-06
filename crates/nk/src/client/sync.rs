@@ -12,11 +12,13 @@ use nk_store::PutOutcome;
 use super::{Client, Error, Result};
 use crate::relay::PublishOutcome;
 
+/// Maximum events downloaded from one relay in one sync.
+///
 /// One sync run downloads at most 10 000 events: 100 sequential
 /// 100-id fetches, each ending early at its `ids` bound. A relay
 /// claiming an unbounded need list cannot drive unbounded work; the
 /// next run picks up the rest.
-const MAX_SYNC_DOWNLOAD: usize = 10_000;
+pub const MAX_SYNC_DOWNLOAD: usize = 10_000;
 
 /// Which way `sync_with` moves events.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

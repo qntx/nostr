@@ -109,12 +109,14 @@ pub(crate) fn plan_deletion(
 /// variable limit.
 pub(crate) const IN_CHUNK: usize = 500;
 
-/// Maximum compiled statements admitted for one filter. Chunking is
+/// Maximum compiled statements admitted for one filter.
+///
+/// Chunking is
 /// multiplicative: `k` lists of 501 values compile to `2^k` statements and
 /// lists of 1001 to `3^k`; 729 statements measured 1.4 s in TypeScript and
 /// 5.1 s in Rust. 1024 admits 32×32 chunks (two lists of 16 000 values)
 /// while refusing eleven 501-value lists.
-pub(crate) const MAX_FILTER_PLANS: usize = 1024;
+pub const MAX_FILTER_PLANS: usize = 1024;
 
 fn chunk_factor<T: Eq + Hash>(values: &[T]) -> usize {
     values
@@ -203,19 +205,22 @@ pub(crate) fn non_empty_window(filter: &Filter) -> Option<TimeWindow> {
 }
 
 /// Bound on pending `(target id, deleter pubkey)` NIP-09 entries per store.
+///
 /// The fair-share victim is the account with the most entries, ties going to
 /// the account whose oldest entry is newest; that account loses its oldest
 /// entry. A flooding deleter therefore displaces itself first. Worst case,
 /// cutting another deleter down to `k` retained entries requires about
 /// `MAX / k` distinct signed deleter keys (about 100 000 signed events for a
 /// single-entry deleter).
-pub(crate) const MAX_PENDING_DELETIONS: usize = 100_000;
+pub const MAX_PENDING_DELETIONS: usize = 100_000;
 
-/// Bound on direct id and coordinate tombstones per store. The value and
+/// Bound on direct id and coordinate tombstones per store.
+///
+/// The value and
 /// victim rule match `MAX_PENDING_DELETIONS`; an evicted id tombstone can let
 /// that event be accepted again, while evicting another account's entries is
 /// Sybil-limited.
-pub(crate) const MAX_TOMBSTONES: usize = 100_000;
+pub const MAX_TOMBSTONES: usize = 100_000;
 
 #[derive(Debug)]
 struct LedgerAccount<K> {

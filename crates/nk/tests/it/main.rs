@@ -102,6 +102,7 @@ mod gossip;
 #[cfg(feature = "http")]
 mod http;
 mod lifecycle;
+mod limits;
 mod nip46;
 mod pool;
 mod relay;

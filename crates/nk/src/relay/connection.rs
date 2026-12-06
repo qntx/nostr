@@ -16,7 +16,7 @@ use super::{Error, Result};
 /// a fresh backoff sequence. Matches the TS SDK; a relay that accepts and
 /// drops at once must not pin the reconnect rate at `reconnect_min`, while
 /// ten seconds of uptime is long enough to show the relay really serves.
-pub(crate) const STABLE_CONNECTION: Duration = Duration::from_secs(10);
+use super::STABLE_CONNECTION;
 
 /// The single timer [`Connection`] can have armed — what its deadline
 /// is for.

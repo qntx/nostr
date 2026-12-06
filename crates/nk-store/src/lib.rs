@@ -19,6 +19,7 @@ mod sqlite;
 pub use error::{BackendError, Error, Result};
 
 pub use memory::MemoryStore;
+pub use policy::{MAX_FILTER_PLANS, MAX_PENDING_DELETIONS, MAX_TOMBSTONES};
 
 // Dev-dependencies used only by benches and integration tests; without the
 // `sqlite` feature the lib test target does not use `serde_json` either.

@@ -25,6 +25,13 @@ export const DEFAULT_RELAY_ADMISSION: RelayAdmissionPolicy = {
 /** Relay hints taken from one pointer or event (NIP-19 TLVs, e/a/p tag hints, a bunker pointer). */
 export const MAX_RELAY_HINTS_PER_SOURCE = 3;
 
+/**
+ * Cap on distinct gossip-routed relays one operation may be steered to. Caller-configured relays
+ * are never counted or skipped. 32 covers typical outbox fan-out while staying well below pool
+ * caps.
+ */
+export const MAX_ROUTED_RELAYS_PER_OPERATION = 32;
+
 function parseIpv4(hostname: string): [number, number, number, number] | undefined {
   const parts = hostname.split(".");
   if (parts.length !== 4) {

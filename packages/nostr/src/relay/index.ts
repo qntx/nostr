@@ -43,6 +43,7 @@ export {
   isPrivateRelayHost,
   DEFAULT_RELAY_ADMISSION,
   MAX_RELAY_HINTS_PER_SOURCE,
+  MAX_ROUTED_RELAYS_PER_OPERATION,
 } from "../nips/relay-admission.ts";
 export type { AdmittedRelayUrl, RelayAdmissionPolicy } from "../nips/relay-admission.ts";
 export { fanIn, fetchRouted } from "./fan-in.ts";
