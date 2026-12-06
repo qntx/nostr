@@ -3,15 +3,17 @@ import type { NostrBackend, SecretKeyInput } from "../core/key.ts";
 import { Keys, nobleBackend, signEvent } from "../core/key.ts";
 import * as nip04 from "../nips/nip04.ts";
 import * as nip44 from "../nips/nip44.ts";
+import type { Nip44DecryptOptions } from "../nips/nip44.ts";
 import * as nip59 from "../nips/nip59.ts";
 import type { Rumor } from "../nips/nip59.ts";
+import { ConversationKeyCache } from "./conversation-keys.ts";
 import { SignerDisposedError } from "./error.ts";
 import type { NostrSigner } from "./types.ts";
 
 /** Local secret-key signer with NIP-04 (legacy) and NIP-44 support. */
 export class KeysSigner implements NostrSigner {
   readonly #keys: Keys;
-  readonly #convKeys = new Map<string, Uint8Array>();
+  readonly #convKeys = new ConversationKeyCache();
   #disposed = false;
 
   constructor(secretKey: SecretKeyInput | Keys, options?: { backend?: NostrBackend | undefined }) {
@@ -65,29 +67,39 @@ export class KeysSigner implements NostrSigner {
     }
   }
 
-  #conversationKey(peer: string): Uint8Array {
-    const pk = peer.toLowerCase();
-    let key = this.#convKeys.get(pk);
-    if (!key) {
-      const secret = this.#keys.secretKey.bytes;
-      try {
-        key = nip44.getConversationKey(secret, pk, this.#keys.backend);
-      } finally {
-        secret.fill(0);
-      }
-      this.#convKeys.set(pk, key);
+  #deriveConversationKey(pk: string): Uint8Array {
+    const secret = this.#keys.secretKey.bytes;
+    try {
+      return nip44.getConversationKey(secret, pk, this.#keys.backend);
+    } finally {
+      secret.fill(0);
     }
-    return key;
   }
 
   async nip44Encrypt(peer: string, plaintext: string): Promise<string> {
     this.#assertUsable();
-    return nip44.encrypt(plaintext, this.#conversationKey(peer));
+    const pk = peer.toLowerCase();
+    return this.#convKeys.use(
+      pk,
+      () => this.#deriveConversationKey(pk),
+      (key) => nip44.encrypt(plaintext, key),
+      true,
+    );
   }
 
-  async nip44Decrypt(peer: string, payload: string): Promise<string> {
+  async nip44Decrypt(
+    peer: string,
+    payload: string,
+    options?: Nip44DecryptOptions,
+  ): Promise<string> {
     this.#assertUsable();
-    return nip44.decrypt(payload, this.#conversationKey(peer));
+    const pk = peer.toLowerCase();
+    return this.#convKeys.use(
+      pk,
+      () => this.#deriveConversationKey(pk),
+      (key) => nip44.decrypt(payload, key),
+      options?.cache !== false,
+    );
   }
 
   /** Unwraps each gift wrap independently — a bad wrap yields an Error, never fails the batch. */
@@ -111,9 +123,6 @@ export class KeysSigner implements NostrSigner {
    */
   dispose(): void {
     this.#keys.secretKey.zeroize();
-    for (const key of this.#convKeys.values()) {
-      key.fill(0);
-    }
     this.#convKeys.clear();
     this.#disposed = true;
   }

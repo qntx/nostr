@@ -9,6 +9,7 @@ import { invokeSafely } from "../core/report.ts";
 import { Tag } from "../core/tag.ts";
 import { bytesToHex, isHex32, nowSeconds } from "../core/util.ts";
 import { verifyEvent } from "../core/verifier.ts";
+import type { Nip44DecryptOptions } from "../nips/nip44.ts";
 import {
   Nip46Error,
   decodeNip46Response,
@@ -641,7 +642,14 @@ export class Nip46Signer implements NostrSigner {
     return this.#sendRequest("nip44_encrypt", [peer, plaintext]);
   }
 
-  async nip44Decrypt(peer: string, payload: string): Promise<string> {
+  // The cache hint is accepted for interface conformance and intentionally not forwarded: the
+  // NIP-46 protocol has no parameter for it and the remote signer owns its key cache.
+  async nip44Decrypt(
+    peer: string,
+    payload: string,
+    options?: Nip44DecryptOptions,
+  ): Promise<string> {
+    void options;
     return this.#sendRequest("nip44_decrypt", [peer, payload]);
   }
 

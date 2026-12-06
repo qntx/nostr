@@ -6,6 +6,8 @@ import { getEventHash, markVerified, validateEvent } from "../core/event.ts";
 import { assertHex32, bytesToHex, hexToBytes, isHex32 } from "../core/util.ts";
 import * as nip04 from "../nips/nip04.ts";
 import * as nip44 from "../nips/nip44.ts";
+import type { Nip44DecryptOptions } from "../nips/nip44.ts";
+import { ConversationKeyCache } from "./conversation-keys.ts";
 import { SignerDisposedError } from "./error.ts";
 import type { NostrSigner } from "./types.ts";
 
@@ -32,7 +34,7 @@ export type NostrKeyOperations = {
  */
 export class DelegatedSigner implements NostrSigner {
   readonly #operations: NostrKeyOperations;
-  readonly #convKeys = new Map<string, Uint8Array>();
+  readonly #convKeys = new ConversationKeyCache();
   #pubkey: string | undefined;
   #disposed = false;
 
@@ -108,29 +110,45 @@ export class DelegatedSigner implements NostrSigner {
     return shared;
   }
 
-  async #conversationKey(peer: string): Promise<Uint8Array> {
-    const pk = assertHex32(peer, "peer public key");
-    let key = this.#convKeys.get(pk);
-    if (!key) {
-      const shared = await this.#sharedSecret(pk);
-      try {
-        key = nip44.getConversationKeyFromSharedSecret(shared);
-      } finally {
-        shared.fill(0);
-      }
-      this.#convKeys.set(pk, key);
+  async #deriveConversationKey(pk: string): Promise<Uint8Array> {
+    const shared = await this.#sharedSecret(pk);
+    try {
+      return nip44.getConversationKeyFromSharedSecret(shared);
+    } finally {
+      shared.fill(0);
     }
-    return key;
   }
 
   async nip44Encrypt(peer: string, plaintext: string): Promise<string> {
     this.#assertUsable();
-    return nip44.encrypt(plaintext, await this.#conversationKey(peer));
+    const pk = assertHex32(peer, "peer public key");
+    return this.#convKeys.use(
+      pk,
+      async (): Promise<Uint8Array> => {
+        const key = await this.#deriveConversationKey(pk);
+        return key;
+      },
+      (key) => nip44.encrypt(plaintext, key),
+      true,
+    );
   }
 
-  async nip44Decrypt(peer: string, payload: string): Promise<string> {
+  async nip44Decrypt(
+    peer: string,
+    payload: string,
+    options?: Nip44DecryptOptions,
+  ): Promise<string> {
     this.#assertUsable();
-    return nip44.decrypt(payload, await this.#conversationKey(peer));
+    const pk = assertHex32(peer, "peer public key");
+    return this.#convKeys.use(
+      pk,
+      async (): Promise<Uint8Array> => {
+        const key = await this.#deriveConversationKey(pk);
+        return key;
+      },
+      (key) => nip44.decrypt(payload, key),
+      options?.cache !== false,
+    );
   }
 
   async nip04Encrypt(peer: string, plaintext: string): Promise<string> {
@@ -158,9 +176,6 @@ export class DelegatedSigner implements NostrSigner {
    * {@link SignerDisposedError} and never reach the key holder. Idempotent.
    */
   dispose(): void {
-    for (const key of this.#convKeys.values()) {
-      key.fill(0);
-    }
     this.#convKeys.clear();
     this.#disposed = true;
   }
