@@ -458,6 +458,40 @@ async fn sync_down_downloads_missing() {
 }
 
 #[tokio::test]
+async fn sync_down_reports_locally_expired_event() {
+    let mock = MockRelay::start().await.expect("mock");
+    let expires = Timestamp::now().as_secs() + 60;
+    let remote = sign(
+        &keys(),
+        EventBuilder::new(Kind::new(1), "expired locally")
+            .tag(Tag::custom("expiration", [expires.to_string()])),
+        Timestamp::from_secs(expires - 30),
+    );
+    assert_eq!(
+        mock.store().put(&remote).expect("seed"),
+        nk::store::PutOutcome::Accepted
+    );
+    let local_store = Arc::new(
+        nk::store::MemoryStore::new().with_clock(move || Timestamp::from_secs(expires + 1)),
+    );
+    let client = client(vec![mock.url()], |options| {
+        options.store = local_store.clone();
+    });
+    let report = client
+        .sync_with(
+            &mock.url(),
+            Filter::new(),
+            nk::client::SyncOptions::default(),
+        )
+        .await
+        .expect("sync");
+    assert_eq!(report.need, vec![remote.id()]);
+    assert_eq!(report.expired, vec![remote.id()]);
+    assert_eq!(report.received, Vec::<EventId>::new());
+    assert!(local_store.get(&remote.id()).expect("get").is_none());
+}
+
+#[tokio::test]
 async fn sync_up_uploads_local_only() {
     let mock = MockRelay::start().await.expect("mock");
     let ev_c = sign(&keys(), EventBuilder::new(Kind::new(1), "c"), T);

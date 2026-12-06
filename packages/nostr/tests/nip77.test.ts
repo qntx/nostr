@@ -515,6 +515,32 @@ describe("Relay.negReconcile + Client.sync", () => {
     await client.shutdown();
   });
 
+  test("Client.sync reports a locally expired download in expired", async () => {
+    const expires = Math.floor(Date.now() / 1000) + 60;
+    const remote = EventBuilder.textNote("expired elsewhere")
+      .tags([["expiration", String(expires)]])
+      .createdAt(expires - 30)
+      .signWithKeys(Keys.fromSecretKey(SK_B));
+    net.relay("wss://neg.example").seed([remote]);
+    const store = new MemoryEventStore({ now: () => expires + 1 });
+    const client = new Client({
+      storage: store,
+      relays: ["wss://neg.example"],
+      websocketImplementation: net.websocketImplementation,
+      enableReconnect: false,
+    });
+    await client.connect();
+    const summary = await client.sync(
+      { kinds: [1] },
+      { direction: SyncDirection.Down, timeoutMs: 2000 },
+    );
+    expect(summary.remote).toStrictEqual([remote.id]);
+    expect(summary.expired).toStrictEqual([remote.id]);
+    expect(summary.received).toStrictEqual([]);
+    await expect(store.get(remote.id)).resolves.toBeUndefined();
+    await client.shutdown();
+  });
+
   test("Client.sync down drops a served event whose id is not in the requested batch", async () => {
     const remote = note(SK_B, "in-scope", 20);
     const extra = note(SK_B, "out-of-batch", 21);

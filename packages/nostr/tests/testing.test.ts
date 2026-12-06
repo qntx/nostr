@@ -12,6 +12,7 @@ import {
   Relay,
   finalizeEvent,
 } from "../src/index.ts";
+import { storageFromEvents } from "../src/nips/nip77.ts";
 import { Nip46Signer } from "../src/signer/nip46.ts";
 import {
   createFakeNip46Signer,
@@ -352,11 +353,41 @@ describe("FakeRelay NIP-40 expiry", () => {
     await session.queue;
     expect(received.at(-1)).toStrictEqual(["OK", expired.id, false, "invalid: event expired"]);
     core.handleMessage(session, JSON.stringify(["REQ", "sub", { kinds: [1] }]));
+    core.handleMessage(session, JSON.stringify(["COUNT", "count", { kinds: [1] }]));
     await session.queue;
     const eventIds = received
       .filter((msg) => msg[0] === "EVENT")
       .map((msg) => (msg[2] as Event).id);
     expect(eventIds).not.toContain(expired.id);
+    expect(received.at(-1)).toStrictEqual(["COUNT", "count", { count: 0 }]);
+  });
+
+  test("refused expired events stay out of fetch, COUNT, and negentropy", async () => {
+    const net = createFakeRelayNetwork();
+    try {
+      net.relay("wss://expiry-wire.example");
+      const relay = await Relay.connect("wss://expiry-wire.example", {
+        websocketImplementation: net.websocketImplementation,
+      });
+      const expired = EventBuilder.textNote("expired")
+        .tags([["expiration", "1"]])
+        .createdAt(1)
+        .signWithKeys(Keys.fromSecretKey(SK));
+      const outcome = await relay.publish(expired, { timeoutMs: 2000 });
+      expect(outcome.ok).toBe(false);
+      expect(outcome.message).toBe("invalid: event expired");
+      const fetched = await relay.fetch([{ kinds: [1] }], { timeoutMs: 2000 });
+      expect(fetched.events).toStrictEqual([]);
+      await expect(relay.count([{ kinds: [1] }], { timeoutMs: 2000 })).resolves.toMatchObject({
+        count: 0,
+      });
+      await expect(
+        relay.negReconcile({ kinds: [1] }, storageFromEvents([]), { timeoutMs: 2000 }),
+      ).resolves.toStrictEqual({ have: [], need: [] });
+      relay.close();
+    } finally {
+      net.close();
+    }
   });
 });
 

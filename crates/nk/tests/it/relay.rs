@@ -10,6 +10,43 @@ async fn publish_accepted() {
 }
 
 #[tokio::test]
+async fn expired_put_is_refused_and_never_served() {
+    let (_mock, relay) = mock_and_relay().await;
+    let expiration = Timestamp::now().as_secs().saturating_sub(1);
+    let expired = keys()
+        .sign_event(
+            EventBuilder::new(Kind::new(1), "expired")
+                .tag(Tag::custom("expiration", [expiration.to_string()]))
+                .build_at(
+                    keys().public_key(),
+                    Timestamp::from_secs(expiration.saturating_sub(1)),
+                ),
+            &mut nk_core::rand_core::UnwrapErr(nk_core::SysRng),
+        )
+        .expect("sign");
+    let outcome = relay.publish(&expired).await.expect("publish");
+    assert!(!outcome.accepted);
+    assert_eq!(outcome.message, "invalid: event expired");
+
+    let mut sub = relay
+        .subscribe(vec![Filter::new().kinds([Kind::new(1)]).expect("filter")])
+        .await
+        .expect("sub");
+    assert!(matches!(sub.next().await, Some(SubscriptionEvent::Eose)));
+    let count = relay
+        .count(vec![Filter::new().kinds([Kind::new(1)]).expect("filter")])
+        .await
+        .expect("count");
+    assert_eq!(count.count, 0);
+    let reconciliation = relay
+        .reconcile(Filter::new().kinds([Kind::new(1)]).expect("filter"), vec![])
+        .await
+        .expect("reconcile");
+    assert!(reconciliation.have.is_empty());
+    assert!(reconciliation.need.is_empty());
+}
+
+#[tokio::test]
 async fn duplicate_rejected() {
     let (_m, relay) = mock_and_relay().await;
     let ev = event("hi", 1);
@@ -272,7 +309,7 @@ fn article(seed: u8, d: &str) -> Event {
     let keys = Keys::new(SecretKey::from_bytes([seed; 32]).expect("key"));
     keys.sign_event(
         EventBuilder::new(Kind::new(30023), "article")
-            .tags([nk_core::Tag::custom("d", [d])])
+            .tags([Tag::custom("d", [d])])
             .build_at(keys.public_key(), Timestamp::from_secs(1_700_000_000)),
         &mut nk_core::rand_core::UnwrapErr(nk_core::SysRng),
     )

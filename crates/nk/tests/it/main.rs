@@ -24,7 +24,7 @@ use nk::relay::{CloseReason, FetchEnd, Relay, RelayOptions, RelayStatus, Subscri
 use std::sync::Arc;
 
 use nk::testing::MockRelay;
-use nk_core::{Event, EventBuilder, Filter, Keys, Kind, SecretKey, Timestamp};
+use nk_core::{Event, EventBuilder, Filter, Keys, Kind, SecretKey, Tag, Timestamp};
 
 pub(crate) fn keys() -> Keys {
     Keys::new(SecretKey::from_bytes([9; 32]).expect("fixed key"))
