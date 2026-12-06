@@ -441,7 +441,7 @@ mod metadata_json {
     fn push_f64<E: DeError>(out: &mut String, value: f64) -> Result<(), E> {
         // Integral-valued floats (`1.0`, `1e3`, `-0`) are non-canonical:
         // `JSON.parse` would erase the distinction from the integer.
-        if !value.is_finite() || value.fract() == 0.0 {
+        if !value.is_finite() || value % 1.0 == 0.0 {
             return Err(E::custom("non-canonical number"));
         }
         push_ecma_f64::<E>(out, value)
