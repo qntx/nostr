@@ -5,7 +5,15 @@ export const ADDRESSES = "addresses";
 export const TOMBSTONES = "tombstones";
 export const OUTBOX_BOUNDS = "outbox_bounds";
 export const FIRST_SEEN = "first_seen";
-export const WRITE_STORES: string[] = [EVENTS, TAG_REFS, ADDRESSES, TOMBSTONES, FIRST_SEEN];
+export const EXPIRATIONS = "expirations";
+export const WRITE_STORES: string[] = [
+  EVENTS,
+  TAG_REFS,
+  ADDRESSES,
+  TOMBSTONES,
+  FIRST_SEEN,
+  EXPIRATIONS,
+];
 
 export type IDBCursorDirectionLike = "next" | "prev";
 
@@ -99,7 +107,13 @@ export type AddressRow = {
 
 export type Tombstone =
   | { readonly key: `id:${string}`; readonly type: "id" }
-  | { readonly key: `pending:${string}`; readonly type: "pending"; readonly pubkey: string }
+  | {
+      readonly key: `pending:${string}:${string}`;
+      readonly type: "pending";
+      readonly id: string;
+      readonly pubkey: string;
+      readonly seq: number;
+    }
   | { readonly key: `coord:${string}`; readonly type: "coord"; readonly until: number };
 
 export type OutboxBoundRow = {
@@ -109,6 +123,11 @@ export type OutboxBoundRow = {
 };
 
 export type FirstSeenRow = {
+  readonly id: string;
+  readonly at: number;
+};
+
+export type ExpirationRow = {
   readonly id: string;
   readonly at: number;
 };

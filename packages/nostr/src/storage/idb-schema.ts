@@ -1,11 +1,27 @@
 // oxlint-disable unicorn/prefer-add-event-listener -- the *Like driver interfaces model only the `on*` handler surface
 import { StorageError } from "./error.ts";
-import { ADDRESSES, EVENTS, FIRST_SEEN, OUTBOX_BOUNDS, TAG_REFS, TOMBSTONES } from "./idb-types.ts";
+import {
+  ADDRESSES,
+  EVENTS,
+  EXPIRATIONS,
+  FIRST_SEEN,
+  OUTBOX_BOUNDS,
+  TAG_REFS,
+  TOMBSTONES,
+} from "./idb-types.ts";
 import type { IDBDatabaseLike, IDBFactoryLike } from "./idb-types.ts";
 
-export const IDB_VERSION = 6;
+export const IDB_VERSION = 7;
 
-const ALL_STORES = [EVENTS, TAG_REFS, ADDRESSES, TOMBSTONES, OUTBOX_BOUNDS, FIRST_SEEN];
+const ALL_STORES = [
+  EVENTS,
+  TAG_REFS,
+  ADDRESSES,
+  TOMBSTONES,
+  OUTBOX_BOUNDS,
+  FIRST_SEEN,
+  EXPIRATIONS,
+];
 
 function createSchema(db: IDBDatabaseLike): void {
   const events = db.createObjectStore(EVENTS, { keyPath: "id" });
@@ -22,6 +38,7 @@ function createSchema(db: IDBDatabaseLike): void {
   db.createObjectStore(TOMBSTONES, { keyPath: "key" });
   db.createObjectStore(OUTBOX_BOUNDS, { keyPath: "key" });
   db.createObjectStore(FIRST_SEEN, { keyPath: "id" });
+  db.createObjectStore(EXPIRATIONS, { keyPath: "id" }).createIndex("at", "at");
 }
 
 export async function openDb(dbName: string): Promise<IDBDatabaseLike> {
@@ -57,6 +74,15 @@ export async function openDb(dbName: string): Promise<IDBDatabaseLike> {
     };
     req.onerror = () => {
       settled = true;
+      if (req.error?.name === "VersionError") {
+        reject(
+          new StorageError(
+            `unsupported IndexedDB schema version; this build supports ${IDB_VERSION}`,
+            { code: "unsupported-schema" },
+          ),
+        );
+        return;
+      }
       reject(req.error ?? new StorageError("IndexedDB open failed"));
     };
     req.onblocked = () => {

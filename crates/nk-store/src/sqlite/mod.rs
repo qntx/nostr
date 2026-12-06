@@ -9,18 +9,15 @@ mod schema;
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use nk_core::{Coordinate, Event, EventId, Filter, PublicKey, Signature, Tags, Timestamp};
 use rusqlite::types::Value;
-use rusqlite::{Connection, Transaction, params_from_iter};
+use rusqlite::{Connection, OptionalExtension, Transaction, params_from_iter};
 
-use crate::policy::{self, DeletionPlan, DeletionState};
+use crate::policy::{self, DeletionPlan};
 use crate::{BackendError, Error, EventStore, NegentropyItem, PutOutcome, Result};
 use schema::{DROP_SQL, SCHEMA_SQL, SCHEMA_VERSION};
-
-/// `IN` list chunk size — the reference `IN_CHUNK`.
-const IN_CHUNK: usize = 500;
 
 /// `Timestamp` → the SQLite INTEGER bound value; the column is `i64`.
 fn ts_to_i64(ts: Timestamp) -> i64 {
@@ -36,6 +33,7 @@ fn ts_from_i64(value: i64) -> Timestamp {
 /// For a kind-5 event: `e` values join `id_list`, well-formed `a` values join
 /// `address_list` — the same keys `plan_deletion` inspects.
 fn collect_deletion_refs(event: &Event, id_list: &mut Vec<String>, address_list: &mut Vec<String>) {
+    let mut seen_addresses: HashSet<String> = address_list.iter().cloned().collect();
     for tag in event.tags() {
         let Some(value) = tag.value() else {
             continue;
@@ -45,13 +43,13 @@ fn collect_deletion_refs(event: &Event, id_list: &mut Vec<String>, address_list:
         }
         if tag.name() == "e" {
             id_list.push(value.to_owned());
-        } else if tag.name() == "a"
-            && value.splitn(3, ':').count() == 3
-            && !address_list.iter().any(|a| a == value)
-        {
+        } else if tag.name() == "a" && value.splitn(3, ':').count() == 3 {
             // The plan validates the `a` coordinate's shape; the lookup only
             // needs the literal key.
-            address_list.push(value.to_owned());
+            let owned = value.to_owned();
+            if seen_addresses.insert(owned.clone()) {
+                address_list.push(owned);
+            }
         }
     }
 }
@@ -94,7 +92,7 @@ fn backend(error: rusqlite::Error) -> Error {
 
 /// Splits `values` into `IN_CHUNK`-sized chunks.
 fn chunk<T>(values: &[T]) -> Vec<&[T]> {
-    values.chunks(IN_CHUNK).collect()
+    values.chunks(policy::IN_CHUNK).collect()
 }
 
 /// `column IN (?, …)` for `count` placeholders.
@@ -114,6 +112,9 @@ struct Plan {
 /// product of each field's IN-chunk arms. List fields are never empty —
 /// `Filter` rejects them at construction and on the wire.
 fn compile_filter(filter: &Filter) -> Vec<Plan> {
+    if policy::non_empty_window(filter).is_none() {
+        return Vec::new();
+    }
     let mut variants: Vec<Vec<Plan>> = Vec::new();
     let mut push_in = |clause: &str, values: Vec<Value>| {
         variants.push(
@@ -189,7 +190,7 @@ fn compile_filter(filter: &Filter) -> Vec<Plan> {
         params: vec![],
     }];
     for field in variants {
-        let mut next = Vec::with_capacity(plans.len() * field.len());
+        let mut next = Vec::with_capacity(plans.len().saturating_mul(field.len()));
         for plan in &plans {
             for variant in &field {
                 let mut wheres = plan.wheres.clone();
@@ -206,15 +207,26 @@ fn compile_filter(filter: &Filter) -> Vec<Plan> {
 
 /// The put-decision lookup over transaction state.
 struct SqlLookup {
-    deletion: DeletionState,
+    deleted_ids: HashSet<EventId>,
+    pending: HashSet<(EventId, PublicKey)>,
+    coordinates: HashMap<Coordinate, Timestamp>,
     by_id: HashMap<EventId, Event>,
     by_address: HashMap<String, Event>,
 }
 
 impl policy::Lookup for SqlLookup {
-    fn deletion(&self) -> &DeletionState {
-        &self.deletion
+    fn is_deleted(&self, id: &EventId) -> bool {
+        self.deleted_ids.contains(id)
     }
+
+    fn is_pending(&self, id: &EventId, pubkey: &PublicKey) -> bool {
+        self.pending.contains(&(*id, *pubkey))
+    }
+
+    fn coordinate_until(&self, coordinate: &Coordinate) -> Option<Timestamp> {
+        self.coordinates.get(coordinate).copied()
+    }
+
     fn stored(&self, id: &EventId) -> Option<policy::Stored> {
         self.by_id.get(id).map(policy::Stored::of)
     }
@@ -225,10 +237,59 @@ impl policy::Lookup for SqlLookup {
     }
 }
 
+/// Admit one pending deletion row and apply the fair-share cap. Returns the evicted pair.
+pub(crate) fn admit_pending_deletion(
+    tx: &Transaction<'_>,
+    id: &str,
+    pubkey: &str,
+    cap: usize,
+) -> Result<Option<(String, String)>> {
+    let inserted = tx
+        .prepare_cached("INSERT OR IGNORE INTO pending_deletions (id, pubkey) VALUES (?, ?)")
+        .map_err(backend)?
+        .execute(rusqlite::params![id, pubkey])
+        .map_err(backend)?;
+    if inserted == 0 {
+        return Ok(None);
+    }
+    let total: i64 = tx
+        .prepare_cached("SELECT total FROM pending_total")
+        .map_err(backend)?
+        .query_row([], |row| row.get(0))
+        .map_err(backend)?;
+    if usize::try_from(total).unwrap_or(usize::MAX) <= cap {
+        return Ok(None);
+    }
+    let victim: String = tx
+        .prepare_cached(
+            "SELECT pubkey FROM pending_deleters ORDER BY count DESC, oldest_seq DESC LIMIT 1",
+        )
+        .map_err(backend)?
+        .query_row([], |row| row.get(0))
+        .map_err(backend)?;
+    let (oldest_id, seq): (String, i64) = tx
+        .prepare_cached(
+            "SELECT id, seq FROM pending_deletions WHERE pubkey = ? ORDER BY seq LIMIT 1",
+        )
+        .map_err(backend)?
+        .query_row([&victim], |row| Ok((row.get(0)?, row.get(1)?)))
+        .map_err(backend)?;
+    tx.prepare_cached("DELETE FROM pending_deletions WHERE seq = ?")
+        .map_err(backend)?
+        .execute([seq])
+        .map_err(backend)?;
+    Ok(Some((oldest_id, victim)))
+}
+
 /// A persistent [`EventStore`]. One `Mutex<Connection>`; `put_many` is a
 /// single transaction — a failing batch leaves nothing.
+///
+/// Rows read back from SQLite are not re-verified: the database file is
+/// trusted local state, and protecting it is the embedding application's
+/// responsibility.
 pub struct SqliteStore {
     conn: Mutex<Connection>,
+    clock: Arc<dyn Fn() -> Timestamp + Send + Sync + 'static>,
 }
 
 impl std::fmt::Debug for SqliteStore {
@@ -237,17 +298,34 @@ impl std::fmt::Debug for SqliteStore {
     }
 }
 
+/// Reads `user_version` and refuses a database written by a newer schema.
+fn check_schema_version(conn: &Connection) -> Result<i64> {
+    let version: i64 = conn
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .map_err(backend)?;
+    if version > SCHEMA_VERSION {
+        return Err(Error::UnsupportedSchema {
+            found: version,
+            supported: SCHEMA_VERSION,
+        });
+    }
+    Ok(version)
+}
+
 impl SqliteStore {
     /// Opens (or creates) a file database at `path` with WAL and
     /// `synchronous = NORMAL`, migrating the schema.
     ///
     /// # Errors
-    /// [`Error::Backend`] when the database cannot be opened or migrated.
+    /// [`Error::UnsupportedSchema`] when the file was written by a newer schema
+    /// (refused before any write), or [`Error::Backend`] when the database
+    /// cannot be opened or migrated.
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let conn = Connection::open(path.as_ref()).map_err(backend)?;
+        let version = check_schema_version(&conn)?;
         conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")
             .map_err(backend)?;
-        Self::new(conn)
+        Self::new(conn, version)
     }
 
     /// Opens an in-memory database, migrating the schema.
@@ -255,14 +333,13 @@ impl SqliteStore {
     /// # Errors
     /// [`Error::Backend`] when the database cannot be opened or migrated.
     pub fn open_in_memory() -> Result<Self> {
-        Self::new(Connection::open_in_memory().map_err(backend)?)
+        let conn = Connection::open_in_memory().map_err(backend)?;
+        let version = check_schema_version(&conn)?;
+        Self::new(conn, version)
     }
 
     /// Runs the migration and wraps the connection.
-    fn new(conn: Connection) -> Result<Self> {
-        let version: i64 = conn
-            .pragma_query_value(None, "user_version", |row| row.get(0))
-            .map_err(backend)?;
+    fn new(conn: Connection, version: i64) -> Result<Self> {
         if version != SCHEMA_VERSION {
             if version != 0 {
                 conn.execute_batch(DROP_SQL).map_err(backend)?;
@@ -273,7 +350,17 @@ impl SqliteStore {
         }
         Ok(Self {
             conn: Mutex::new(conn),
+            clock: Arc::new(Timestamp::now),
         })
+    }
+
+    /// Uses `clock` for expiry decisions and `first_seen_at` stamps.
+    #[must_use]
+    pub fn with_clock(self, clock: impl Fn() -> Timestamp + Send + Sync + 'static) -> Self {
+        Self {
+            conn: self.conn,
+            clock: Arc::new(clock),
+        }
     }
 
     /// # Errors
@@ -334,61 +421,41 @@ impl SqliteStore {
                 );
             }
         }
-        let mut deletion = DeletionState::default();
-        let own_address = policy::coordinate_of(event);
-        let (sql, params): (String, Vec<Value>) = own_address.map_or_else(
-            || {
-                (
-                    "SELECT kind, key, pubkey, until FROM tombstones \
-                     WHERE kind IN ('id', 'pending') AND key = ?"
-                        .to_owned(),
-                    vec![Value::from(event.id().to_hex())],
-                )
-            },
-            |address| {
-                (
-                    "SELECT kind, key, pubkey, until FROM tombstones \
-                     WHERE (kind IN ('id', 'pending') AND key = ?) \
-                        OR (kind = 'coord' AND key = ?)"
-                        .to_owned(),
-                    vec![
-                        Value::from(event.id().to_hex()),
-                        Value::from(address.to_string()),
-                    ],
-                )
-            },
-        );
-        let mut stmt = tx.prepare_cached(&sql).map_err(backend)?;
-        let rows = stmt
-            .query_map(params_from_iter(params), |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, Option<String>>(2)?,
-                    row.get::<_, Option<i64>>(3)?,
-                ))
-            })
+        let mut deleted_ids = HashSet::new();
+        let id_hex = event.id().to_hex();
+        let id_covered: bool = tx
+            .prepare_cached("SELECT 1 AS found FROM tombstones WHERE kind = 'id' AND key = ?")
+            .map_err(backend)?
+            .exists([&id_hex])
             .map_err(backend)?;
-        for row in rows {
-            let (kind, key, pubkey, until) = row.map_err(backend)?;
-            match kind.as_str() {
-                "id" if let Ok(id) = EventId::from_hex(&key) => {
-                    deletion.ids.insert(id);
-                }
-                "pending"
-                    if let (Some(pk), Ok(id)) = (pubkey, EventId::from_hex(&key))
-                        && let Ok(pk) = PublicKey::from_hex(&pk) =>
-                {
-                    deletion.pending.insert(id, pk);
-                }
-                "coord" if let (Some(until), Ok(coord)) = (until, key.parse::<Coordinate>()) => {
-                    deletion.coordinates.insert(coord, ts_from_i64(until));
-                }
-                _ => return Err(Error::Corrupt("tombstone.kind")),
+        if id_covered {
+            deleted_ids.insert(event.id());
+        }
+        let mut pending = HashSet::new();
+        let is_pending: bool = tx
+            .prepare_cached("SELECT 1 AS found FROM pending_deletions WHERE id = ? AND pubkey = ?")
+            .map_err(backend)?
+            .exists(rusqlite::params![id_hex, event.pubkey().to_hex()])
+            .map_err(backend)?;
+        if is_pending {
+            pending.insert((event.id(), event.pubkey()));
+        }
+        let mut coordinates = HashMap::new();
+        if let Some(coordinate) = policy::coordinate_of(event) {
+            let until: Option<i64> = tx
+                .prepare_cached("SELECT until FROM tombstones WHERE kind = 'coord' AND key = ?")
+                .map_err(backend)?
+                .query_row([coordinate.to_string()], |row| row.get(0))
+                .optional()
+                .map_err(backend)?;
+            if let Some(until) = until {
+                coordinates.insert(coordinate, ts_from_i64(until));
             }
         }
         Ok(SqlLookup {
-            deletion,
+            deleted_ids,
+            pending,
+            coordinates,
             by_id,
             by_address,
         })
@@ -420,12 +487,17 @@ impl SqliteStore {
     }
 
     /// Applies one put decision inside `tx`.
-    fn apply(tx: &Transaction<'_>, event: &Event, decision: policy::PutDecision) -> Result<()> {
+    fn apply(
+        tx: &Transaction<'_>,
+        event: &Event,
+        decision: policy::PutDecision,
+        now: Timestamp,
+    ) -> Result<()> {
         match decision {
             policy::PutDecision::Skip(_) => Ok(()),
             policy::PutDecision::Tombstone(_) => {
                 Self::put_tombstone(tx, "id", &event.id().to_hex())?;
-                Self::delete_tombstone(tx, "pending", &event.id().to_hex())
+                Self::consume_pending(tx, &event.id().to_hex())
             }
             policy::PutDecision::Delete { plan } => {
                 let mut coords = HashMap::new();
@@ -437,19 +509,37 @@ impl SqliteStore {
                 let coord_ids = policy::coordinate_removals(&plan.coordinates, &|key| {
                     coords.get(key).map(|e| (e.created_at(), e.id()))
                 });
-                Self::persist_plan(tx, &event.id().to_hex(), &plan, &coord_ids)?;
+                Self::consume_pending(tx, &event.id().to_hex())?;
+                Self::persist_plan(tx, &plan, &coord_ids)?;
                 for id in plan.remove_ids.iter().chain(coord_ids.iter()) {
                     Self::delete_event(tx, &id.to_hex())?;
                 }
-                Self::insert_event(tx, event)
+                Self::insert_event(tx, event, now)
             }
             policy::PutDecision::Insert { replace_id, .. } => {
                 if let Some(id) = replace_id {
                     Self::delete_event(tx, &id.to_hex())?;
                 }
-                Self::insert_event(tx, event)
+                Self::consume_pending(tx, &event.id().to_hex())?;
+                Self::insert_event(tx, event, now)
             }
         }
+    }
+
+    fn purge_expired(tx: &Transaction<'_>, now: Timestamp) -> Result<()> {
+        let now = ts_to_i64(now);
+        tx.prepare_cached(
+            "DELETE FROM tags WHERE event_id IN \
+             (SELECT id FROM events WHERE expiration IS NOT NULL AND expiration <= ?)",
+        )
+        .map_err(backend)?
+        .execute([now])
+        .map_err(backend)?;
+        tx.prepare_cached("DELETE FROM events WHERE expiration IS NOT NULL AND expiration <= ?")
+            .map_err(backend)?
+            .execute([now])
+            .map_err(backend)?;
+        Ok(())
     }
 
     /// The stored event at `coordinate`, if any.
@@ -472,17 +562,15 @@ impl SqliteStore {
         )
     }
 
-    /// Persists a deletion plan's tombstones, mirroring `DeletionState.absorb`.
+    /// Persists a deletion plan's tombstones and bounded pending entries.
     fn persist_plan(
         tx: &Transaction<'_>,
-        deletion_id: &str,
         plan: &DeletionPlan,
         coord_ids: &[EventId],
     ) -> Result<()> {
-        Self::delete_tombstone(tx, "pending", deletion_id)?;
         for id in plan.remove_ids.iter().chain(coord_ids.iter()) {
             Self::put_tombstone(tx, "id", &id.to_hex())?;
-            Self::delete_tombstone(tx, "pending", &id.to_hex())?;
+            Self::consume_pending(tx, &id.to_hex())?;
         }
         for (id, pubkey) in &plan.pending_ids {
             let covered: bool = tx
@@ -491,16 +579,12 @@ impl SqliteStore {
                 .exists([id.to_hex()])
                 .map_err(backend)?;
             if !covered {
-                tx.prepare_cached(
-                    "INSERT OR REPLACE INTO tombstones (kind, key, pubkey) \
-                     VALUES ('pending', ?, ?)",
-                )
-                .map_err(backend)?
-                .execute(params_from_iter([
-                    Value::from(id.to_hex()),
-                    Value::from(pubkey.to_hex()),
-                ]))
-                .map_err(backend)?;
+                admit_pending_deletion(
+                    tx,
+                    &id.to_hex(),
+                    &pubkey.to_hex(),
+                    policy::MAX_PENDING_DELETIONS,
+                )?;
             }
         }
         for (key, until) in &plan.coordinates {
@@ -519,6 +603,14 @@ impl SqliteStore {
         Ok(())
     }
 
+    fn consume_pending(tx: &Transaction<'_>, id: &str) -> Result<()> {
+        tx.prepare_cached("DELETE FROM pending_deletions WHERE id = ?")
+            .map_err(backend)?
+            .execute([id])
+            .map_err(backend)?;
+        Ok(())
+    }
+
     fn put_tombstone(tx: &Transaction<'_>, kind: &str, key: &str) -> Result<()> {
         tx.prepare_cached("INSERT OR REPLACE INTO tombstones (kind, key) VALUES (?, ?)")
             .map_err(backend)?
@@ -527,22 +619,14 @@ impl SqliteStore {
         Ok(())
     }
 
-    fn delete_tombstone(tx: &Transaction<'_>, kind: &str, key: &str) -> Result<()> {
-        tx.prepare_cached("DELETE FROM tombstones WHERE kind = ? AND key = ?")
-            .map_err(backend)?
-            .execute(rusqlite::params![kind, key])
-            .map_err(backend)?;
-        Ok(())
-    }
-
     /// Inserts one event row plus one `tags` row per single-letter tag —
     /// the `tags` column is the compact JSON form of the tag array.
-    fn insert_event(tx: &Transaction<'_>, event: &Event) -> Result<()> {
+    fn insert_event(tx: &Transaction<'_>, event: &Event, now: Timestamp) -> Result<()> {
         let tags_json = serde_json::to_string(event.tags())
             .map_err(|_| Error::Corrupt("event.tags serialize"))?;
         tx.prepare_cached(
-            "INSERT INTO events (id, pubkey, kind, created_at, content, tags, sig, address, first_seen) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO events (id, pubkey, kind, created_at, content, tags, sig, address, first_seen, expiration) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .map_err(backend)?
         .execute(params_from_iter([
@@ -554,7 +638,8 @@ impl SqliteStore {
             Value::from(tags_json),
             Value::from(event.sig().to_hex()),
             policy::coordinate_of(event).map_or(Value::Null, |c| Value::from(c.to_string())),
-            Value::from(ts_to_i64(Timestamp::now())),
+            Value::from(ts_to_i64(now)),
+            policy::expiration(event).map_or(Value::Null, |at| Value::from(ts_to_i64(at))),
         ]))
         .map_err(backend)?;
         for tag in event.tags() {
@@ -593,115 +678,104 @@ impl SqliteStore {
             .map_err(backend)
     }
 
-    /// One filter's rows: compiled plans, each run newest-first with
-    /// `LIMIT`, merged deduped newest-first, truncated to `limit`.
-    fn filter_rows(conn: &Connection, filter: &Filter) -> Result<Vec<Event>> {
-        if filter.get_limit() == Some(0) {
-            return Ok(Vec::new());
-        }
+    /// Rows for every compiled plan of one filter, merged newest-first,
+    /// deduplicated by id, and only then truncated to `limit`. `select` is a
+    /// trusted internal column list interpreted by `read_row`, which returns
+    /// the row's id, `created_at`, and payload.
+    fn plan_rows<R>(
+        conn: &Connection,
+        filter: &Filter,
+        select: &str,
+        read_row: impl Fn(&rusqlite::Row<'_>) -> rusqlite::Result<(String, i64, R)>,
+        now: Timestamp,
+    ) -> Result<Vec<(NegentropyItem, R)>> {
         let plans = compile_filter(filter);
         let limit = filter.get_limit();
         let tail = " ORDER BY created_at DESC, id ASC";
-        let mut seen: HashSet<EventId> = HashSet::new();
-        let mut merged: Vec<Event> = Vec::new();
+        let mut rows_all: Vec<(NegentropyItem, R)> = Vec::new();
         for plan in &plans {
-            let where_clause = if plan.wheres.is_empty() {
-                String::new()
-            } else {
-                format!(" WHERE {}", plan.wheres.join(" AND "))
-            };
+            let mut wheres = plan.wheres.clone();
+            wheres.push("(expiration IS NULL OR expiration > ?)".to_owned());
+            let where_clause = format!(" WHERE {}", wheres.join(" AND "));
             let sql = if limit.is_some() {
-                format!("SELECT * FROM events{where_clause}{tail} LIMIT ?")
+                format!("SELECT {select} FROM events{where_clause}{tail} LIMIT ?")
             } else {
-                format!("SELECT * FROM events{where_clause}{tail}")
+                format!("SELECT {select} FROM events{where_clause}{tail}")
             };
             let mut stmt = conn.prepare_cached(&sql).map_err(backend)?;
-            let params: Vec<Value> = limit.map_or_else(
-                || plan.params.clone(),
-                |l| {
-                    let mut p = plan.params.clone();
-                    p.push(Value::from(i64::try_from(l).unwrap_or(i64::MAX)));
-                    p
-                },
-            );
+            let mut params = plan.params.clone();
+            params.push(Value::from(ts_to_i64(now)));
+            if let Some(l) = limit {
+                params.push(Value::from(i64::try_from(l).unwrap_or(i64::MAX)));
+            }
             let rows = stmt
-                .query_map(params_from_iter(params), |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, i64>(3)?,
-                        row.get::<_, i64>(2)?,
-                        row.get::<_, String>(5)?,
-                        row.get::<_, String>(4)?,
-                        row.get::<_, String>(6)?,
-                    ))
-                })
+                .query_map(params_from_iter(params), &read_row)
                 .map_err(backend)?;
             for row in rows {
-                let (id, pubkey, created_at, kind, tags, content, sig) = row.map_err(backend)?;
-                let event =
-                    decode_event_row(&id, &pubkey, kind, created_at, &content, &tags, &sig)?;
-                merged.extend(seen.insert(event.id()).then_some(event));
+                let (id_hex, created_at, payload) = row.map_err(backend)?;
+                let id = EventId::from_hex(&id_hex).map_err(|_| Error::Corrupt("events.id"))?;
+                rows_all.push((
+                    NegentropyItem {
+                        created_at: ts_from_i64(created_at),
+                        id,
+                    },
+                    payload,
+                ));
             }
         }
-        merged.sort_by(Event::cmp_newest_first);
+        rows_all.sort_by(|a, b| {
+            b.0.created_at
+                .cmp(&a.0.created_at)
+                .then_with(|| a.0.id.cmp(&b.0.id))
+        });
+        let mut seen: HashSet<EventId> = HashSet::new();
+        let mut merged: Vec<(NegentropyItem, R)> = Vec::new();
+        for row in rows_all {
+            if seen.insert(row.0.id) {
+                merged.push(row);
+            }
+        }
         if let Some(limit) = limit {
             merged.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
         }
         Ok(merged)
     }
 
-    /// `(created_at, id)` items — same selection as `filter_rows` without
-    /// decoding the events.
-    fn negentropy_rows(conn: &Connection, filter: &Filter) -> Result<Vec<NegentropyItem>> {
-        if filter.get_limit() == Some(0) {
-            return Ok(Vec::new());
-        }
-        let plans = compile_filter(filter);
-        let limit = filter.get_limit();
-        let mut seen: HashSet<EventId> = HashSet::new();
-        let mut items: Vec<NegentropyItem> = Vec::new();
-        for plan in &plans {
-            let where_clause = if plan.wheres.is_empty() {
-                String::new()
-            } else {
-                format!(" WHERE {}", plan.wheres.join(" AND "))
-            };
-            let sql = if limit.is_some() {
-                format!(
-                    "SELECT id, created_at FROM events{where_clause} ORDER BY created_at DESC, id ASC LIMIT ?"
-                )
-            } else {
-                format!(
-                    "SELECT id, created_at FROM events{where_clause} ORDER BY created_at DESC, id ASC"
-                )
-            };
-            let mut stmt = conn.prepare_cached(&sql).map_err(backend)?;
-            let params: Vec<Value> = limit.map_or_else(
-                || plan.params.clone(),
-                |l| {
-                    let mut p = plan.params.clone();
-                    p.push(Value::from(i64::try_from(l).unwrap_or(i64::MAX)));
-                    p
-                },
-            );
-            let rows = stmt
-                .query_map(params_from_iter(params), |row| {
-                    Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
-                })
-                .map_err(backend)?;
-            for row in rows {
-                let (id_hex, created_at) = row.map_err(backend)?;
-                let id = EventId::from_hex(&id_hex).map_err(|_| Error::Corrupt("events.id"))?;
-                items.extend(seen.insert(id).then_some(NegentropyItem {
-                    created_at: ts_from_i64(created_at),
-                    id,
-                }));
-            }
-        }
-        if let Some(limit) = limit {
-            items.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
-        }
+    /// One filter's rows: compiled plans merged deduped newest-first,
+    /// truncated to `limit`, then decoded.
+    fn filter_rows(conn: &Connection, filter: &Filter, now: Timestamp) -> Result<Vec<Event>> {
+        let rows = Self::plan_rows(
+            conn,
+            filter,
+            "id, pubkey, kind, created_at, content, tags, sig",
+            |row| {
+                let cols = Self::row_to_cols(row)?;
+                Ok((cols.0.clone(), cols.3, cols))
+            },
+            now,
+        )?;
+        rows.into_iter()
+            .map(|(_, (id, pubkey, kind, created_at, content, tags, sig))| {
+                decode_event_row(&id, &pubkey, kind, created_at, &content, &tags, &sig)
+            })
+            .collect()
+    }
+
+    /// `(created_at, id)` items — the same selection and truncation as
+    /// `filter_rows` without decoding the events.
+    fn negentropy_rows(
+        conn: &Connection,
+        filter: &Filter,
+        now: Timestamp,
+    ) -> Result<Vec<NegentropyItem>> {
+        let rows = Self::plan_rows(
+            conn,
+            filter,
+            "id, created_at",
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, ())),
+            now,
+        )?;
+        let mut items: Vec<NegentropyItem> = rows.into_iter().map(|row| row.0).collect();
         items.sort();
         Ok(items)
     }
@@ -717,11 +791,13 @@ impl EventStore for SqliteStore {
             .conn
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let now = (self.clock)();
         let tx = conn.transaction().map_err(backend)?;
+        Self::purge_expired(&tx, now)?;
         let lookup = Self::build_lookup(&tx, event)?;
-        let decision = policy::decide_put(event, &lookup);
+        let decision = policy::decide_put(event, &lookup, now);
         let outcome = Self::outcome_of(&decision);
-        Self::apply(&tx, event, decision)?;
+        Self::apply(&tx, event, decision, now)?;
         tx.commit().map_err(backend)?;
         Ok(outcome)
     }
@@ -734,13 +810,15 @@ impl EventStore for SqliteStore {
             .conn
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let now = (self.clock)();
         let tx = conn.transaction().map_err(backend)?;
+        Self::purge_expired(&tx, now)?;
         let mut results = Vec::with_capacity(events.len());
         for event in events {
             let lookup = Self::build_lookup(&tx, event)?;
-            let decision = policy::decide_put(event, &lookup);
+            let decision = policy::decide_put(event, &lookup, now);
             results.push(Self::outcome_of(&decision));
-            Self::apply(&tx, event, decision)?;
+            Self::apply(&tx, event, decision, now)?;
         }
         tx.commit().map_err(backend)?;
         Ok(results)
@@ -754,11 +832,17 @@ impl EventStore for SqliteStore {
         let mut stmt = conn
             .prepare_cached(
                 "SELECT id, pubkey, kind, created_at, content, tags, sig FROM events \
-                 WHERE id = ?",
+                 WHERE id = ? AND (expiration IS NULL OR expiration > ?)",
             )
             .map_err(backend)?;
         let mut rows = stmt
-            .query_map([id.to_hex()], Self::row_to_cols)
+            .query_map(
+                params_from_iter([
+                    Value::from(id.to_hex()),
+                    Value::from(ts_to_i64((self.clock)())),
+                ]),
+                Self::row_to_cols,
+            )
             .map_err(backend)?;
         rows.next().map_or_else(
             || Ok(None),
@@ -775,10 +859,16 @@ impl EventStore for SqliteStore {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut stmt = conn
-            .prepare_cached("SELECT first_seen FROM events WHERE id = ?")
+            .prepare_cached("SELECT first_seen FROM events WHERE id = ? AND (expiration IS NULL OR expiration > ?)")
             .map_err(backend)?;
         let mut rows = stmt
-            .query_map([id.to_hex()], |row| row.get::<_, i64>(0))
+            .query_map(
+                params_from_iter([
+                    Value::from(id.to_hex()),
+                    Value::from(ts_to_i64((self.clock)())),
+                ]),
+                |row| row.get::<_, i64>(0),
+            )
             .map_err(backend)?;
         rows.next().map_or_else(
             || Ok(None),
@@ -787,6 +877,9 @@ impl EventStore for SqliteStore {
     }
 
     fn query(&self, filters: &[Filter]) -> Result<Vec<Event>> {
+        for filter in filters {
+            policy::admit_filter(filter)?;
+        }
         let conn = self
             .conn
             .lock()
@@ -795,7 +888,7 @@ impl EventStore for SqliteStore {
         let mut out: Vec<Event> = Vec::new();
         for filter in filters {
             out.extend(
-                Self::filter_rows(&conn, filter)?
+                Self::filter_rows(&conn, filter, (self.clock)())?
                     .into_iter()
                     .filter(|event| seen.insert(event.id())),
             );
@@ -805,6 +898,9 @@ impl EventStore for SqliteStore {
     }
 
     fn count(&self, filters: &[Filter]) -> Result<usize> {
+        for filter in filters {
+            policy::admit_filter(filter)?;
+        }
         let conn = self
             .conn
             .lock()
@@ -812,7 +908,7 @@ impl EventStore for SqliteStore {
         let mut seen: HashSet<EventId> = HashSet::new();
         for filter in filters {
             seen.extend(
-                Self::filter_rows(&conn, filter)?
+                Self::filter_rows(&conn, filter, (self.clock)())?
                     .into_iter()
                     .map(|e| e.id()),
             );
@@ -821,11 +917,12 @@ impl EventStore for SqliteStore {
     }
 
     fn negentropy_items(&self, filter: &Filter) -> Result<Vec<NegentropyItem>> {
+        policy::admit_filter(filter)?;
         let conn = self
             .conn
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        Self::negentropy_rows(&conn, filter)
+        Self::negentropy_rows(&conn, filter, (self.clock)())
     }
 
     fn remove(&self, ids: &[EventId]) -> Result<usize> {
@@ -834,11 +931,12 @@ impl EventStore for SqliteStore {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let tx = conn.transaction().map_err(backend)?;
+        Self::purge_expired(&tx, (self.clock)())?;
         let mut removed = 0usize;
         for id in ids {
             removed += Self::delete_event(&tx, &id.to_hex())?;
             Self::put_tombstone(&tx, "id", &id.to_hex())?;
-            Self::delete_tombstone(&tx, "pending", &id.to_hex())?;
+            Self::consume_pending(&tx, &id.to_hex())?;
         }
         tx.commit().map_err(backend)?;
         Ok(removed)
@@ -851,8 +949,106 @@ impl EventStore for SqliteStore {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         conn.execute_batch(
             "DELETE FROM tags; DELETE FROM events; DELETE FROM tombstones; \
-             DELETE FROM outbox_bounds;",
+             DELETE FROM pending_deletions; DELETE FROM outbox_bounds;",
         )
         .map_err(backend)
+    }
+}
+
+#[cfg(test)]
+#[allow(
+    clippy::panic,
+    clippy::unwrap_used,
+    clippy::cast_possible_truncation,
+    clippy::missing_assert_message,
+    clippy::excessive_nesting,
+    clippy::indexing_slicing,
+    reason = "vector assertions build synthetic rows directly"
+)]
+mod tests {
+    use super::{SCHEMA_SQL, admit_pending_deletion};
+    use rusqlite::Connection;
+
+    #[test]
+    fn sqlite_pending_deletion_admission_vectors() {
+        let vector: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../vectors/store/pending-deletions.json"
+        ))
+        .unwrap();
+        for case in vector["cases"].as_array().unwrap() {
+            let name = case["name"].as_str().unwrap();
+            let conn = Connection::open_in_memory().unwrap();
+            conn.execute_batch(SCHEMA_SQL).unwrap();
+            for op in case["ops"].as_array().unwrap() {
+                match op["op"].as_str().unwrap() {
+                    "insert" => {
+                        let tx = conn.unchecked_transaction().unwrap();
+                        let got = admit_pending_deletion(
+                            &tx,
+                            op["id"].as_str().unwrap(),
+                            op["pubkey"].as_str().unwrap(),
+                            case["cap"].as_u64().unwrap() as usize,
+                        )
+                        .unwrap();
+                        tx.commit().unwrap();
+                        let want = if op["evicted"].is_null() {
+                            None
+                        } else {
+                            Some((
+                                op["evicted"]["id"].as_str().unwrap().to_owned(),
+                                op["evicted"]["pubkey"].as_str().unwrap().to_owned(),
+                            ))
+                        };
+                        assert_eq!(got, want, "{name} insert");
+                    }
+                    "removeId" => {
+                        let mut stmt = conn
+                            .prepare(
+                                "SELECT pubkey FROM pending_deletions WHERE id = ? ORDER BY pubkey",
+                            )
+                            .unwrap();
+                        let got: Vec<String> = stmt
+                            .query_map([op["id"].as_str().unwrap()], |row| row.get(0))
+                            .unwrap()
+                            .map(Result::unwrap)
+                            .collect();
+                        drop(stmt);
+                        conn.execute(
+                            "DELETE FROM pending_deletions WHERE id = ?",
+                            [op["id"].as_str().unwrap()],
+                        )
+                        .unwrap();
+                        let want: Vec<String> = op["removed"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .map(|value| value.as_str().unwrap().to_owned())
+                            .collect();
+                        assert_eq!(got, want, "{name} removeId");
+                    }
+                    other => panic!("unknown op {other}"),
+                }
+            }
+            let mut stmt = conn
+                .prepare("SELECT id, pubkey FROM pending_deletions ORDER BY id, pubkey")
+                .unwrap();
+            let got: Vec<(String, String)> = stmt
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect();
+            let want: Vec<(String, String)> = case["final"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|entry| {
+                    (
+                        entry["id"].as_str().unwrap().to_owned(),
+                        entry["pubkey"].as_str().unwrap().to_owned(),
+                    )
+                })
+                .collect();
+            assert_eq!(got, want, "{name} final");
+        }
     }
 }

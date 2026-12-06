@@ -3,7 +3,7 @@
 
 /// Bump on any schema change: a database whose `user_version` does not match
 /// is dropped and recreated, not migrated (the store caches relay data).
-pub(crate) const SCHEMA_VERSION: i64 = 3;
+pub(crate) const SCHEMA_VERSION: i64 = 4;
 
 pub(crate) const SCHEMA_SQL: &str = "
 CREATE TABLE IF NOT EXISTS events (
@@ -15,10 +15,13 @@ CREATE TABLE IF NOT EXISTS events (
   tags TEXT NOT NULL,
   sig TEXT NOT NULL,
   address TEXT,
-  first_seen INTEGER NOT NULL
+  first_seen INTEGER NOT NULL,
+  expiration INTEGER
 );
 CREATE UNIQUE INDEX IF NOT EXISTS events_address
   ON events(address) WHERE address IS NOT NULL;
+CREATE INDEX IF NOT EXISTS events_expiration
+  ON events(expiration) WHERE expiration IS NOT NULL;
 CREATE INDEX IF NOT EXISTS events_kind_created ON events(kind, created_at DESC, id);
 CREATE INDEX IF NOT EXISTS events_pubkey_kind_created
   ON events(pubkey, kind, created_at DESC, id);
@@ -34,12 +37,51 @@ CREATE INDEX IF NOT EXISTS tags_name_value_created
   ON tags(name, value, created_at DESC);
 CREATE INDEX IF NOT EXISTS tags_event_id ON tags(event_id);
 CREATE TABLE IF NOT EXISTS tombstones (
-  kind TEXT NOT NULL CHECK(kind IN ('id', 'pending', 'coord')),
+  kind TEXT NOT NULL CHECK(kind IN ('id', 'coord')),
   key TEXT NOT NULL,
-  pubkey TEXT,
   until INTEGER,
   PRIMARY KEY(kind, key)
 );
+CREATE TABLE IF NOT EXISTS pending_deletions (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  id TEXT NOT NULL,
+  pubkey TEXT NOT NULL,
+  UNIQUE(id, pubkey)
+);
+CREATE INDEX IF NOT EXISTS pending_deletions_pubkey_seq
+  ON pending_deletions(pubkey, seq);
+CREATE TABLE IF NOT EXISTS pending_deleters (
+  pubkey TEXT PRIMARY KEY,
+  count INTEGER NOT NULL,
+  oldest_seq INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS pending_deleters_rank
+  ON pending_deleters(count, oldest_seq);
+CREATE TABLE IF NOT EXISTS pending_total (
+  total INTEGER NOT NULL
+);
+INSERT INTO pending_total (total)
+  SELECT 0 WHERE NOT EXISTS (SELECT 1 FROM pending_total);
+CREATE TRIGGER IF NOT EXISTS pending_deletions_insert
+  AFTER INSERT ON pending_deletions
+BEGIN
+  INSERT INTO pending_deleters (pubkey, count, oldest_seq)
+    VALUES (NEW.pubkey, 1, NEW.seq)
+    ON CONFLICT(pubkey) DO UPDATE SET count = count + 1;
+  UPDATE pending_total SET total = total + 1;
+END;
+CREATE TRIGGER IF NOT EXISTS pending_deletions_delete
+  AFTER DELETE ON pending_deletions
+BEGIN
+  UPDATE pending_deleters
+    SET count = count - 1,
+        oldest_seq = COALESCE(
+          (SELECT MIN(seq) FROM pending_deletions WHERE pubkey = OLD.pubkey),
+          oldest_seq)
+    WHERE pubkey = OLD.pubkey;
+  DELETE FROM pending_deleters WHERE pubkey = OLD.pubkey AND count = 0;
+  UPDATE pending_total SET total = total - 1;
+END;
 CREATE TABLE IF NOT EXISTS outbox_bounds (
   pubkey TEXT NOT NULL,
   kind INTEGER NOT NULL,
@@ -54,6 +96,9 @@ CREATE TABLE IF NOT EXISTS outbox_bounds (
 pub(crate) const DROP_SQL: &str = "
 DROP TABLE IF EXISTS tags;
 DROP TABLE IF EXISTS tombstones;
+DROP TABLE IF EXISTS pending_deletions;
+DROP TABLE IF EXISTS pending_deleters;
+DROP TABLE IF EXISTS pending_total;
 DROP TABLE IF EXISTS outbox_bounds;
 DROP TABLE IF EXISTS events;
 ";

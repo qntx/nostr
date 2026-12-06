@@ -109,6 +109,19 @@ describe("IndexedDbEventStore", () => {
     }
   });
 
+  test("a since beyond the safe integer range matches nothing instead of throwing", async () => {
+    const store = new IndexedDbEventStore({ dbName: "test-safe-window" });
+    await store.open();
+    const keys = Keys.fromSecretKey(SK);
+    const event = EventBuilder.textNote("event").createdAt(1).signWithKeys(keys);
+    await store.put(event);
+    const filter = { since: Number.MAX_SAFE_INTEGER + 2 };
+    await expect(store.query([filter])).resolves.toStrictEqual([]);
+    await expect(store.count([filter])).resolves.toBe(0);
+    await expect(store.negentropyItems(filter)).resolves.toStrictEqual([]);
+    store.close();
+  });
+
   test("put query replaceable and deletion", async () => {
     expect(IndexedDbEventStore.isAvailable()).toBe(true);
     const store = new IndexedDbEventStore({ dbName: "test-nostr" });
@@ -222,6 +235,7 @@ describe("IndexedDbEventStore", () => {
       "addresses",
       "tombstones",
       "first_seen",
+      "expirations",
     ]);
     await expect(store.get(note.id)).resolves.toBeUndefined();
     await expect(store.query([{ "#e": [EID] }])).resolves.toStrictEqual([]);
@@ -236,6 +250,7 @@ describe("IndexedDbEventStore", () => {
       "addresses",
       "tombstones",
       "first_seen",
+      "expirations",
     ]);
     await expect(store.get(meta.id)).resolves.toBeUndefined();
     store.close();
@@ -818,6 +833,7 @@ describe("IndexedDbEventStore", () => {
       "addresses",
       "tombstones",
       "first_seen",
+      "expirations",
     ]);
     const got18 = await store.query([{ kinds: [1] }]);
     expect(got18.map((e) => e.created_at)).toStrictEqual([3, 2, 1]);
@@ -1240,6 +1256,43 @@ describe("scanFilter merge cursor cap (issue #134)", () => {
     mock.uninstall();
   });
 
+  test("put does not copy the deletion-id mirror", async () => {
+    const store = new IndexedDbEventStore({ dbName: "mirror-copy" });
+    const ids = Array.from({ length: 10_000 }, (_, i) => i.toString(16).padStart(64, "0"));
+    await store.remove(ids);
+
+    const originalSet = globalThis.Set;
+    let copiedEntries = 0;
+    class CountingSet<T> extends Set<T> {
+      constructor(values?: Iterable<T> | null) {
+        super(values);
+        // oxlint-disable-next-line vitest/no-conditional-in-test -- the probe must tolerate non-copied Set constructions
+        if (values instanceof originalSet) {
+          copiedEntries += values.size;
+        }
+      }
+    }
+    Object.defineProperty(globalThis, "Set", {
+      value: CountingSet,
+      writable: true,
+      configurable: true,
+    });
+    try {
+      const event = EventBuilder.textNote("measured")
+        .createdAt(1)
+        .signWithKeys(Keys.fromSecretKey(SK));
+      await store.put(event);
+    } finally {
+      Object.defineProperty(globalThis, "Set", {
+        value: originalSet,
+        writable: true,
+        configurable: true,
+      });
+      store.close();
+    }
+    expect(copiedEntries).toBe(0);
+  });
+
   test("over-cap authors × 1 kind falls back to wide cursors with identical results", async () => {
     // The query path does not care about signatures, so the fixture uses
     // markVerified fabricated events: real key generation and signing for
@@ -1284,5 +1337,31 @@ describe("scanFilter merge cursor cap (issue #134)", () => {
     const got27 = await mem.query([authorsOnly]);
     expect(got26.map((e) => e.id)).toStrictEqual(got27.map((e) => e.id));
     idb.close();
+  });
+});
+
+describe("IndexedDbEventStore schema versioning", () => {
+  let versionMock: IdbMock;
+
+  beforeEach(() => {
+    versionMock = installIdbMock();
+  });
+  afterEach(() => {
+    versionMock.uninstall();
+  });
+
+  test("a newer stored version is refused without touching rows", async () => {
+    const first = new IndexedDbEventStore({ dbName: "newer-version" });
+    await first.open();
+    const event = EventBuilder.textNote("kept").createdAt(1).signWithKeys(Keys.fromSecretKey(SK));
+    await expect(first.put(event)).resolves.toBe("accepted");
+    first.close();
+    const before = versionMock.snapshotDb("newer-version");
+    versionMock.setDbVersion("newer-version", 8);
+    const reopened = new IndexedDbEventStore({ dbName: "newer-version" });
+    const error = await captureError(reopened.open());
+    expect(error).toBeInstanceOf(StorageError);
+    expect((error as StorageError).code).toBe("unsupported-schema");
+    expect(versionMock.snapshotDb("newer-version")).toStrictEqual(before);
   });
 });

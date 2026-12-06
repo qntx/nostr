@@ -1,9 +1,9 @@
 // oxlint-disable unicorn/prefer-add-event-listener -- the *Like driver interfaces model only the `on*` handler surface
 import type { Event } from "../core/event.ts";
-import { isRecord, nowSeconds } from "../core/util.ts";
+import { isRecord } from "../core/util.ts";
 import type { DeletionPlan, DeletionState } from "./deletion.ts";
 import { StorageError } from "./error.ts";
-import { ADDRESSES, EVENTS, FIRST_SEEN, TAG_REFS, TOMBSTONES } from "./idb-types.ts";
+import { ADDRESSES, EVENTS, EXPIRATIONS, FIRST_SEEN, TAG_REFS, TOMBSTONES } from "./idb-types.ts";
 import type {
   AddressRow,
   FirstSeenRow,
@@ -13,9 +13,11 @@ import type {
   IDBObjectStoreLike,
   IDBRequestLike,
   IDBTransactionLike,
+  ExpirationRow,
   TagRef,
   Tombstone,
 } from "./idb-types.ts";
+import { eventExpiration } from "./put.ts";
 import type { PutDecision } from "./put.ts";
 import type { PutResult } from "./types.ts";
 
@@ -65,6 +67,20 @@ export function tagRefKey(name: string, value: string, id: string): string {
   return `${name}:${value}:${id}`;
 }
 
+export function pendingTombstoneKey(id: string, pubkey: string): `pending:${string}:${string}` {
+  return `pending:${id}:${pubkey}`;
+}
+
+function deletePendingRows(
+  store: IDBObjectStoreLike,
+  id: string,
+  pubkeys: ReadonlyArray<string>,
+): void {
+  for (const pubkey of pubkeys) {
+    store.delete(pendingTombstoneKey(id, pubkey));
+  }
+}
+
 export function writeTagRefs(store: IDBObjectStoreLike, event: Event): void {
   for (const tag of event.tags) {
     if ((tag[0] !== "e" && tag[0] !== "p") || tag[1] === undefined) {
@@ -98,6 +114,7 @@ export function deleteStoredEvent(
   }
   tx.objectStore(EVENTS).delete(event.id);
   tx.objectStore(FIRST_SEEN).delete(event.id);
+  tx.objectStore(EXPIRATIONS).delete(event.id);
 }
 
 export function persistPlanTombstones(
@@ -106,72 +123,83 @@ export function persistPlanTombstones(
   coordIds: ReadonlyArray<string>,
   deletion: DeletionState,
 ): void {
+  const effects = deletion.absorb(plan);
   for (const id of plan.removeIds) {
     store.put({ key: `id:${id}`, type: "id" } satisfies Tombstone);
-    store.delete(`pending:${id}`);
+  }
+  for (const consumed of effects.consumed) {
+    deletePendingRows(store, consumed.id, consumed.pubkeys);
+  }
+  for (const inserted of effects.inserted) {
+    store.put({
+      key: pendingTombstoneKey(inserted.id, inserted.pubkey),
+      type: "pending",
+      id: inserted.id,
+      pubkey: inserted.pubkey,
+      seq: inserted.seq,
+    } satisfies Tombstone);
+    if (inserted.evicted !== undefined) {
+      store.delete(pendingTombstoneKey(inserted.evicted.id, inserted.evicted.pubkey));
+    }
   }
   for (const id of coordIds) {
     store.put({ key: `id:${id}`, type: "id" } satisfies Tombstone);
-    store.delete(`pending:${id}`);
-  }
-  for (const p of plan.pendingIds) {
-    if (deletion.ids.has(p.id)) {
-      continue;
-    }
-    store.put({
-      key: `pending:${p.id}`,
-      type: "pending",
-      pubkey: p.pubkey,
-    } satisfies Tombstone);
+    deletePendingRows(store, id, deletion.consumePending(id));
   }
   for (const c of plan.coordinates) {
-    const prev = deletion.coordinates.get(c.key) ?? Number.NEGATIVE_INFINITY;
+    const until = deletion.coordinates.get(c.key) ?? c.until;
     store.put({
       key: `coord:${c.key}`,
       type: "coord",
-      until: Math.max(prev, c.until),
+      until,
     } satisfies Tombstone);
   }
 }
 
-export function tombstonesToPlan(rows: unknown[]): DeletionPlan {
-  const removeIds: string[] = [];
-  const pendingIds: Array<{ id: string; pubkey: string }> = [];
-  const coordinates: Array<{ key: string; until: number }> = [];
+/** Load persisted tombstones; pending rows replay in sequence order without applying the cap. */
+export function loadTombstones(rows: unknown[], deletion: DeletionState): void {
+  const pending: Array<{ id: string; pubkey: string; seq: number }> = [];
   for (const row of rows) {
     if (!isRecord(row)) {
       continue;
     }
-    const r = row;
-    if (r["type"] === "id" && typeof r["key"] === "string" && r["key"].startsWith("id:")) {
-      removeIds.push(r["key"].slice(3));
+    if (row["type"] === "id" && typeof row["key"] === "string" && row["key"].startsWith("id:")) {
+      deletion.ids.add(row["key"].slice(3));
       continue;
     }
     if (
-      r["type"] === "pending" &&
-      typeof r["key"] === "string" &&
-      r["key"].startsWith("pending:") &&
-      typeof r["pubkey"] === "string"
+      row["type"] === "coord" &&
+      typeof row["key"] === "string" &&
+      row["key"].startsWith("coord:") &&
+      typeof row["until"] === "number"
     ) {
-      pendingIds.push({ id: r["key"].slice(8), pubkey: r["pubkey"] });
+      const key = row["key"].slice(6);
+      deletion.coordinates.set(key, Math.max(deletion.coordinates.get(key) ?? 0, row["until"]));
       continue;
     }
     if (
-      r["type"] === "coord" &&
-      typeof r["key"] === "string" &&
-      r["key"].startsWith("coord:") &&
-      typeof r["until"] === "number"
+      row["type"] === "pending" &&
+      typeof row["id"] === "string" &&
+      typeof row["pubkey"] === "string" &&
+      typeof row["seq"] === "number"
     ) {
-      coordinates.push({ key: r["key"].slice(6), until: r["until"] });
+      pending.push({ id: row["id"], pubkey: row["pubkey"], seq: row["seq"] });
     }
   }
-  return { removeIds, pendingIds, coordinates };
+  pending.sort((a, b) => a.seq - b.seq);
+  for (const row of pending) {
+    deletion.pending.restore(row.id, row.pubkey, row.seq);
+  }
 }
 
-function insertStoredEvent(tx: IDBTransactionLike, event: Event): void {
+function insertStoredEvent(tx: IDBTransactionLike, event: Event, now: number): void {
   tx.objectStore(EVENTS).put(event);
   writeTagRefs(tx.objectStore(TAG_REFS), event);
-  tx.objectStore(FIRST_SEEN).put({ id: event.id, at: nowSeconds() } satisfies FirstSeenRow);
+  tx.objectStore(FIRST_SEEN).put({ id: event.id, at: now } satisfies FirstSeenRow);
+  const expiration = eventExpiration(event);
+  if (expiration !== undefined) {
+    tx.objectStore(EXPIRATIONS).put({ id: event.id, at: expiration } satisfies ExpirationRow);
+  }
 }
 
 export function applyPutIndexedDb(
@@ -181,6 +209,7 @@ export function applyPutIndexedDb(
     replaceable: Map<string, string>;
   },
   d: PutDecision,
+  now: number,
 ): PutResult {
   const addresses = tx.objectStore(ADDRESSES);
   const tombstones = tx.objectStore(TOMBSTONES);
@@ -189,22 +218,21 @@ export function applyPutIndexedDb(
   }
   if (d.action === "tombstone") {
     tombstones.put({ key: `id:${d.event.id}`, type: "id" } satisfies Tombstone);
-    tombstones.delete(`pending:${d.event.id}`);
+    deletePendingRows(tombstones, d.event.id, s.deletion.consumePending(d.event.id));
     s.deletion.ids.add(d.event.id);
-    s.deletion.pending.delete(d.event.id);
     return "duplicate";
   }
   if (d.action === "delete") {
-    s.deletion.pending.delete(d.event.id);
+    deletePendingRows(tombstones, d.event.id, s.deletion.consumePending(d.event.id));
     persistPlanTombstones(tombstones, d.plan, d.coordIds, s.deletion);
-    s.deletion.absorb(d.plan);
     for (const id of d.coordIds) {
       s.deletion.ids.add(id);
     }
-    insertStoredEvent(tx, d.event);
+    insertStoredEvent(tx, d.event, now);
     return "deleted";
   }
-  insertStoredEvent(tx, d.event);
+  deletePendingRows(tombstones, d.event.id, s.deletion.consumePending(d.event.id));
+  insertStoredEvent(tx, d.event, now);
   if (d.address !== undefined) {
     addresses.put({
       address: d.address,

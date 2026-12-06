@@ -1,7 +1,8 @@
 // Cross-language SQLite round trip (plan §4.3): `write <dir>` writes a
 // deterministic fixture set plus its query results; `read <dir>` opens the
-// database nk-store wrote and asserts the same results. `firstSeen` values
-// are wall-clock, so each writing side records its own `*-results.json`.
+// database nk-store wrote, asserts the same results, and performs the pending-
+// deletion/expiry mutation checks recorded in the results file. Both sides use
+// one injected fixed clock, so firstSeen values are deterministic.
 //
 //   bun packages/nostr/scripts/parity/sqlite.ts write <dir>   # → events.json, ts.db, ts-results.json
 //   NK_SQLITE_DIR=<dir> cargo test -p nk-store --features sqlite --test it -- --ignored sqlite_interop
@@ -66,14 +67,17 @@ async function fileDriver(path: string): Promise<SqlDriver & { close: () => void
 
 const ALICE_SK = "0000000000000000000000000000000000000000000000000000000000000101";
 const BOB_SK = "0000000000000000000000000000000000000000000000000000000000000102";
+const MALLORY_SK = "0000000000000000000000000000000000000000000000000000000000000103";
+const CLOCK = 1000;
 const alice = () => Keys.fromSecretKey(ALICE_SK);
 const bob = () => Keys.fromSecretKey(BOB_SK);
+const mallory = () => Keys.fromSecretKey(MALLORY_SK);
 
 const note = (keys: Keys, content: string, createdAt: number, tags: string[][] = []): Event =>
   new EventBuilder(1, content).tags(tags).createdAt(createdAt).signWithKeys(keys);
 
-/** The deterministic fixture set, in put order. */
-function fixtures(): Event[] {
+/** Events the writer stores initially, in put order. */
+function initialFixtures(): Event[] {
   const regular = note(alice(), "hello", 1);
   const target = note(bob(), "target", 2);
   const tagged = note(alice(), "tagged", 3, [
@@ -94,6 +98,14 @@ function fixtures(): Event[] {
     .tags([["d", "interop"]])
     .createdAt(9)
     .signWithKeys(alice());
+  const [x, y] = readerTargets();
+  const aliceDeleteX = EventBuilder.deletion([x.id], "").createdAt(10).signWithKeys(alice());
+  const malloryDeleteXY = EventBuilder.deletion([x.id, y.id], "")
+    .createdAt(11)
+    .signWithKeys(mallory());
+  const expiring = note(alice(), "expires during interop", 12, [
+    ["expiration", String(CLOCK + 100)],
+  ]);
   return [
     regular,
     target,
@@ -104,7 +116,45 @@ function fixtures(): Event[] {
     delE,
     delA,
     covered,
+    aliceDeleteX,
+    malloryDeleteXY,
+    expiring,
   ];
+}
+
+/** Targets deleted before arrival; the writer does not store these initially. */
+function readerTargets(): [Event, Event] {
+  return [note(alice(), "pending x", 13), note(bob(), "pending y", 14)];
+}
+
+/** Every fixture serialized to events.json; the final two are reader inputs. */
+function fixtures(): Event[] {
+  return [...initialFixtures(), ...readerTargets()];
+}
+
+function expiringFixture(): Event {
+  const found = initialFixtures().find((event) =>
+    event.tags.some((tag) => tag[0] === "expiration"),
+  );
+  if (found === undefined) {
+    throw new Error("missing expiration fixture");
+  }
+  return found;
+}
+
+function expectedChecks(): unknown {
+  return {
+    xPut: "duplicate",
+    yPut: "accepted",
+    expiredAfterAdvance: {
+      queryRows: 0,
+      count: 0,
+      get: null,
+      firstSeen: null,
+    },
+    triggerPut: "duplicate",
+    physicalExpiringRows: 0,
+  };
 }
 
 /** The fixed result set both languages must produce identically. */
@@ -118,7 +168,10 @@ function resultFilters(): Array<{ name: string; filter: Filter }> {
   ];
 }
 
-async function collect(store: SqliteEventStore, ids: ReadonlyArray<string>): Promise<unknown> {
+async function collect(
+  store: SqliteEventStore,
+  ids: ReadonlyArray<string>,
+): Promise<Record<string, unknown>> {
   const queries: Record<string, string[]> = {};
   const counts: Record<string, number> = {};
   for (const { name, filter } of resultFilters()) {
@@ -148,18 +201,19 @@ async function write(dir: string): Promise<void> {
     rmSync(join(dir, suffix), { force: true });
   }
   const driver = await fileDriver(join(dir, "ts.db"));
-  const store = await SqliteEventStore.open(driver);
+  const store = await SqliteEventStore.open(driver, { now: () => CLOCK });
   const events = fixtures();
-  await store.putMany(events);
+  await store.putMany(initialFixtures());
   writeFileSync(join(dir, "events.json"), JSON.stringify(events));
   writeFileSync(
     join(dir, "ts-results.json"),
-    JSON.stringify(
-      await collect(
+    JSON.stringify({
+      ...(await collect(
         store,
         events.map((e) => e.id),
-      ),
-    ),
+      )),
+      checks: expectedChecks(),
+    }),
   );
   driver.close();
 }
@@ -181,15 +235,58 @@ function canonicalize(value: unknown): unknown {
 
 async function read(dir: string): Promise<void> {
   const driver = await fileDriver(join(dir, "rust.db"));
-  const store = await SqliteEventStore.open(driver);
+  let clock = CLOCK;
+  const store = await SqliteEventStore.open(driver, { now: () => clock });
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- events.json is written by write()
   const events = JSON.parse(readFileSync(join(dir, "events.json"), "utf8")) as Event[];
-  const expected = JSON.parse(readFileSync(join(dir, "rust-results.json"), "utf8")) as unknown;
-  const actual = await collect(
+  const parsedExpected: unknown = JSON.parse(readFileSync(join(dir, "rust-results.json"), "utf8"));
+  if (!isRecord(parsedExpected)) {
+    throw new Error("rust-results.json is not an object");
+  }
+  const expected = parsedExpected;
+  const baseline = await collect(
     store,
     events.map((e) => e.id),
   );
+  const { checks: _expectedChecks, ...expectedBaseline } = expected;
+  if (JSON.stringify(canonicalize(baseline)) !== JSON.stringify(canonicalize(expectedBaseline))) {
+    throw new Error(
+      `sqlite interop baseline mismatch\nexpected: ${JSON.stringify(expectedBaseline)}\nactual:   ${JSON.stringify(baseline)}`,
+    );
+  }
+
+  const x = events.at(-2);
+  const y = events.at(-1);
+  if (x === undefined || y === undefined) {
+    throw new Error("events.json is missing reader targets");
+  }
+  const xPut = await store.put(x);
+  const yPut = await store.put(y);
+  clock = CLOCK + 101;
+  const expiring = expiringFixture();
+  const expiredRows = await store.query([{ ids: [expiring.id] }]);
+  const expiredCount = await store.count([{ ids: [expiring.id] }]);
+  const expiredGet = await store.get(expiring.id);
+  const expiredFirstSeen = await store.firstSeenAt(expiring.id);
+  const triggerPut = await store.put(x);
+  const rawRows = await driver.all<{ count: number | bigint }>(
+    "SELECT COUNT(*) AS count FROM events WHERE id = ?",
+    [expiring.id],
+  );
+  const checks = {
+    xPut,
+    yPut,
+    expiredAfterAdvance: {
+      queryRows: expiredRows.length,
+      count: expiredCount,
+      get: expiredGet ?? null,
+      firstSeen: expiredFirstSeen ?? null,
+    },
+    triggerPut,
+    physicalExpiringRows: Number(rawRows[0]?.count ?? -1),
+  };
   driver.close();
+  const actual = { ...baseline, checks };
   if (JSON.stringify(canonicalize(actual)) !== JSON.stringify(canonicalize(expected))) {
     throw new Error(
       `sqlite interop mismatch\nexpected: ${JSON.stringify(expected)}\nactual:   ${JSON.stringify(actual)}`,

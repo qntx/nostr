@@ -526,5 +526,38 @@
     "rust": {
       "tests": ["crates/nk-core/tests/it/nip47.rs"]
     }
+  },
+  {
+    "id": "store.filter-plans",
+    "ts": {
+      "module": "packages/nostr/src/storage/query.ts",
+      "tests": ["packages/nostr/tests/store-policy.test.ts"]
+    },
+    "vectors": ["vectors/store/filter-plans.json"],
+    "rust": {
+      "tests": ["crates/nk-store/src/policy.rs"]
+    }
+  },
+  {
+    "id": "store.pending-deletions",
+    "ts": {
+      "module": "packages/nostr/src/storage/deletion.ts",
+      "tests": ["packages/nostr/tests/store-pending.test.ts"]
+    },
+    "vectors": ["vectors/store/pending-deletions.json"],
+    "rust": {
+      "tests": ["crates/nk-store/src/policy.rs", "crates/nk-store/src/sqlite/mod.rs"]
+    }
+  },
+  {
+    "id": "store.expiration",
+    "ts": {
+      "module": "packages/nostr/src/storage/put.ts",
+      "tests": ["packages/nostr/tests/store-expiration.test.ts"]
+    },
+    "vectors": ["vectors/store/expiration.json"],
+    "rust": {
+      "tests": ["crates/nk-store/src/policy.rs"]
+    }
   }
 ]
