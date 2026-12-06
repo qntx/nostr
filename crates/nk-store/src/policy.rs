@@ -445,8 +445,8 @@ impl DeletionState {
     ) -> Option<(TombstoneKey, PublicKey)> {
         self.ids.insert(id);
         let evicted = self.tombstones.insert(TombstoneKey::Id(id), deleter);
-        if let Some((key, _)) = &evicted {
-            self.drop_tombstone_key(key);
+        if let Some((evicted_key, _)) = &evicted {
+            self.drop_tombstone_key(evicted_key);
         }
         evicted
     }
@@ -468,8 +468,8 @@ impl DeletionState {
         let evicted = self
             .tombstones
             .insert(TombstoneKey::Coord(key.clone()), deleter);
-        if let Some((key, _)) = &evicted {
-            self.drop_tombstone_key(key);
+        if let Some((evicted_key, _)) = &evicted {
+            self.drop_tombstone_key(evicted_key);
         }
         evicted
     }
@@ -617,6 +617,7 @@ mod tests {
         clippy::indexing_slicing,
         clippy::cast_possible_truncation,
         clippy::missing_assert_message,
+        clippy::excessive_nesting,
         reason = "vector assertions build synthetic filters directly"
     )]
 

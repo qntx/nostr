@@ -30,6 +30,7 @@
     clippy::str_to_string,
     clippy::map_unwrap_or,
     clippy::cognitive_complexity,
+    clippy::needless_pass_by_value,
     reason = "test assertions panic and index fixtures directly"
 )]
 
@@ -1491,23 +1492,27 @@ fn tombstone_fixture() -> (Event, Vec<Event>, String, String) {
         1,
         vec![vec!["a".to_owned(), format!("30023:{alice}:protected")]],
     );
-    let mut seq = 2_u64;
     let mut deletions = Vec::new();
     let mut victim_key = String::new();
     let mut victim_pubkey = String::new();
     for attacker in 0..ATTACKERS {
-        let pubkey = format!("{:064x}", 0x200000 + attacker);
+        let pubkey = format!("{:064x}", 0x20_0000 + attacker);
         let mut tags = Vec::new();
         for index in 0..TAGS_EACH {
             let identifier = format!("attacker-{attacker}-{index}");
             if attacker == ATTACKERS - 1 && index == 0 {
-                victim_key = identifier.clone();
-                victim_pubkey = pubkey.clone();
+                victim_key.clone_from(&identifier);
+                victim_pubkey.clone_from(&pubkey);
             }
             tags.push(vec!["a".to_owned(), format!("30023:{pubkey}:{identifier}")]);
         }
-        deletions.push(fabricated_event(seq, 5, &pubkey, attacker + 2, tags));
-        seq += 1;
+        deletions.push(fabricated_event(
+            attacker + 2,
+            5,
+            &pubkey,
+            attacker + 2,
+            tags,
+        ));
     }
     (alice_delete, deletions, victim_pubkey, victim_key)
 }

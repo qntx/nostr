@@ -1015,6 +1015,7 @@ impl EventStore for SqliteStore {
     clippy::unwrap_used,
     clippy::cast_possible_truncation,
     clippy::missing_assert_message,
+    clippy::excessive_nesting,
     clippy::indexing_slicing,
     reason = "vector assertions build synthetic rows directly"
 )]
@@ -1137,8 +1138,8 @@ mod tests {
                     tx.commit().unwrap();
                     got
                 };
-                let got = got.map(|(kind, key, deleter)| {
-                    serde_json::json!({"kind": kind, "key": key, "deleter": deleter})
+                let got = got.map(|(evicted_kind, key, deleter)| {
+                    serde_json::json!({"kind": evicted_kind, "key": key, "deleter": deleter})
                 });
                 assert_eq!(
                     got.unwrap_or(serde_json::Value::Null),
