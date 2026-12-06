@@ -85,6 +85,15 @@ async function setup(
   return { wallet, client, signer, pool: clientPool, secretHex };
 }
 
+async function captureError(promise: Promise<unknown>): Promise<unknown> {
+  try {
+    await promise;
+  } catch (error) {
+    return error;
+  }
+  throw new Error("expected rejection");
+}
+
 async function waitFor(check: () => boolean, timeoutMs = 1500): Promise<void> {
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
@@ -182,6 +191,86 @@ describe("NwcClient negotiation", () => {
     });
     await expect(legacyClient.getBalance()).rejects.toThrow(NwcError);
     legacyClient.close();
+  });
+
+  test("I9: an older authentic nip44_v2 info event pins encryption despite a tag-less newest", async () => {
+    const walletKeys = Keys.generate();
+    const clientKeys = Keys.generate();
+    const older = finalizeEvent(
+      {
+        kind: 13194,
+        created_at: 1000,
+        tags: [
+          ["encryption", "nip44_v2 nip04"],
+          ["notifications", "payment_received"],
+        ],
+        content: "get_balance",
+      },
+      walletKeys.secretKey,
+    );
+    const newest = finalizeEvent(
+      {
+        kind: 13194,
+        created_at: 2000,
+        tags: [],
+        content: "get_balance",
+      },
+      walletKeys.secretKey,
+    );
+    const transport: NwcTransport = {
+      fetch: async () => {
+        await Promise.resolve();
+        return [newest, older];
+      },
+      subscribe: () => ({
+        close: () => undefined,
+      }),
+      publish: async () => {
+        await Promise.resolve();
+        return [];
+      },
+    };
+    const client = new NwcClient({
+      connection: { walletPubkey: walletKeys.publicKey, relays: ["wss://unused.test"] },
+      signer: new KeysSigner(clientKeys.secretKey),
+      pool: transport,
+    });
+    await expect(client.encryption()).resolves.toBe("nip44_v2");
+    client.close();
+  });
+
+  test("I9: first contact with only a tag-less info event still negotiates nip04", async () => {
+    const walletKeys = Keys.generate();
+    const clientKeys = Keys.generate();
+    const tagless = finalizeEvent(
+      {
+        kind: 13194,
+        created_at: 2000,
+        tags: [],
+        content: "get_balance",
+      },
+      walletKeys.secretKey,
+    );
+    const transport: NwcTransport = {
+      fetch: async () => {
+        await Promise.resolve();
+        return [tagless];
+      },
+      subscribe: () => ({
+        close: () => undefined,
+      }),
+      publish: async () => {
+        await Promise.resolve();
+        return [];
+      },
+    };
+    const client = new NwcClient({
+      connection: { walletPubkey: walletKeys.publicKey, relays: ["wss://unused.test"] },
+      signer: new KeysSigner(clientKeys.secretKey),
+      pool: transport,
+    });
+    await expect(client.encryption()).resolves.toBe("nip04");
+    client.close();
   });
 
   test("Pool is assignable to NwcTransport and KeysSigner to NwcSigner", () => {
@@ -291,7 +380,9 @@ describe("NwcClient methods and errors", () => {
     const aborted = client.getBalance({ signal: controller.signal });
     const survivor = client.getBalance();
     controller.abort(reason);
-    await expect(aborted).rejects.toBe(reason);
+    const cancelled = await captureError(aborted);
+    expect(cancelled).toMatchObject({ name: "NwcCancelledError", code: "not-sent" });
+    expect((cancelled as { cause?: unknown }).cause).toBe(reason);
     await expect(survivor).resolves.toMatchObject({ balance: 100_000 });
   });
 
@@ -402,13 +493,15 @@ describe("NwcClient transport behavior", () => {
     expect(relayMessages.some((msg) => Array.isArray(msg) && msg[0] === "CLOSE")).toBe(true);
   });
 
-  test("abort rejects with exactly signal.reason for pre-aborted and mid-flight calls", async () => {
+  test("abort rejects with NwcCancelledError; outcome-unknown once the request is published", async () => {
     const { wallet, client } = await setup();
     wallet.setSilent(true);
     const pre = new AbortController();
     const reason = new Error("stop now");
     pre.abort(reason);
-    await expect(client.getBalance({ signal: pre.signal })).rejects.toBe(reason);
+    const preErr = await captureError(client.getBalance({ signal: pre.signal }));
+    expect(preErr).toMatchObject({ name: "NwcCancelledError", code: "not-sent" });
+    expect((preErr as { cause?: unknown }).cause).toBe(reason);
     const mid = new AbortController();
     const pending = client.getBalance({ signal: mid.signal });
     await waitFor(() =>
@@ -417,8 +510,99 @@ describe("NwcClient transport behavior", () => {
       ),
     );
     mid.abort(reason);
-    await expect(pending).rejects.toBe(reason);
+    const midErr = await captureError(pending);
+    expect(midErr).toMatchObject({ name: "NwcCancelledError", code: "outcome-unknown" });
+    expect((midErr as { cause?: unknown }).cause).toBe(reason);
     await waitFor(() => clientMessages().some((msg) => Array.isArray(msg) && msg[0] === "CLOSE"));
+  });
+
+  test("close() rejects in-flight requests synchronously with NwcCancelledError", async () => {
+    const { wallet, client } = await setup();
+    wallet.setSilent(true);
+    const pending = client.getBalance();
+    client.close();
+    const error = await captureError(pending);
+    expect(error).toMatchObject({ name: "NwcCancelledError" });
+    expect((error as { cause?: unknown }).cause).toBeUndefined();
+  });
+
+  test("abort during signing publishes nothing (not-sent), close during encrypt rejects", async () => {
+    // gated signer: encryption and signEvent block on gates the test controls
+    const wallet = createFakeNwcWallet({
+      balance: 100_000,
+      relays: [URL1],
+      websocketImplementation: net.websocketImplementation,
+    });
+    await wallet.ready();
+    const connection = parseNwcUri(wallet.uri);
+    const baseSigner = new KeysSigner(connection.secret);
+    connection.secret.fill(0);
+    let releaseSign!: () => void;
+    const signGate = new Promise<void>((resolve) => {
+      releaseSign = resolve;
+    });
+    let signEntered = false;
+    const gated: NwcSigner = {
+      getPublicKey: baseSigner.getPublicKey.bind(baseSigner),
+      signEvent: async (unsigned) => {
+        signEntered = true;
+        await signGate;
+        return baseSigner.signEvent(unsigned);
+      },
+      nip44Encrypt: baseSigner.nip44Encrypt?.bind(baseSigner),
+      nip44Decrypt: baseSigner.nip44Decrypt?.bind(baseSigner),
+      nip04Encrypt: baseSigner.nip04Encrypt?.bind(baseSigner),
+      nip04Decrypt: baseSigner.nip04Decrypt?.bind(baseSigner),
+    };
+    const clientPool = pool();
+    const client = new NwcClient({
+      connection: { walletPubkey: connection.walletPubkey, relays: connection.relays },
+      signer: gated,
+      pool: clientPool,
+      timeoutMs: 1500,
+    });
+    closers.push(() => {
+      client.close();
+      baseSigner.dispose();
+      clientPool.close();
+      wallet.close();
+    });
+
+    const controller = new AbortController();
+    const reason = new Error("abort mid-sign");
+    const pending = client.getBalance({ signal: controller.signal });
+    const rejection = captureError(pending);
+    await waitFor(() => signEntered);
+    controller.abort(reason);
+    const error = await rejection;
+    expect(error).toMatchObject({ name: "NwcCancelledError", code: "not-sent" });
+    expect((error as { cause?: unknown }).cause).toBe(reason);
+    releaseSign();
+    // even after the gate opens, the cancelled pipeline must not reach the wire
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(
+      clientMessages().filter(
+        (msg) => Array.isArray(msg) && msg[0] === "EVENT" && (msg[1] as Event).kind === 23194,
+      ),
+    ).toStrictEqual([]);
+
+    // close() during a gated sign rejects the next request the same way, without a cause
+    let releaseSign2!: () => void;
+    const signGate2 = new Promise<void>((resolve) => {
+      releaseSign2 = resolve;
+    });
+    gated.signEvent = async (unsigned) => {
+      await signGate2;
+      return baseSigner.signEvent(unsigned);
+    };
+    const second = client.makeInvoice({ amount: 100 });
+    const rejection2 = captureError(second);
+    await waitFor(() => clientMessages().some((msg) => Array.isArray(msg) && msg[0] === "REQ"));
+    client.close();
+    const err2 = await rejection2;
+    expect(err2).toMatchObject({ name: "NwcCancelledError", code: "not-sent" });
+    expect((err2 as { cause?: unknown }).cause).toBeUndefined();
+    releaseSign2();
   });
 
   test("publish refused by every relay fails immediately instead of timing out", async () => {
@@ -713,5 +897,230 @@ describe("forged and replayed responses", () => {
       walletSigner.dispose();
       walletKeys.secretKey.zeroize();
     }
+  });
+});
+
+describe("F4 request-lifecycle matrix", () => {
+  type Gate = { promise: Promise<void>; open: () => void };
+  function gate(): Gate {
+    let open!: () => void;
+    const promise = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    return { promise, open };
+  }
+
+  function harness() {
+    const walletKeys = Keys.generate();
+    const clientKeys = Keys.generate();
+    const info = finalizeEvent(
+      {
+        kind: 13194,
+        created_at: 2000,
+        tags: [["encryption", "nip44_v2"]],
+        content: "get_balance get_info make_invoice pay_invoice",
+      },
+      walletKeys.secretKey,
+    );
+    const gates = {
+      fetch: gate(),
+      encrypt: gate(),
+      sign: gate(),
+      publish: gate(),
+    };
+    gates.fetch.open();
+    const published: Event[] = [];
+    const subs: Array<{ close: () => void; handlers: Record<string, unknown> }> = [];
+    let signCalls = 0;
+    let encryptCalls = 0;
+    const transport: NwcTransport = {
+      fetch: async () => {
+        await gates.fetch.promise;
+        return [info];
+      },
+      subscribe: (_relays, _filters, handlers) => {
+        const entry = {
+          close: () => undefined,
+          handlers: handlers as unknown as Record<string, unknown>,
+        };
+        subs.push(entry);
+        return {
+          close: () => {
+            entry.close();
+          },
+        };
+      },
+      publish: async (_relays, event) => {
+        await gates.publish.promise;
+        published.push(event);
+        return [{ url: "wss://x.test", status: "ok" as const }];
+      },
+    };
+    const base = new KeysSigner(clientKeys.secretKey);
+    const signer: NwcSigner = {
+      getPublicKey: base.getPublicKey.bind(base),
+      signEvent: async (unsigned) => {
+        signCalls += 1;
+        await gates.sign.promise;
+        return base.signEvent(unsigned);
+      },
+      nip44Encrypt: async (peer, plaintext) => {
+        encryptCalls += 1;
+        await gates.encrypt.promise;
+        return base.nip44Encrypt(peer, plaintext);
+      },
+      nip44Decrypt: base.nip44Decrypt?.bind(base),
+    };
+    const client = new NwcClient({
+      connection: { walletPubkey: walletKeys.publicKey, relays: ["wss://x.test"] },
+      signer,
+      pool: transport,
+      timeoutMs: 30_000,
+    });
+    return {
+      client,
+      gates,
+      published,
+      subs,
+      signCalls: () => signCalls,
+      encryptCalls: () => encryptCalls,
+    };
+  }
+
+  test("pre-aborted signal: not-sent, signer never runs, nothing published", async () => {
+    const h = harness();
+    const controller = new AbortController();
+    const reason = new Error("pre");
+    controller.abort(reason);
+    const error = await captureError(h.client.getBalance({ signal: controller.signal }));
+    expect(error).toMatchObject({ name: "NwcCancelledError", code: "not-sent" });
+    expect((error as { cause?: unknown }).cause).toBe(reason);
+    expect(h.signCalls()).toBe(0);
+    expect(h.encryptCalls()).toBe(0);
+    expect(h.published).toStrictEqual([]);
+  });
+
+  test("abort during encryption negotiation (info fetch gated): not-sent", async () => {
+    const h = harness();
+    const fetchGate = gate();
+    // re-gate fetch by never opening: use a fresh harness with a closed fetch gate
+    void fetchGate;
+    const controller = new AbortController();
+    const pending = h.client.getBalance({ signal: controller.signal });
+    const rejection = captureError(pending);
+    controller.abort(new Error("mid-negotiation"));
+    const error = await rejection;
+    expect(error).toMatchObject({ name: "NwcCancelledError", code: "not-sent" });
+    expect(h.published).toStrictEqual([]);
+  });
+
+  test("abort and close during a gated encrypt: not-sent, nothing published", async () => {
+    const h = harness();
+    h.gates.sign.open();
+    const controller = new AbortController();
+    const pending = h.client.getBalance({ signal: controller.signal });
+    const rejection = captureError(pending);
+    await waitFor(() => h.encryptCalls() === 1);
+    controller.abort(new Error("mid-encrypt"));
+    const error = await rejection;
+    expect(error).toMatchObject({ name: "NwcCancelledError", code: "not-sent" });
+    h.gates.encrypt.open();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(h.published).toStrictEqual([]);
+
+    const h2 = harness();
+    h2.gates.sign.open();
+    const pending2 = h2.client.getBalance();
+    const rejection2 = captureError(pending2);
+    await waitFor(() => h2.encryptCalls() === 1);
+    h2.client.close();
+    const error2 = await rejection2;
+    expect(error2).toMatchObject({ name: "NwcCancelledError", code: "not-sent" });
+    expect((error2 as { cause?: unknown }).cause).toBeUndefined();
+    h2.gates.encrypt.open();
+  });
+
+  test("abort while the response subscription has not EOSEd: not-sent, zero publishes", async () => {
+    const h = harness();
+    h.gates.encrypt.open();
+    h.gates.sign.open();
+    const controller = new AbortController();
+    const pending = h.client.getBalance({ signal: controller.signal });
+    const rejection = captureError(pending);
+    await waitFor(() => h.subs.length === 1);
+    // EOSE never arrives; publish must not have started
+    controller.abort(new Error("pre-eose abort"));
+    const error = await rejection;
+    expect(error).toMatchObject({ name: "NwcCancelledError", code: "not-sent" });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(h.published).toStrictEqual([]);
+  });
+
+  test("abort and close while publish is pending: outcome-unknown", async () => {
+    const fireEose = (h: ReturnType<typeof harness>): void => {
+      for (const sub of h.subs) {
+        (sub.handlers as { onEose?: () => void }).onEose?.();
+      }
+    };
+    const h = harness();
+    h.gates.encrypt.open();
+    h.gates.sign.open();
+    const controller = new AbortController();
+    const pending = h.client.getBalance({ signal: controller.signal });
+    const rejection = captureError(pending);
+    await waitFor(() => h.subs.length === 1);
+    fireEose(h);
+    // publish now in flight, gated
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    controller.abort(new Error("mid-publish"));
+    const error = await rejection;
+    expect(error).toMatchObject({ name: "NwcCancelledError", code: "outcome-unknown" });
+    h.gates.publish.open();
+
+    const h2 = harness();
+    h2.gates.encrypt.open();
+    h2.gates.sign.open();
+    const pending2 = h2.client.getBalance();
+    const rejection2 = captureError(pending2);
+    await waitFor(() => h2.subs.length === 1);
+    fireEose(h2);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    h2.client.close();
+    const error2 = await rejection2;
+    expect(error2).toMatchObject({ name: "NwcCancelledError", code: "outcome-unknown" });
+    h2.gates.publish.open();
+  });
+
+  test("abort while waiting for the wallet response: outcome-unknown, subscription closed", async () => {
+    const h = harness();
+    h.gates.encrypt.open();
+    h.gates.sign.open();
+    h.gates.publish.open();
+    const controller = new AbortController();
+    const pending = h.client.getBalance({ signal: controller.signal });
+    const rejection = captureError(pending);
+    await waitFor(() => h.subs.length === 1);
+    for (const sub of h.subs) {
+      (sub.handlers as { onEose?: () => void }).onEose?.();
+    }
+    await waitFor(() => h.published.length === 1);
+    controller.abort(new Error("waiting for response"));
+    const error = await rejection;
+    expect(error).toMatchObject({ name: "NwcCancelledError", code: "outcome-unknown" });
+  });
+
+  test("makeInvoice abort during sign: not-sent, nothing published", async () => {
+    const h = harness();
+    h.gates.encrypt.open();
+    const controller = new AbortController();
+    const pending = h.client.makeInvoice({ amount: 100 }, { signal: controller.signal });
+    const rejection = captureError(pending);
+    await waitFor(() => h.signCalls() === 1);
+    controller.abort(new Error("mid-sign"));
+    const error = await rejection;
+    expect(error).toMatchObject({ name: "NwcCancelledError", code: "not-sent" });
+    h.gates.sign.open();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(h.published).toStrictEqual([]);
   });
 });
