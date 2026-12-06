@@ -293,6 +293,20 @@ impl std::fmt::Debug for SqliteStore {
     }
 }
 
+/// Reads `user_version` and refuses a database written by a newer schema.
+fn check_schema_version(conn: &Connection) -> Result<i64> {
+    let version: i64 = conn
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .map_err(backend)?;
+    if version > SCHEMA_VERSION {
+        return Err(Error::UnsupportedSchema {
+            found: version,
+            supported: SCHEMA_VERSION,
+        });
+    }
+    Ok(version)
+}
+
 impl SqliteStore {
     /// Opens (or creates) a file database at `path` with WAL and
     /// `synchronous = NORMAL`, migrating the schema.
@@ -303,18 +317,10 @@ impl SqliteStore {
     /// cannot be opened or migrated.
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let conn = Connection::open(path.as_ref()).map_err(backend)?;
-        let version: i64 = conn
-            .pragma_query_value(None, "user_version", |row| row.get(0))
-            .map_err(backend)?;
-        if version > SCHEMA_VERSION {
-            return Err(Error::UnsupportedSchema {
-                found: version,
-                supported: SCHEMA_VERSION,
-            });
-        }
+        let version = check_schema_version(&conn)?;
         conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")
             .map_err(backend)?;
-        Self::new(conn)
+        Self::new(conn, version)
     }
 
     /// Opens an in-memory database, migrating the schema.
@@ -322,20 +328,13 @@ impl SqliteStore {
     /// # Errors
     /// [`Error::Backend`] when the database cannot be opened or migrated.
     pub fn open_in_memory() -> Result<Self> {
-        Self::new(Connection::open_in_memory().map_err(backend)?)
+        let conn = Connection::open_in_memory().map_err(backend)?;
+        let version = check_schema_version(&conn)?;
+        Self::new(conn, version)
     }
 
     /// Runs the migration and wraps the connection.
-    fn new(conn: Connection) -> Result<Self> {
-        let version: i64 = conn
-            .pragma_query_value(None, "user_version", |row| row.get(0))
-            .map_err(backend)?;
-        if version > SCHEMA_VERSION {
-            return Err(Error::UnsupportedSchema {
-                found: version,
-                supported: SCHEMA_VERSION,
-            });
-        }
+    fn new(conn: Connection, version: i64) -> Result<Self> {
         if version != SCHEMA_VERSION {
             if version != 0 {
                 conn.execute_batch(DROP_SQL).map_err(backend)?;
@@ -554,7 +553,9 @@ impl SqliteStore {
         }
         for (key, until) in &plan.coordinates {
             tx.prepare_cached(
-                "INSERT INTO tombstones (kind, key, until) VALUES ('coord', ?, ?)                  ON CONFLICT(kind, key)                  DO UPDATE SET until = MAX(tombstones.until, excluded.until)",
+                "INSERT INTO tombstones (kind, key, until) VALUES ('coord', ?, ?) \
+                 ON CONFLICT(kind, key) \
+                 DO UPDATE SET until = MAX(tombstones.until, excluded.until)",
             )
             .map_err(backend)?
             .execute(params_from_iter([
