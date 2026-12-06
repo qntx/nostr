@@ -13,8 +13,12 @@
       "@qntx/nostr/store": ["../../packages/nostr/src/store/index.ts"],
       "@qntx/nostr/testing": ["../../packages/nostr/src/testing/index.ts"],
       "@qntx/nostr/nips/*": ["../../packages/nostr/src/nips/*.ts"],
-      "@qntx/nostr-wasm": ["../../packages/nostr-wasm/dist/index.d.mts"]
+      "@qntx/nostr-wasm": ["../../packages/nostr-wasm/src/index.ts"]
     }
   },
-  "include": ["./*.ts"]
+  "include": [
+    "./*.ts",
+    "../../packages/nostr-wasm/src/wasm-env.d.ts",
+    "../../packages/nostr-wasm/src/wasm-modules.d.ts"
+  ]
 }
