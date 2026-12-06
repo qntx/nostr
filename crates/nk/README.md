@@ -223,7 +223,7 @@ Compact examples for the breaking API changes in 0.19.0.
 
 ```rust,no_run
 # async fn demo() -> Result<(), Box<dyn std::error::Error>> {
-use nk::gossip::{Gossip, PublishRouting, Routing};
+use nk::gossip::{Gossip, PublishRouting};
 use nk_core::{Event, Filter};
 
 fn inspect(gossip: &mut Gossip, filters: &[Filter], event: &Event) {
@@ -233,8 +233,9 @@ fn inspect(gossip: &mut Gossip, filters: &[Filter], event: &Event) {
     }
     let publish: PublishRouting = gossip.publish_relays(event);
     println!(
-        "{} remainder, {} publish relays, {} skipped",
+        "{} remainder, {} routing skipped, {} publish relays, {} publish skipped",
         routing.remainder.len(),
+        routing.skipped.len(),
         publish.relays.len(),
         publish.skipped.len()
     );
@@ -250,6 +251,19 @@ fn inspect(gossip: &mut Gossip, filters: &[Filter], event: &Event) {
 ```rust,no_run
 # async fn demo() -> Result<(), Box<dyn std::error::Error>> {
 use nk::client::SyncReport;
+use nk_store::PutOutcome;
+
+fn describe(outcome: PutOutcome) -> &'static str {
+    match outcome {
+        PutOutcome::Accepted => "stored",
+        PutOutcome::Duplicate => "already stored",
+        PutOutcome::Replaced => "replaced an older event",
+        PutOutcome::Rejected => "stale or deleted",
+        PutOutcome::Ephemeral => "not stored",
+        PutOutcome::Expired => "expired",
+        PutOutcome::Deleted => "deletion processed",
+    }
+}
 
 fn report(report: &SyncReport) {
     println!(
@@ -297,15 +311,18 @@ fn handle_json(error: JsonError) {
 # async fn demo() -> Result<(), Box<dyn std::error::Error>> {
 use nk::client::ClientOptions;
 use nk::pool::{PoolOptions, RelayPool};
+use nk::relay::RelayOptions;
 
-let mut pool_options = PoolOptions::default();
-pool_options.idle_timeout = core::time::Duration::from_secs(300);
-let pool = RelayPool::new(pool_options.clone());
+fn configure(relay_options: RelayOptions) {
+    let mut pool_options = PoolOptions::default();
+    pool_options.relay = relay_options;
+    let pool = RelayPool::new(pool_options.clone());
 
-let mut client_options = ClientOptions::default();
-client_options.pool = pool_options;
-drop(pool);
-println!("client persistence: {}", client_options.persist);
+    let mut client_options = ClientOptions::default();
+    client_options.pool = pool_options;
+    drop(pool);
+    println!("client persistence: {}", client_options.persist);
+}
 # Ok(())
 # }
 # #[tokio::main(flavor = "current_thread")]
@@ -319,10 +336,17 @@ println!("client persistence: {}", client_options.persist);
 use nk::http::{Error, HttpClient, HttpOptions};
 use nk_core::nips::blossom::{BlobHash, Server};
 
-async fn fetch_blob(server: &Server, hash: &BlobHash) -> Result<Vec<u8>, Error> {
+fn client() -> Result<HttpClient, Error> {
     let mut options = HttpOptions::default();
     options.max_blob_size = 32 * 1024 * 1024;
-    let http = HttpClient::new(options)?;
+    HttpClient::new(options)
+}
+
+async fn fetch_blob(
+    http: &HttpClient,
+    server: &Server,
+    hash: &BlobHash,
+) -> Result<Vec<u8>, Error> {
     http.get_blob(server, hash, Some(32 * 1024 * 1024)).await
 }
 # Ok(())
@@ -339,8 +363,11 @@ use nk::relay::FetchEnd;
 
 fn inspect(end: FetchEnd) {
     match end {
-        FetchEnd::Limit => println!("the configured fetch cap stopped the stream"),
-        _ => {}
+        FetchEnd::Eose => println!("end of stored events"),
+        FetchEnd::Limit => println!("the filter limit was reached"),
+        FetchEnd::Closed(reason) => println!("closed: {reason}"),
+        FetchEnd::Timeout => println!("timed out"),
+        _ => println!("other terminal state"),
     }
 }
 # Ok(())

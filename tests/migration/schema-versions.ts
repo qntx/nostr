@@ -1,7 +1,14 @@
-import { SqliteEventStore } from "@qntx/nostr/storage";
+import { SqliteEventStore, StorageError } from "@qntx/nostr/storage";
 import type { SqlDriver } from "@qntx/nostr/storage";
 
 declare const driver: SqlDriver;
-const store = await SqliteEventStore.open(driver);
-// Export important local data before upgrading; an old cache is recreated.
+let store: SqliteEventStore;
+try {
+  store = await SqliteEventStore.open(driver);
+} catch (error) {
+  if (error instanceof StorageError && error.code === "unsupported-schema") {
+    throw new Error("the cache database was written by a newer version", { cause: error });
+  }
+  throw error;
+}
 void store;

@@ -97,8 +97,10 @@ A `vX.Y.Z` tag runs `publish-npm.yml` (publishing `packages/nostr`, `packages/no
   NIP-05 `allowPrivateHosts`, `ReplaceableLoadResult.skippedHints`, `NwcCancelledError`,
   `Nip46SignerOptions.onError`, `Nip44DecryptOptions`, `CONVERSATION_KEY_CACHE_SIZE`,
   `SYNC_MAX_NEED_PER_RELAY`, `MAX_PENDING_DELETIONS`, `MAX_TOMBSTONES`, `MAX_FILTER_PLANS`,
-  `MemoryEventStoreOptions`, `SqliteEventStoreOptions`, `StorageErrorCode`, `MemoryIndex`,
-  `MemoryIndexOptions`, `GossipOptions`, and `CreateLoadersOptions` exports.
+  `GossipOptions`, and `CreateLoadersOptions` exports.
+- (TS) The root facade now also exports `MemoryIndex`, `MemoryIndexOptions`,
+  `MemoryEventStoreOptions`, `SqliteEventStoreOptions`, and `StorageErrorCode` from the storage
+  surface.
 - (TS) `HttpError`, `HttpErrorCode`, `HTTP_TIMEOUT_MS`, `MAX_JSON_BYTES`, `MAX_BLOB_BYTES`,
   `MAX_SERVER_TEXT_CHARS`, `timeoutMs` HTTP options, Blossom `maxBytes`, `authlimit` on
   `Relay`/`Pool`, `MAX_AUTH_SIGNATURES_PER_CONNECTION`, and `STABLE_CONNECTION_MS`.
@@ -117,12 +119,9 @@ A `vX.Y.Z` tag runs `publish-npm.yml` (publishing `packages/nostr`, `packages/no
 
 ### Changed
 
-- **BREAKING (TS):** `RecentIds` and `RECENT_EVENT_IDS` are no longer exported from any package
-  entry point; they are relay/client implementation details
-  ([migration](MIGRATION.md#typescript-internal-event-cache))
 - **BREAKING (TS):** `isMarkedFailed` is removed, verification caches are per verifier instance,
-  only an exact `true` result verifies, and `finalizeEvent`/`signEvent` output is not pre-marked
-  verified ([migration](MIGRATION.md#typescript-event-verification))
+  a backend verifies only by returning exactly `true`, and `finalizeEvent`/`signEvent`
+  output is not pre-marked verified ([migration](MIGRATION.md#typescript-event-verification))
 - **BREAKING (TS):** `Gossip.route` takes a filter array and returns `GossipRouting`
   (`perRelay`, `remainder`, `skipped`); `RoutedFilter` is removed, and publish results can report
   `{ status: "skipped" }` relays ([migration](MIGRATION.md#typescript-gossip-routing))
@@ -132,7 +131,7 @@ A `vX.Y.Z` tag runs `publish-npm.yml` (publishing `packages/nostr`, `packages/no
 - **BREAKING (nk):** `Routes::write`, `Routes::read`, and `Routes::dm` return `&[AdmittedUrl]`;
   `RelayPool::relay` returns `Result<Relay>` because routed-relay admission can be full
   ([migration](MIGRATION.md#rust-relay-and-gossip-types))
-- **BREAKING (TS):** `LoaderContextOptions.pool` and `OutboxFeedOptions.pool` are replaced by
+- **BREAKING (TS):** `CreateLoadersOptions.pool` and `OutboxFeedOptions.pool` are replaced by
   `dialer: RelayDialer`; `Nip46Transport` takes admitted relays and exposes an `admit` operation
   ([migration](MIGRATION.md#loader-context-dialer))
 - **BREAKING (both):** TS `SyncSummary` gains required `expired` and `deferred` fields, nk

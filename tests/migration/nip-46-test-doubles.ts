@@ -2,6 +2,7 @@ import { createFakeNip46Signer } from "@qntx/nostr/testing";
 import type { FakeRelayNetwork } from "@qntx/nostr/testing";
 
 declare const network: FakeRelayNetwork;
+// Configure the same secret the client under test uses.
 createFakeNip46Signer({
   network,
   relayUrl: "wss://relay.example",

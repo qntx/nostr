@@ -3,6 +3,6 @@ import { getToken } from "@qntx/nostr/nips/nip98";
 
 declare const sign: (template: EventTemplate) => Promise<Event>;
 const token = await getToken("https://api.example.com/upload", "POST", sign, {
-  payload: new Uint8Array(),
+  payload: JSON.stringify({ arbitrary: "object" }),
 });
 void token;

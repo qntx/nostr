@@ -1,9 +1,11 @@
-import { HttpError } from "@qntx/nostr/nips/http";
+import { HttpError } from "@qntx/nostr/nips/blossom";
 
+declare const upload: () => Promise<unknown>;
 try {
-  throw new HttpError("bad-status", { status: 500 });
+  await upload();
 } catch (error) {
   if (error instanceof HttpError && error.code === "bad-status") {
     void error.status;
+    void error.serverText;
   }
 }

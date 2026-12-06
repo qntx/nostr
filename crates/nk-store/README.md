@@ -92,8 +92,14 @@ Compact examples for the breaking API changes in 0.19.0.
 use nk_store::SqliteStore;
 
 fn open() -> Result<SqliteStore, nk_store::Error> {
-    // Export important local data before upgrading; an old cache is recreated.
-    SqliteStore::open("cache.db")
+    match SqliteStore::open("cache.db") {
+        Ok(store) => Ok(store),
+        Err(error @ nk_store::Error::UnsupportedSchema { .. }) => {
+            eprintln!("the cache database was written by a newer version: {error}");
+            Err(error)
+        }
+        Err(error) => Err(error),
+    }
 }
 # Ok(())
 # }

@@ -101,14 +101,8 @@ fn inspect() -> Result<(), Box<dyn std::error::Error>> {
 use nk_core::nips::nip46::{BunkerUri, NostrConnectUri};
 
 fn print_uri(uri: &BunkerUri, connect: &NostrConnectUri) {
-    let wire = uri.to_uri();
-    if uri.secret_matches("the-handshake-secret") {
-        println!("verified signer URI: {wire}");
-    } else {
-        println!("signer URI: {wire}");
-    }
+    println!("signer URI: {}", uri.to_uri());
     println!("connect URI: {}", connect.to_uri());
-    println!("connect secret length: {}", connect.secret().len());
 }
 # Ok(())
 # }
@@ -121,8 +115,8 @@ fn print_uri(uri: &BunkerUri, connect: &NostrConnectUri) {
 # fn demo() -> Result<(), Box<dyn std::error::Error>> {
 use nk_core::Kind;
 
-if !Kind::from(40_000).is_regular() {
-    return Err("kinds 40000 and above are regular".into());
+fn is_persistent_kind(kind: Kind) -> bool {
+    kind.is_regular()
 }
 # Ok(())
 # }

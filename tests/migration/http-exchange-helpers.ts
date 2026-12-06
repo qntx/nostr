@@ -1,7 +1,7 @@
-/* oxlint-disable typescript/require-await -- compile-only prebuffered adapter example. */
-import type { ManualFetch } from "@qntx/nostr/nips/http";
+/* oxlint-disable typescript/require-await -- the migration fixture only demonstrates the asynchronous response shape */
+import type { Nip05Fetch } from "@qntx/nostr/nips/nip05";
 
-const fetchImpl: ManualFetch = async () => ({
+const fetchImpl: Nip05Fetch = async () => ({
   ok: true,
   status: 200,
   headers: { get: () => null },
