@@ -902,8 +902,10 @@ async fn count_closed_surfaces_reason() {
         r#"["CLOSED","{}","blocked: no counts"]"#,
         req_id(&req)
     ));
-    match fetch.await.expect("join") {
-        Err(nk::relay::Error::Refused(reason)) => {
+    let error = fetch.await.expect("join").expect_err("closed count");
+    assert_eq!(error.to_string(), "the relay refused the request");
+    match error {
+        nk::relay::Error::Refused { reason } => {
             assert!(reason.contains("blocked"), "{reason}");
         }
         other => panic!("expected refused, got {other:?}"),
@@ -997,7 +999,7 @@ async fn reconcile_neg_err_surfaces_reason() {
         req_id(&req)
     ));
     match fetch.await.expect("join") {
-        Err(nk::relay::Error::Refused(reason)) => {
+        Err(nk::relay::Error::Refused { reason }) => {
             assert!(reason.contains("blocked"), "{reason}");
         }
         other => panic!("expected refused, got {other:?}"),

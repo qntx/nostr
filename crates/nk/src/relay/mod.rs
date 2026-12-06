@@ -52,6 +52,8 @@ pub enum FetchEnd {
     /// waiting for `EOSE`.
     Limit,
     /// The relay `CLOSED` the subscription early; the message is the reason.
+    /// Peer-supplied protocol data, capped by
+    /// [`nk_core::limits::MAX_PEER_MESSAGE_CHARS`] at the session boundary.
     Closed(String),
     /// The fetch deadline elapsed.
     Timeout,
@@ -63,7 +65,9 @@ pub enum FetchEnd {
 pub struct PublishOutcome {
     /// The relay's `saved` flag.
     pub accepted: bool,
-    /// The relay's machine-readable message.
+    /// The relay's machine-readable message. Peer-supplied protocol data,
+    /// capped by [`nk_core::limits::MAX_PEER_MESSAGE_CHARS`] at the session
+    /// boundary.
     pub message: String,
 }
 

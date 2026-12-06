@@ -58,6 +58,8 @@ struct BunkerCfg {
     switch_result: Option<String>,
     /// This method is answered with `error: "denied"`.
     deny: Option<Method>,
+    /// Replacement error text for `deny`.
+    deny_error: Option<String>,
     /// This method is never answered.
     silent: Option<Method>,
     tamper: Tamper,
@@ -220,7 +222,11 @@ async fn bunker_loop(relays: Vec<RelayUrl>, remote: Keys, user: Keys, cfg: Bunke
                 Response {
                     id: req.id,
                     result: None,
-                    error: Some(String::from("denied")),
+                    error: Some(
+                        cfg.deny_error
+                            .clone()
+                            .unwrap_or_else(|| String::from("denied")),
+                    ),
                 },
             )
             .await;
@@ -436,9 +442,46 @@ async fn remote_error_surfaces() {
     .await
     .expect("attach");
     match signer.ping().await {
-        Err(Nip46Error::Remote(e)) => assert_eq!(e, "denied"),
+        Err(Nip46Error::Remote { message }) => assert_eq!(message, "denied"),
         other => panic!("expected Remote(denied), got {other:?}"),
     }
+}
+
+#[tokio::test]
+async fn remote_error_is_capped_and_display_hides_peer_text() {
+    let mut mock = MockRelay::start().await.expect("mock");
+    let mut long = "é".repeat(511);
+    long.push('𝄞');
+    long.push_str(&"x".repeat(10_000 - 512));
+    assert_eq!(long.chars().count(), 10_000);
+    let b = bunker(
+        &mut [&mut mock],
+        BunkerCfg {
+            deny: Some(Method::Ping),
+            deny_error: Some(long),
+            ..BunkerCfg::default()
+        },
+    )
+    .await;
+    let signer = RemoteSigner::attach(
+        &uri_for(&b, &[&mut mock], ""),
+        keys_n(0xC5),
+        RemoteSignerOptions::default(),
+    )
+    .await
+    .expect("attach");
+    match signer.ping().await {
+        Err(Nip46Error::Remote { message }) => {
+            assert_eq!(
+                message.chars().count(),
+                nk_core::limits::MAX_PEER_MESSAGE_CHARS
+            );
+            assert!(message.ends_with('𝄞'));
+        }
+        other => panic!("expected Remote, got {other:?}"),
+    }
+    let error = signer.ping().await.expect_err("remote error");
+    assert_eq!(error.to_string(), "the remote signer returned an error");
 }
 
 #[tokio::test]

@@ -634,7 +634,7 @@ impl Driver {
                     end: FetchEnd::Closed(reason),
                 })));
             }
-            Some(w) => w.fail(Error::Refused(reason)),
+            Some(w) => w.fail(Error::Refused { reason }),
             None => {}
         }
     }

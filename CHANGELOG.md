@@ -16,6 +16,10 @@ A `vX.Y.Z` tag runs `publish-npm.yml` (publishing `packages/nostr`, `packages/no
   tokens — through one lone-surrogate-checking entry point; the document exception list is empty.
   `Tags::from_json` exposes the same strict parse for stored tag arrays, and clippy now rejects
   direct serde JSON text entry points outside `nk-core::json`.
+- Relay `OK`/`CLOSED`/`NOTICE` reasons and NIP-46 remote-signer error strings are capped to
+  `MAX_PEER_MESSAGE_CHARS` (512 Unicode scalar values) at the session boundary, so a peer cannot
+  make the client retain unbounded protocol text. Truncation never splits a surrogate pair in TS
+  or a Rust `char`.
 - TS JSON parsing has one strict entry point, `parseJson` in `@qntx/nostr/core`: malformed text
   and any document containing an unpaired UTF-16 surrogate (literal or escaped, in keys or values)
   are rejected as `undefined` without carrying parser errors as `cause`. All SDK JSON consumers —
@@ -175,6 +179,9 @@ A `vX.Y.Z` tag runs `publish-npm.yml` (publishing `packages/nostr`, `packages/no
 
 ### Changed
 
+- **BREAKING (nk):** `relay::Error::Refused` and `nip46::Error::Remote` are now struct variants
+  (`reason`/`message`) whose fixed `Display` strings do not quote peer-supplied text. Consumer
+  action: destructure the variants for the capped protocol data instead of parsing the display.
 - **BREAKING:** `isMarkedFailed` is removed and event-verification caches are no longer global
   or externally markable. `finalizeEvent`/`signEvent` output is not pre-marked verified, so every
   verifier checks it through its own backend once. Consumer action: call the verifier that should

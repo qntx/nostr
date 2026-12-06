@@ -26,8 +26,13 @@ pub enum Error {
     PoolFull,
     /// The relay `CLOSED` a request with a reason (NIP-45 `COUNT`, and
     /// any `auth-required:` that could not be answered).
-    #[error("the relay refused with reason: {0}")]
-    Refused(String),
+    #[error("the relay refused the request")]
+    Refused {
+        /// Peer-supplied protocol data, capped by
+        /// [`nk_core::limits::MAX_PEER_MESSAGE_CHARS`] at the session
+        /// boundary and never part of this error's `Display`.
+        reason: String,
+    },
     /// The WebSocket transport failed.
     #[error("transport failure")]
     Transport(#[source] TransportError),

@@ -12,3 +12,11 @@ export const SECRET_KEY_BYTES = 32;
 
 /** NIP-01 subscription id max character length. */
 export const SUBSCRIPTION_ID_MAX_CHARS = 64;
+
+/**
+ * Maximum length of a peer-supplied protocol message in Unicode scalar values. Relay
+ * OK/CLOSED/NOTICE reasons and remote-signer error strings are kept as data, truncated to this many
+ * scalar values at the session boundary. NIP-01 reasons are short human messages; 512 leaves room
+ * for prefix + detail while bounding what a peer can make the client store.
+ */
+export const MAX_PEER_MESSAGE_CHARS = 512;

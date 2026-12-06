@@ -7,6 +7,7 @@
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque};
 
+use nk_core::limits::MAX_PEER_MESSAGE_CHARS;
 use nk_core::{ClientMessage, CountResult, Event, EventId, Filter, RelayMessage, SubscriptionId};
 
 use super::neg::{NegSession, Reconciliation, Round};
@@ -94,6 +95,16 @@ pub(crate) enum RejectReason {
     InvalidSignature,
     /// The event matched none of the request's filters.
     FilterMismatch,
+}
+
+/// Keeps at most the first [`MAX_PEER_MESSAGE_CHARS`] Unicode scalar values
+/// of peer-supplied protocol text. `char_indices` yields scalar boundaries,
+/// so truncation cannot split a character.
+fn peer_message(mut message: String) -> String {
+    if let Some((end, _)) = message.char_indices().nth(MAX_PEER_MESSAGE_CHARS) {
+        message.truncate(end);
+    }
+    message
 }
 
 /// NIP-01 event acceptance: verified and matching at least one filter.
@@ -849,7 +860,7 @@ impl Session {
                 accepted,
                 message,
                 ..
-            } => self.on_ok(event_id, accepted, message.into_owned()),
+            } => self.on_ok(event_id, accepted, peer_message(message.into_owned())),
             RelayMessage::Eose {
                 subscription_id, ..
             } => self.on_eose(subscription_id.into_owned()),
@@ -858,9 +869,11 @@ impl Session {
                 message,
                 ..
             } => {
-                self.refused_or_closed(subscription_id.into_owned(), message.into_owned(), |_| {
-                    true
-                });
+                self.refused_or_closed(
+                    subscription_id.into_owned(),
+                    peer_message(message.into_owned()),
+                    |_| true,
+                );
             }
             RelayMessage::Auth { challenge } => {
                 if !self.auth.budget_warned {
@@ -891,7 +904,8 @@ impl Session {
                 message,
             } => self.on_neg_err(subscription_id.into_owned(), message.into_owned()),
             RelayMessage::Notice(message) => {
-                self.outs.push_back(Out::Notice(message.into_owned()));
+                self.outs
+                    .push_back(Out::Notice(peer_message(message.into_owned())));
             }
             _ => {}
         }
@@ -968,6 +982,76 @@ mod tests {
     fn open(s: &mut Session, id: &SubscriptionId) {
         s.open_sub(id, vec![Filter::new()]);
         drop(drain(s));
+    }
+
+    fn long_peer_message() -> String {
+        let mut message = "é".repeat(511);
+        message.push('𝄞');
+        message.push_str(&"x".repeat(10_000 - 512));
+        message
+    }
+
+    fn assert_capped(message: &str) {
+        assert_eq!(message.chars().count(), MAX_PEER_MESSAGE_CHARS);
+        assert!(message.ends_with('𝄞'));
+    }
+
+    #[test]
+    fn peer_messages_are_capped_at_the_session_boundary() {
+        let mut s = Session::new(false, 10_000);
+        let long = long_peer_message();
+        assert_eq!(long.chars().count(), 10_000);
+
+        let id = sub_id();
+        open(&mut s, &id);
+        let published = event("publish", 1);
+        assert!(s.publish(published.clone()));
+        drop(drain(&mut s));
+        s.handle(RelayMessage::Notice(Cow::Owned(long.clone())));
+        s.handle(RelayMessage::Ok {
+            event_id: published.id(),
+            accepted: false,
+            message: Cow::Owned(long.clone()),
+            params: None,
+        });
+        s.handle(RelayMessage::Closed {
+            subscription_id: Cow::Owned(id),
+            message: Cow::Owned(long),
+            params: None,
+        });
+
+        let outs = drain(&mut s);
+        assert!(
+            outs.iter()
+                .any(|out| matches!(out, Out::Notice(message) if {
+                    assert_capped(message);
+                    true
+                }))
+        );
+        assert!(
+            outs.iter()
+                .any(|out| matches!(out, Out::Published { message, .. } if {
+                    assert_capped(message);
+                    true
+                }))
+        );
+        assert!(
+            outs.iter()
+                .any(|out| matches!(out, Out::Closed { reason, .. } if {
+                    assert_capped(reason);
+                    true
+                }))
+        );
+    }
+
+    #[test]
+    fn refused_display_hides_peer_text() {
+        let secretish = long_peer_message();
+        let error = Error::Refused {
+            reason: secretish.clone(),
+        };
+        assert_eq!(error.to_string(), "the relay refused the request");
+        assert!(!error.to_string().contains(&secretish));
     }
 
     #[test]

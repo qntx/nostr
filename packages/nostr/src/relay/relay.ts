@@ -4,6 +4,7 @@ import { MessageError, toError } from "../core/error.ts";
 import type { Event, EventTemplate } from "../core/event.ts";
 import { canonicalizeFilter, canonicalizeFilters } from "../core/filter.ts";
 import type { Filter } from "../core/filter.ts";
+import { MAX_PEER_MESSAGE_CHARS } from "../core/limits.ts";
 import {
   assertSubscriptionId,
   createSubscriptionId,
@@ -35,6 +36,18 @@ import { DEFAULT_PING_INTERVAL_MS, DEFAULT_PING_TIMEOUT_MS, PingLoop } from "./p
 import { SubscriptionRegistry } from "./subscription-registry.ts";
 import type { Closer, RelaySubscription, SubscribeOptions } from "./subscription.ts";
 import type { WebSocketConstructor, WebSocketLike } from "./websocket.ts";
+
+/** Keep the first `MAX_PEER_MESSAGE_CHARS` Unicode scalar values without splitting a surrogate pair. */
+function capPeerMessage(message: string): string {
+  let index = 0;
+  let count = 0;
+  while (index < message.length && count < MAX_PEER_MESSAGE_CHARS) {
+    const codePoint = message.codePointAt(index) ?? 0;
+    index += codePoint > 0xffff ? 2 : 1;
+    count += 1;
+  }
+  return index === message.length ? message : message.slice(0, index);
+}
 
 /**
  * Relay lifecycle states:
@@ -666,7 +679,8 @@ export class Relay {
         break;
       }
       case "CLOSED": {
-        const [, subId, reason, params] = msg;
+        const [, subId, uncappedReason, params] = msg;
+        const reason = capPeerMessage(uncappedReason);
         if (this.#ping.finishDummyPing(subId)) {
           return;
         }
@@ -697,7 +711,8 @@ export class Relay {
         break;
       }
       case "OK": {
-        const [, eventId, ok, message, params] = msg;
+        const [, eventId, ok, uncappedMessage, params] = msg;
+        const message = capPeerMessage(uncappedMessage);
         const waiter = this.#ok.handleOk(
           eventId,
           ok,
@@ -735,8 +750,8 @@ export class Relay {
         dispatchNegMessage(this.#neg, msg);
         break;
       case "NOTICE": {
-        const [, notice] = msg;
-        this.#events.emit("notice", notice);
+        const [, uncappedNotice] = msg;
+        this.#events.emit("notice", capPeerMessage(uncappedNotice));
         break;
       }
       case "AUTH": {
