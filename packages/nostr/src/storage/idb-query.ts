@@ -15,6 +15,7 @@ import type {
   IDBTransactionLike,
   TagRef,
 } from "./idb-types.ts";
+import { matchesNothing } from "./query.ts";
 
 export function prefixRange(
   prefix: ReadonlyArray<string | number>,
@@ -38,9 +39,14 @@ function idbKeyRange(): {
     lowerOpen?: boolean,
     upperOpen?: boolean,
   ) => IDBKeyRangeLike;
+  upperBound: (upper: unknown, upperOpen?: boolean) => IDBKeyRangeLike;
 } {
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- globalThis lookup of the platform IDBKeyRange
   return (globalThis as unknown as { IDBKeyRange: ReturnType<typeof idbKeyRange> }).IDBKeyRange;
+}
+
+export function upperBoundRange(upper: unknown): IDBKeyRangeLike {
+  return idbKeyRange().upperBound(upper);
 }
 
 export function epTagPrefixes(filter: Filter): Array<{ name: "e" | "p"; value: string }> {
@@ -319,10 +325,7 @@ export async function scanFilter(
   accept: (event: Event) => boolean,
   take: (event: Event) => boolean,
 ): Promise<void> {
-  if (filter.limit === 0) {
-    return;
-  }
-  if (filter.since !== undefined && filter.until !== undefined && filter.since > filter.until) {
+  if (matchesNothing(filter)) {
     return;
   }
 

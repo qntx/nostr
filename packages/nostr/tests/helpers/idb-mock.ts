@@ -22,6 +22,10 @@ export type IdbMock = {
   failNextTxComplete: (kind: "abort" | "error", error: Nullable<Error>) => void;
   /** Park the Nth `get` (1-based, after this call) until `release()`. */
   gateGetOnCall: (n: number) => { release: () => void };
+  /** Deep snapshot of a persisted database's rows, keyed by store then primary key. */
+  snapshotDb: (name: string) => Record<string, Record<string, Row>> | undefined;
+  /** Set a persisted database version directly, for newer-schema simulations. */
+  setDbVersion: (name: string, version: number) => void;
 };
 
 type Row = Record<string, unknown>;
@@ -65,6 +69,10 @@ export function installIdbMock(): IdbMock {
       this.lowerOpen = lowerOpen;
       this.upperOpen = upperOpen;
     }
+    static upperBound(upper: unknown, upperOpen = false): MockKeyRange {
+      return new MockKeyRange(undefined, upper, false, upperOpen);
+    }
+
     static bound(
       lower: unknown,
       upper: unknown,
@@ -101,25 +109,17 @@ export function installIdbMock(): IdbMock {
     #completed = false;
     #scheduled = false;
     #aborted = false;
-    readonly #backup = new Map<string, Map<string, Row>>();
+    readonly #journal: Array<
+      | { readonly store: StoreData; readonly key: string; readonly row: Row | undefined }
+      | { readonly store: StoreData; readonly clearRows: Map<string, Row> }
+    > = [];
+    readonly #touchedKeys = new Map<StoreData, Set<string>>();
     private readonly db: MockDb;
     private readonly names: string[] | "all";
 
     constructor(db: MockDb, names: string[] | "all") {
       this.db = db;
       this.names = names;
-      const list = names === "all" ? db.storeNames() : names;
-      for (const name of list) {
-        const data = db.getStore(name);
-        if (!data) {
-          continue;
-        }
-        const copy = new Map<string, Row>();
-        for (const [k, v] of data.rows) {
-          copy.set(k, structuredClone(v));
-        }
-        this.#backup.set(name, copy);
-      }
       this.#queue();
     }
 
@@ -140,6 +140,51 @@ export function installIdbMock(): IdbMock {
       return this.#aborted;
     }
 
+    backupKey(store: StoreData, key: string) {
+      let keys = this.#touchedKeys.get(store);
+      if (keys === undefined) {
+        keys = new Set();
+        this.#touchedKeys.set(store, keys);
+      }
+      if (keys.has(key)) {
+        return;
+      }
+      keys.add(key);
+      const row = store.rows.get(key);
+      this.#journal.push({
+        store,
+        key,
+        row: row === undefined ? undefined : structuredClone(row),
+      });
+    }
+
+    backupClear(store: StoreData) {
+      const rows = new Map<string, Row>();
+      for (const [key, row] of store.rows) {
+        rows.set(key, structuredClone(row));
+      }
+      this.#journal.push({ store, clearRows: rows });
+    }
+
+    restore() {
+      for (let i = this.#journal.length - 1; i >= 0; i--) {
+        const entry = this.#journal[i];
+        if (entry === undefined) {
+          continue;
+        }
+        if ("clearRows" in entry) {
+          entry.store.rows.clear();
+          for (const [key, row] of entry.clearRows) {
+            entry.store.rows.set(key, structuredClone(row));
+          }
+        } else if (entry.row === undefined) {
+          entry.store.rows.delete(entry.key);
+        } else {
+          entry.store.rows.set(entry.key, structuredClone(entry.row));
+        }
+      }
+    }
+
     abort() {
       if (this.#aborted) {
         return;
@@ -148,16 +193,7 @@ export function installIdbMock(): IdbMock {
         throw new Error("InvalidStateError: transaction already finished");
       }
       this.#aborted = true;
-      for (const [name, rows] of this.#backup) {
-        const data = this.db.getStore(name);
-        if (!data) {
-          continue;
-        }
-        data.rows.clear();
-        for (const [k, v] of rows) {
-          data.rows.set(k, structuredClone(v));
-        }
-      }
+      this.restore();
       this.error = new Error("transaction aborted");
       this.#completed = true;
       this.onabort?.({});
@@ -187,16 +223,7 @@ export function installIdbMock(): IdbMock {
         if (stats.failTx) {
           const fail = stats.failTx;
           stats.failTx = undefined;
-          for (const [name, rows] of this.#backup) {
-            const data = this.db.getStore(name);
-            if (!data) {
-              continue;
-            }
-            data.rows.clear();
-            for (const [k, v] of rows) {
-              data.rows.set(k, structuredClone(v));
-            }
-          }
+          this.restore();
           this.error = fail.error;
           this.#completed = true;
           if (fail.kind === "abort") {
@@ -282,6 +309,7 @@ export function installIdbMock(): IdbMock {
       if (typeof key !== "string") {
         throw new TypeError("IndexedDB put missing keyPath value");
       }
+      this.tx.backupKey(this.data, key);
       this.data.rows.set(key, row);
     }
 
@@ -321,10 +349,12 @@ export function installIdbMock(): IdbMock {
     }
 
     delete(id: string) {
+      this.tx.backupKey(this.data, id);
       this.data.rows.delete(id);
     }
 
     clear() {
+      this.tx.backupClear(this.data);
       this.data.rows.clear();
     }
 
@@ -426,7 +456,7 @@ export function installIdbMock(): IdbMock {
   }
 
   const indexedDB = {
-    open(name: string, version = 1) {
+    open(name: string, version?: number) {
       const req = new MockRequest<MockDb>();
       if (stats.failOpenError !== undefined) {
         const err = stats.failOpenError;
@@ -442,6 +472,7 @@ export function installIdbMock(): IdbMock {
         rec = { version: 0, stores: new Map() };
         dbs.set(name, rec);
       }
+      const requestedVersion = version ?? Math.max(rec.version, 1);
       const persisted = rec;
       const db = new MockDb(persisted, name);
       req.result = db;
@@ -455,15 +486,25 @@ export function installIdbMock(): IdbMock {
       };
       const finish = () => {
         const oldVersion = persisted.version;
-        if (oldVersion < version) {
+        if (requestedVersion < oldVersion) {
+          req.error = Object.assign(
+            new Error("Requested version is lower than the stored version"),
+            {
+              name: "VersionError",
+            },
+          );
+          queueMicrotask(() => req.onerror?.({}));
+          return;
+        }
+        if (oldVersion < requestedVersion) {
           const tx = new MockTx(db, "all");
           tx.hold();
           req.onupgradeneeded?.({
             oldVersion,
-            newVersion: version,
+            newVersion: requestedVersion,
             target: { result: db, transaction: tx },
           });
-          persisted.version = version;
+          persisted.version = requestedVersion;
           const done = () => {
             registerConn();
             req.complete(db);
@@ -500,11 +541,11 @@ export function installIdbMock(): IdbMock {
       };
       queueMicrotask(() => {
         const blockers = openConns.get(name);
-        if (version > persisted.version && blockers !== undefined && blockers.size > 0) {
+        if (requestedVersion > persisted.version && blockers !== undefined && blockers.size > 0) {
           for (const conn of blockers) {
             conn.onversionchange?.({
               oldVersion: persisted.version,
-              newVersion: version,
+              newVersion: requestedVersion,
             });
           }
           const remaining = openConns.get(name);
@@ -555,6 +596,29 @@ export function installIdbMock(): IdbMock {
       stats.failTx = undefined;
       stats.gateOn = undefined;
       stats.getGate = undefined;
+    },
+    snapshotDb(name: string) {
+      const rec = dbs.get(name);
+      if (rec === undefined) {
+        return undefined;
+      }
+      const out: Record<string, Record<string, Row>> = {};
+      for (const [storeName, store] of rec.stores) {
+        const rows: Record<string, Row> = {};
+        for (const [key, row] of store.rows) {
+          rows[key] = structuredClone(row);
+        }
+        out[storeName] = rows;
+      }
+      return out;
+    },
+    setDbVersion(name: string, version: number) {
+      let rec = dbs.get(name);
+      if (rec === undefined) {
+        rec = { version: 0, stores: new Map() };
+        dbs.set(name, rec);
+      }
+      rec.version = version;
     },
     failGetOnCall(n: number, error?: Nullable<Error>) {
       stats.getCalls = 0;

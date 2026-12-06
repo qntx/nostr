@@ -7,11 +7,12 @@ import { Kind } from "../core/kind.ts";
 import { SerialQueue } from "../core/serial.ts";
 import { eventAddress, formatEventAddress, parseEventAddress } from "../core/tag.ts";
 import { nowSeconds } from "../core/util.ts";
-import { DeletionState } from "./deletion.ts";
+import { MAX_PENDING_DELETIONS } from "./deletion.ts";
 import type { DeletionPlan } from "./deletion.ts";
-import { toStorageError } from "./error.ts";
-import { decidePut } from "./put.ts";
+import { StorageError, toStorageError } from "./error.ts";
+import { decidePut, eventExpiration } from "./put.ts";
 import type { PutDecision, PutLookup } from "./put.ts";
+import { IN_CHUNK, admitFilter, matchesNothing } from "./query.ts";
 import type { EventStore, NegentropyItem, OutboxBound, PutResult } from "./types.ts";
 
 /** Value bindable to a SQLite statement parameter. */
@@ -65,11 +66,9 @@ export type SqlDriver = {
   transaction: <T>(fn: (tx: SqlDriver) => Promise<T>) => Promise<T>;
 };
 
-/** Bound values per `IN (...)` list; stays below every host's variable limit. */
-const IN_CHUNK = 500;
 // Bump on any schema change: a database whose user_version does not match is
 // dropped and recreated, not migrated (the stores are caches of relay data).
-const SCHEMA_VERSION = 3;
+const SCHEMA_VERSION = 4;
 
 const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS events (
@@ -81,10 +80,13 @@ CREATE TABLE IF NOT EXISTS events (
   tags TEXT NOT NULL,
   sig TEXT NOT NULL,
   address TEXT,
-  first_seen INTEGER NOT NULL
+  first_seen INTEGER NOT NULL,
+  expiration INTEGER
 );
 CREATE UNIQUE INDEX IF NOT EXISTS events_address
   ON events(address) WHERE address IS NOT NULL;
+CREATE INDEX IF NOT EXISTS events_expiration
+  ON events(expiration) WHERE expiration IS NOT NULL;
 CREATE INDEX IF NOT EXISTS events_kind_created ON events(kind, created_at DESC, id);
 CREATE INDEX IF NOT EXISTS events_pubkey_kind_created
   ON events(pubkey, kind, created_at DESC, id);
@@ -100,12 +102,51 @@ CREATE INDEX IF NOT EXISTS tags_name_value_created
   ON tags(name, value, created_at DESC);
 CREATE INDEX IF NOT EXISTS tags_event_id ON tags(event_id);
 CREATE TABLE IF NOT EXISTS tombstones (
-  kind TEXT NOT NULL CHECK(kind IN ('id', 'pending', 'coord')),
+  kind TEXT NOT NULL CHECK(kind IN ('id', 'coord')),
   key TEXT NOT NULL,
-  pubkey TEXT,
   until INTEGER,
   PRIMARY KEY(kind, key)
 );
+CREATE TABLE IF NOT EXISTS pending_deletions (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  id TEXT NOT NULL,
+  pubkey TEXT NOT NULL,
+  UNIQUE(id, pubkey)
+);
+CREATE INDEX IF NOT EXISTS pending_deletions_pubkey_seq
+  ON pending_deletions(pubkey, seq);
+CREATE TABLE IF NOT EXISTS pending_deleters (
+  pubkey TEXT PRIMARY KEY,
+  count INTEGER NOT NULL,
+  oldest_seq INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS pending_deleters_rank
+  ON pending_deleters(count, oldest_seq);
+CREATE TABLE IF NOT EXISTS pending_total (
+  total INTEGER NOT NULL
+);
+INSERT INTO pending_total (total)
+  SELECT 0 WHERE NOT EXISTS (SELECT 1 FROM pending_total);
+CREATE TRIGGER IF NOT EXISTS pending_deletions_insert
+  AFTER INSERT ON pending_deletions
+BEGIN
+  INSERT INTO pending_deleters (pubkey, count, oldest_seq)
+    VALUES (NEW.pubkey, 1, NEW.seq)
+    ON CONFLICT(pubkey) DO UPDATE SET count = count + 1;
+  UPDATE pending_total SET total = total + 1;
+END;
+CREATE TRIGGER IF NOT EXISTS pending_deletions_delete
+  AFTER DELETE ON pending_deletions
+BEGIN
+  UPDATE pending_deleters
+    SET count = count - 1,
+        oldest_seq = COALESCE(
+          (SELECT MIN(seq) FROM pending_deletions WHERE pubkey = OLD.pubkey),
+          oldest_seq)
+    WHERE pubkey = OLD.pubkey;
+  DELETE FROM pending_deleters WHERE pubkey = OLD.pubkey AND count = 0;
+  UPDATE pending_total SET total = total - 1;
+END;
 CREATE TABLE IF NOT EXISTS outbox_bounds (
   pubkey TEXT NOT NULL,
   kind INTEGER NOT NULL,
@@ -120,6 +161,9 @@ CREATE TABLE IF NOT EXISTS outbox_bounds (
 const DROP_SQL = `
 DROP TABLE IF EXISTS tags;
 DROP TABLE IF EXISTS tombstones;
+DROP TABLE IF EXISTS pending_deletions;
+DROP TABLE IF EXISTS pending_deleters;
+DROP TABLE IF EXISTS pending_total;
 DROP TABLE IF EXISTS outbox_bounds;
 DROP TABLE IF EXISTS events;
 `;
@@ -134,16 +178,7 @@ type EventRow = {
   sig: string;
 };
 
-type TombstoneKind = "id" | "pending" | "coord";
-
-type TombstoneRow = {
-  kind: TombstoneKind;
-  key: string;
-  // oxlint-disable-next-line typescript/no-restricted-types -- nullable SQL column
-  pubkey: string | null;
-  // oxlint-disable-next-line typescript/no-restricted-types -- nullable SQL column
-  until: number | null;
-};
+type TombstoneKind = "id" | "coord";
 
 function rowToEvent(row: EventRow): Event {
   // Key order mirrors finalizeEvent's canonical construction so a round-trip
@@ -170,6 +205,43 @@ function chunkValues<T>(values: ReadonlyArray<T>): T[][] {
 
 function inClause(column: string, count: number): string {
   return `${column} IN (${Array.from({ length: count }, () => "?").join(",")})`;
+}
+
+/** Test-only export: admit one pending deletion row and apply the fair-share cap. */
+export async function admitPendingDeletion(
+  tx: SqlDriver,
+  id: string,
+  pubkey: string,
+  cap: number,
+): Promise<{ inserted: boolean; evicted: { id: string; pubkey: string } | undefined }> {
+  const inserted = await tx.run(
+    `INSERT OR IGNORE INTO pending_deletions (id, pubkey) VALUES (?, ?)`,
+    [id, pubkey],
+  );
+  if (inserted.changes === 0) {
+    return { inserted: false, evicted: undefined };
+  }
+  const totals = await tx.all<{ total: number }>(`SELECT total FROM pending_total`);
+  if ((totals[0]?.total ?? 0) <= cap) {
+    return { inserted: true, evicted: undefined };
+  }
+  const victims = await tx.all<{ pubkey: string }>(
+    `SELECT pubkey FROM pending_deleters ORDER BY count DESC, oldest_seq DESC LIMIT 1`,
+  );
+  const victim = victims[0]?.pubkey;
+  if (victim === undefined) {
+    return { inserted: true, evicted: undefined };
+  }
+  const rows = await tx.all<{ id: string; seq: number }>(
+    `SELECT id, seq FROM pending_deletions WHERE pubkey = ? ORDER BY seq LIMIT 1`,
+    [victim],
+  );
+  const [oldest] = rows;
+  if (oldest === undefined) {
+    return { inserted: true, evicted: undefined };
+  }
+  await tx.run(`DELETE FROM pending_deletions WHERE seq = ?`, [oldest.seq]);
+  return { inserted: true, evicted: { id: oldest.id, pubkey: victim } };
 }
 
 /** One query variant of a filter: WHERE terms and bound params. */
@@ -241,6 +313,23 @@ function compileFilter(filter: Filter): FilterPlan[] {
   return plans;
 }
 
+/** Physically delete rows whose inclusive NIP-40 expiration has passed. */
+async function purgeExpiredEvents(tx: SqlDriver, now: number): Promise<void> {
+  await tx.run(
+    `DELETE FROM tags WHERE event_id IN (
+       SELECT id FROM events WHERE expiration IS NOT NULL AND expiration <= ?
+     )`,
+    [now],
+  );
+  await tx.run(`DELETE FROM events WHERE expiration IS NOT NULL AND expiration <= ?`, [now]);
+}
+
+/** Options for {@link SqliteEventStore}. */
+export type SqliteEventStoreOptions = {
+  /** Store clock in unix seconds, used for NIP-40 expiry and `firstSeenAt`. Default wall clock. */
+  now?: (() => number) | undefined;
+};
+
 /**
  * SQLite-backed {@link EventStore} for React Native (`expo-sqlite`, `op-sqlite`) and desktop
  * runtimes. Same semantics as {@link MemoryEventStore} and {@link IndexedDbEventStore}: identical
@@ -249,18 +338,27 @@ function compileFilter(filter: Filter): FilterPlan[] {
  *
  * Construct via {@link SqliteEventStore.open}; writes are serialized and run inside an exclusive
  * driver transaction.
+ *
+ * Rows read back from SQLite are not re-verified: the database file is trusted local state, and
+ * protecting it is the embedding application's responsibility.
  */
 export class SqliteEventStore implements EventStore {
   readonly #driver: SqlDriver;
   readonly #writeQueue = new SerialQueue();
+  readonly #now: () => number;
 
-  private constructor(driver: SqlDriver) {
+  private constructor(driver: SqlDriver, now: () => number) {
     this.#driver = driver;
+    this.#now = now;
   }
 
-  /** Create the schema on first use and return a ready store. */
-  static async open(driver: SqlDriver): Promise<SqliteEventStore> {
-    const store = new SqliteEventStore(driver);
+  /**
+   * Create the schema on first use and return a ready store. A newer `user_version` rejects with
+   * `StorageError` code `"unsupported-schema"` before any write; an older cache schema is dropped
+   * and recreated.
+   */
+  static async open(driver: SqlDriver, opts?: SqliteEventStoreOptions): Promise<SqliteEventStore> {
+    const store = new SqliteEventStore(driver, opts?.now ?? nowSeconds);
     await store.#migrate();
     return store;
   }
@@ -271,6 +369,12 @@ export class SqliteEventStore implements EventStore {
       const version = rows[0]?.user_version ?? 0;
       if (version === SCHEMA_VERSION) {
         return;
+      }
+      if (version > SCHEMA_VERSION) {
+        throw new StorageError(
+          `unsupported SQLite schema version ${version}; this build supports ${SCHEMA_VERSION}`,
+          { code: "unsupported-schema" },
+        );
       }
       await this.#driver.transaction(async (tx) => {
         if (version !== 0) {
@@ -307,10 +411,12 @@ export class SqliteEventStore implements EventStore {
   }
 
   async #putAllInTx(tx: SqlDriver, batch: ReadonlyArray<Event>): Promise<PutResult[]> {
+    const now = this.#now();
+    await purgeExpiredEvents(tx, now);
     const results: PutResult[] = [];
     for (const event of batch) {
       const lookup = await this.#buildLookup(tx, event);
-      const decision = decidePut(event, lookup);
+      const decision = decidePut(event, lookup, now);
       await this.#applyDecision(tx, decision);
       results.push(decision.result);
     }
@@ -333,9 +439,11 @@ export class SqliteEventStore implements EventStore {
 
     const byAddress = new Map<string, { id: string; created_at: number }>();
     const addressList: string[] = [];
+    const seenAddresses = new Set<string>();
     const ownAddress = eventAddress(event);
     if (ownAddress !== undefined) {
       addressList.push(ownAddress);
+      seenAddresses.add(ownAddress);
     }
     if (event.kind === Kind.EventDeletion) {
       for (const tag of event.tags) {
@@ -347,7 +455,8 @@ export class SqliteEventStore implements EventStore {
           continue;
         }
         const key = formatEventAddress(coord.kind, coord.pubkey, coord.identifier);
-        if (!addressList.includes(key)) {
+        if (!seenAddresses.has(key)) {
+          seenAddresses.add(key);
           addressList.push(key);
         }
       }
@@ -366,28 +475,26 @@ export class SqliteEventStore implements EventStore {
       byAddress.set(row.address, { id: row.id, created_at: row.created_at });
     }
 
-    const deletion = new DeletionState();
-    const tombstoneRows = await tx.all<TombstoneRow>(
-      ownAddress === undefined
-        ? `SELECT kind, key, pubkey, until FROM tombstones
-           WHERE kind IN ('id', 'pending') AND key = ?`
-        : `SELECT kind, key, pubkey, until FROM tombstones
-           WHERE (kind IN ('id', 'pending') AND key = ?)
-              OR (kind = 'coord' AND key = ?)`,
-      ownAddress === undefined ? [event.id] : [event.id, ownAddress],
+    const idTombstones = await tx.all<{ found: number }>(
+      `SELECT 1 AS found FROM tombstones WHERE kind = 'id' AND key = ?`,
+      [event.id],
     );
-    for (const row of tombstoneRows) {
-      if (row.kind === "id") {
-        deletion.ids.add(row.key);
-      } else if (row.kind === "pending" && row.pubkey !== null) {
-        deletion.pending.set(row.key, row.pubkey);
-      } else if (row.kind === "coord" && row.until !== null) {
-        deletion.coordinates.set(row.key, row.until);
-      }
-    }
+    const pendingRows = await tx.all<{ found: number }>(
+      `SELECT 1 AS found FROM pending_deletions WHERE id = ? AND pubkey = ?`,
+      [event.id, event.pubkey],
+    );
+    const coordinateRows =
+      ownAddress === undefined
+        ? []
+        : await tx.all<{ until: number }>(
+            `SELECT until FROM tombstones WHERE kind = 'coord' AND key = ?`,
+            [ownAddress],
+          );
 
     return {
-      deletion,
+      isDeleted: () => idTombstones.length > 0,
+      isPending: () => pendingRows.length > 0,
+      coordinateUntil: () => coordinateRows[0]?.until,
       getById: (id) => byId.get(id),
       getReplaceable: (address) => byAddress.get(address),
     };
@@ -414,10 +521,11 @@ export class SqliteEventStore implements EventStore {
         return;
       case "tombstone":
         await this.#putTombstone(tx, "id", d.event.id);
-        await this.#deleteTombstone(tx, "pending", d.event.id);
+        await this.#consumePending(tx, d.event.id);
         return;
       case "delete":
-        await this.#persistPlan(tx, d.event.id, d.plan, d.coordIds);
+        await this.#consumePending(tx, d.event.id);
+        await this.#persistPlan(tx, d.plan, d.coordIds);
         for (const id of [...d.plan.removeIds, ...d.coordIds]) {
           await this.#deleteEvent(tx, id);
         }
@@ -427,21 +535,20 @@ export class SqliteEventStore implements EventStore {
         if (d.replaceId !== undefined) {
           await this.#deleteEvent(tx, d.replaceId);
         }
+        await this.#consumePending(tx, d.event.id);
         await this.#insertEvent(tx, d.event);
     }
   }
 
-  /** Persist a deletion plan's tombstones, mirroring `DeletionState.absorb`. */
+  /** Persist a deletion plan's tombstones and bounded pending entries. */
   async #persistPlan(
     tx: SqlDriver,
-    deletionId: string,
     plan: DeletionPlan,
     coordIds: ReadonlyArray<string>,
   ): Promise<void> {
-    await this.#deleteTombstone(tx, "pending", deletionId);
     for (const id of [...plan.removeIds, ...coordIds]) {
       await this.#putTombstone(tx, "id", id);
-      await this.#deleteTombstone(tx, "pending", id);
+      await this.#consumePending(tx, id);
     }
     for (const p of plan.pendingIds) {
       const covered = await tx.all<{ found: number }>(
@@ -449,10 +556,7 @@ export class SqliteEventStore implements EventStore {
         [p.id],
       );
       if (covered.length === 0) {
-        await tx.run(
-          `INSERT OR REPLACE INTO tombstones (kind, key, pubkey) VALUES ('pending', ?, ?)`,
-          [p.id, p.pubkey],
-        );
+        await admitPendingDeletion(tx, p.id, p.pubkey, MAX_PENDING_DELETIONS);
       }
     }
     for (const c of plan.coordinates) {
@@ -465,18 +569,18 @@ export class SqliteEventStore implements EventStore {
     }
   }
 
+  async #consumePending(tx: SqlDriver, id: string): Promise<void> {
+    await tx.run(`DELETE FROM pending_deletions WHERE id = ?`, [id]);
+  }
+
   async #putTombstone(tx: SqlDriver, kind: TombstoneKind, key: string): Promise<void> {
     await tx.run(`INSERT OR REPLACE INTO tombstones (kind, key) VALUES (?, ?)`, [kind, key]);
   }
 
-  async #deleteTombstone(tx: SqlDriver, kind: TombstoneKind, key: string): Promise<void> {
-    await tx.run(`DELETE FROM tombstones WHERE kind = ? AND key = ?`, [kind, key]);
-  }
-
   async #insertEvent(tx: SqlDriver, event: Event): Promise<void> {
     await tx.run(
-      `INSERT INTO events (id, pubkey, kind, created_at, content, tags, sig, address, first_seen)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO events (id, pubkey, kind, created_at, content, tags, sig, address, first_seen, expiration)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         event.id,
         event.pubkey,
@@ -486,7 +590,8 @@ export class SqliteEventStore implements EventStore {
         JSON.stringify(event.tags),
         event.sig,
         eventAddress(event) ?? null,
-        nowSeconds(),
+        this.#now(),
+        eventExpiration(event) ?? null,
       ],
     );
     for (const tag of event.tags) {
@@ -514,8 +619,8 @@ export class SqliteEventStore implements EventStore {
     try {
       const rows = await this.#driver.all<EventRow>(
         `SELECT id, pubkey, kind, created_at, content, tags, sig FROM events
-         WHERE id = ?`,
-        [id.toLowerCase()],
+         WHERE id = ? AND (expiration IS NULL OR expiration > ?)`,
+        [id.toLowerCase(), this.#now()],
       );
       const row = rows.at(0);
       return row === undefined ? undefined : rowToEvent(row);
@@ -527,8 +632,8 @@ export class SqliteEventStore implements EventStore {
   async firstSeenAt(id: string): Promise<number | undefined> {
     try {
       const rows = await this.#driver.all<{ first_seen: number }>(
-        `SELECT first_seen FROM events WHERE id = ?`,
-        [id.toLowerCase()],
+        `SELECT first_seen FROM events WHERE id = ? AND (expiration IS NULL OR expiration > ?)`,
+        [id.toLowerCase(), this.#now()],
       );
       return rows.at(0)?.first_seen;
     } catch (error) {
@@ -538,9 +643,13 @@ export class SqliteEventStore implements EventStore {
 
   async query(filters: ReadonlyArray<Filter>): Promise<Event[]> {
     try {
+      for (const filter of filters) {
+        admitFilter(filter);
+      }
+      const now = this.#now();
       const perFilter: Event[][] = [];
       for (const filter of filters) {
-        perFilter.push(await this.#filterRows(filter, "*"));
+        perFilter.push(await this.#filterRows(filter, "*", now));
       }
       const seen = new Set<string>();
       const events: Event[] = [];
@@ -561,9 +670,13 @@ export class SqliteEventStore implements EventStore {
 
   async count(filters: ReadonlyArray<Filter>): Promise<number> {
     try {
+      for (const filter of filters) {
+        admitFilter(filter);
+      }
+      const now = this.#now();
       const perFilter: NegentropyItem[][] = [];
       for (const filter of filters) {
-        perFilter.push(await this.#filterRows(filter, "id, created_at"));
+        perFilter.push(await this.#filterRows(filter, "id, created_at", now));
       }
       const seen = new Set<string>();
       for (const rows of perFilter) {
@@ -579,7 +692,8 @@ export class SqliteEventStore implements EventStore {
 
   async negentropyItems(filter: Filter): Promise<NegentropyItem[]> {
     try {
-      const items = await this.#filterRows(filter, "id, created_at");
+      admitFilter(filter);
+      const items = await this.#filterRows(filter, "id, created_at", this.#now());
       return [...items].sort(itemCompare);
     } catch (error) {
       throw toStorageError(error);
@@ -590,22 +704,27 @@ export class SqliteEventStore implements EventStore {
    * Rows matching one filter, deduped, newest-first, with `limit` applied. `select` is a trusted
    * column list for the projection.
    */
-  async #filterRows(filter: Filter, select: "*"): Promise<Event[]>;
-  async #filterRows(filter: Filter, select: "id, created_at"): Promise<NegentropyItem[]>;
+  async #filterRows(filter: Filter, select: "*", now: number): Promise<Event[]>;
+  async #filterRows(
+    filter: Filter,
+    select: "id, created_at",
+    now: number,
+  ): Promise<NegentropyItem[]>;
   async #filterRows(
     filter: Filter,
     select: "*" | "id, created_at",
+    now: number,
   ): Promise<Event[] | NegentropyItem[]> {
-    if (filter.limit === 0) {
+    if (matchesNothing(filter)) {
       return [];
     }
     const plans = compileFilter(filter);
 
     if (select === "*") {
-      const merged = await this.#planRows<EventRow>(plans, "*", filter.limit);
+      const merged = await this.#planRows<EventRow>(plans, "*", filter.limit, now);
       return merged.map(rowToEvent);
     }
-    return this.#planRows<NegentropyItem>(plans, "id, created_at", filter.limit);
+    return this.#planRows<NegentropyItem>(plans, "id, created_at", filter.limit, now);
   }
 
   /** Rows for the compiled plans of one filter, deduped newest-first, `limit` applied. */
@@ -613,12 +732,15 @@ export class SqliteEventStore implements EventStore {
     plans: ReadonlyArray<FilterPlan>,
     select: string,
     limit: number | undefined,
+    now: number,
   ): Promise<Row[]> {
     const tail = ` ORDER BY created_at DESC, id ASC${limit === undefined ? "" : " LIMIT ?"}`;
     const perPlan: Row[][] = [];
     for (const plan of plans) {
-      const where = plan.wheres.length > 0 ? ` WHERE ${plan.wheres.join(" AND ")}` : "";
-      const params = limit === undefined ? plan.params : [...plan.params, limit];
+      const wheres = [...plan.wheres, "(expiration IS NULL OR expiration > ?)"];
+      const where = ` WHERE ${wheres.join(" AND ")}`;
+      const baseParams = [...plan.params, now];
+      const params = limit === undefined ? baseParams : [...baseParams, limit];
       perPlan.push(
         await this.#driver.all<Row>(`SELECT ${select} FROM events${where}${tail}`, params),
       );
@@ -655,8 +777,9 @@ export class SqliteEventStore implements EventStore {
         newest: number | null;
       }>(
         `SELECT MIN(created_at) AS oldest, MAX(created_at) AS newest
-         FROM events WHERE pubkey = ? AND kind = ?`,
-        [pk, kind],
+         FROM events
+         WHERE pubkey = ? AND kind = ? AND (expiration IS NULL OR expiration > ?)`,
+        [pk, kind, this.#now()],
       );
       const d = derived.at(0);
       if (d === undefined || d.oldest === null || d.newest === null) {
@@ -690,11 +813,12 @@ export class SqliteEventStore implements EventStore {
     return this.#writeQueue.run(async () => {
       try {
         return await this.#driver.transaction(async (tx) => {
+          await purgeExpiredEvents(tx, this.#now());
           let removed = 0;
           for (const id of lowered) {
             removed += await this.#deleteEvent(tx, id);
             await this.#putTombstone(tx, "id", id);
-            await this.#deleteTombstone(tx, "pending", id);
+            await this.#consumePending(tx, id);
           }
           return removed;
         });
@@ -711,6 +835,7 @@ export class SqliteEventStore implements EventStore {
           await tx.run("DELETE FROM tags");
           await tx.run("DELETE FROM events");
           await tx.run("DELETE FROM tombstones");
+          await tx.run("DELETE FROM pending_deletions");
           await tx.run("DELETE FROM outbox_bounds");
         });
       } catch (error) {

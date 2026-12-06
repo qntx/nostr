@@ -23,8 +23,13 @@ export type ReactiveEventStoreOptions = {
   maxEvents?: number | undefined;
   /** Max ids tracked by `seenOn`. Default 20_000. */
   maxSeenOnEntries?: number | undefined;
-  /** FIFO cap on tombstoned deletion ids. Default 100_000. */
+  /**
+   * FIFO cap on id and coordinate tombstones; pending deletions use their own fair-share bound.
+   * Default 100_000.
+   */
   maxTombstones?: number | undefined;
+  /** Store clock in unix seconds, used for NIP-40 expiry. Default wall clock. */
+  now?: (() => number) | undefined;
 };
 
 /** Typed event payloads for {@link ReactiveEventStore.on}. */
@@ -182,8 +187,10 @@ function sameList(a: ReadonlyArray<Event>, b: ReadonlyArray<Event>): boolean {
 /**
  * Synchronous reactive in-memory event store backed by {@link MemoryIndex}. The single read source
  * for Nostr events on the UI side: `Watch` snapshots keep referential stability for
- * `useSyncExternalStore` and are invalidated on matching writes, deletions and tombstones. Writes
- * batch notifications into one microtask flush.
+ * `useSyncExternalStore` and are invalidated on matching writes, deletions, expiry purges and
+ * tombstones. Writes batch notifications into one microtask flush. There are no expiry timers: an
+ * event that expires while cached is hidden from reads immediately, and watch snapshots physically
+ * refresh when the next write purges it.
  */
 export class ReactiveEventStore {
   readonly #index: MemoryIndex;
@@ -254,6 +261,7 @@ export class ReactiveEventStore {
     this.#maxEvents = opts?.maxEvents ?? 50_000;
     this.#maxSeenOnEntries = opts?.maxSeenOnEntries ?? 20_000;
     this.#index = new MemoryIndex({
+      now: opts?.now,
       maxTombstones: opts?.maxTombstones ?? 100_000,
       // Keep evicted replaceable winners rejectable while their body is gone.
       maxWatermarks: this.#maxEvents,
@@ -270,7 +278,8 @@ export class ReactiveEventStore {
       relayUrl !== undefined &&
       result !== "ephemeral" &&
       result !== "rejected" &&
-      result !== "invalid"
+      result !== "invalid" &&
+      result !== "expired"
     ) {
       this.#recordSeen(id, relayUrl);
     }

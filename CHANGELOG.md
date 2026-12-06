@@ -68,6 +68,37 @@ A `vX.Y.Z` tag runs `publish-npm.yml` (publishing `packages/nostr`, `packages/no
 - Error messages no longer embed input or remote text: relay URLs are shown without userinfo,
   NIP-05 identifiers, Blossom server URLs, `ncryptsec` strings (also dropped as `cause`), NIP-46
   connect/logout/ping results, and relay rejection details are not interpolated.
+- Every TS event store and nk-store backend now honours NIP-40 expiration: expired events are
+  refused without deletion/replacement side effects, never surface in reads, and are physically
+  purged at the start of write batches. This is the store-layer privacy enforcement needed by
+  NIP-17 disappearing messages; relay-layer delivery remains outside store scope, and deletion
+  tombstones outlive an expired deletion event.
+
+- NIP-09 pending deletion entries are now keyed by `(target id, deleter pubkey)` and bounded at
+  `MAX_PENDING_DELETIONS` (100,000) with fair-share victim selection in every TS and nk-store
+  backend. A third party's deletion of an unseen id no longer covers the target author's later
+  event, and a flooding deleter evicts its own oldest entries before small accounts. SQLite stores
+  move to schema version 4 with a persistent `pending_deletions` table; IndexedDB stores move to
+  version 7 and replay pending entries in insertion order. `MemoryIndexOptions.maxTombstones` and
+  `ReactiveEventStoreOptions.maxTombstones` now trim id and coordinate tombstones only.
+
+### Added
+
+- `admitRelayUrls`, `configuredRelayUrls`, `isPrivateRelayHost`, `AdmittedRelayUrl`,
+  `RelayAdmissionPolicy`, `DEFAULT_RELAY_ADMISSION`, `MAX_RELAY_HINTS_PER_SOURCE`; `Pool.admit`,
+  `Pool.fetchRouted`, `Pool.subscribeRouted`, `RelayDialer`, `AdmittedRoutedJob`,
+  `DEFAULT_MAX_RELAYS`, `PoolOptions.allowPrivateHosts`, `GossipOptions.admission`.
+- `authlimit` event on `Relay` and `Pool`; `MAX_AUTH_SIGNATURES_PER_CONNECTION`,
+  `STABLE_CONNECTION_MS`.
+- `NwcCancelledError`; `Nip46SignerOptions.onError`.
+- `HttpError`, `HttpErrorCode`, `HTTP_TIMEOUT_MS`, `MAX_JSON_BYTES`, `MAX_BLOB_BYTES`,
+  `MAX_SERVER_TEXT_CHARS` (from the nip05, nip11 and blossom entries); `timeoutMs` on every
+  NIP-05/NIP-11/Blossom HTTP function and `maxBytes` on the Blossom functions that read a body.
+- `Nip44DecryptOptions` (optional third parameter of `NostrSigner.nip44Decrypt`),
+  `CONVERSATION_KEY_CACHE_SIZE`.
+- `RecentIds`, `RECENT_EVENT_IDS`, `SYNC_MAX_NEED_PER_RELAY`, `SyncSummary.deferred`.
+- Testing: `createFakeNip46Signer` options `secret`, `authUrlRepeat`, `silentMethods`;
+  `FakeRelayOptions.unscopedNegentropy`; `AUTH_CREATED_AT_WINDOW_SECONDS`.
 
 ### Changed
 
@@ -108,30 +139,57 @@ A `vX.Y.Z` tag runs `publish-npm.yml` (publishing `packages/nostr`, `packages/no
 - **BREAKING:** `createFakeNip46Signer` rejects a `connect` whose secret differs from the new
   `secret` option, and the fake relay rejects AUTH events outside NIP-42's ten-minute
   `created_at` window. Consumer action: pass `secret` in tests that connect with one.
+- **BREAKING:** TS `PutResult` gains `"expired"`. `MemoryEventStore`, `IndexedDbEventStore`,
+  `SqliteEventStore.open`, `MemoryIndex` and `ReactiveEventStore` accept a `now?: () => number`
+  store clock (defaulting to wall-clock seconds); the same clock governs expiry and stamps
+  `firstSeenAt`.
 
-### Added
+- **BREAKING:** the TS store conformance harness case signature is now
+  `run(open: (options: { now: () => number }) => Promise<EventStore>)` so each case owns its
+  injected clock and backend lifetime.
 
-- `admitRelayUrls`, `configuredRelayUrls`, `isPrivateRelayHost`, `AdmittedRelayUrl`,
-  `RelayAdmissionPolicy`, `DEFAULT_RELAY_ADMISSION`, `MAX_RELAY_HINTS_PER_SOURCE`; `Pool.admit`,
-  `Pool.fetchRouted`, `Pool.subscribeRouted`, `RelayDialer`, `AdmittedRoutedJob`,
-  `DEFAULT_MAX_RELAYS`, `PoolOptions.allowPrivateHosts`, `GossipOptions.admission`.
-- `authlimit` event on `Relay` and `Pool`; `MAX_AUTH_SIGNATURES_PER_CONNECTION`,
-  `STABLE_CONNECTION_MS`.
-- `NwcCancelledError`; `Nip46SignerOptions.onError`.
-- `HttpError`, `HttpErrorCode`, `HTTP_TIMEOUT_MS`, `MAX_JSON_BYTES`, `MAX_BLOB_BYTES`,
-  `MAX_SERVER_TEXT_CHARS` (from the nip05, nip11 and blossom entries); `timeoutMs` on every
-  NIP-05/NIP-11/Blossom HTTP function and `maxBytes` on the Blossom functions that read a body.
-- `Nip44DecryptOptions` (optional third parameter of `NostrSigner.nip44Decrypt`),
-  `CONVERSATION_KEY_CACHE_SIZE`.
-- `RecentIds`, `RECENT_EVENT_IDS`, `SYNC_MAX_NEED_PER_RELAY`, `SyncSummary.deferred`.
-- Testing: `createFakeNip46Signer` options `secret`, `authUrlRepeat`, `silentMethods`;
-  `FakeRelayOptions.unscopedNegentropy`; `AUTH_CREATED_AT_WINDOW_SECONDS`.
+- **BREAKING (nk-store):** `PutOutcome` gains `Expired`; `MemoryStore` and `SqliteStore` honour NIP-40 expiration, expose `with_clock`, filter expired events from reads, and physically purge them at the start of write batches. The v4 SQLite DDL gains the nullable `events.expiration` column and partial index.
+
+- **BREAKING:** SQLite stores now refuse `user_version` values newer than schema version 4
+  before any write (`nk-store` returns `Error::UnsupportedSchema { found, supported }`; TS throws
+  `StorageError` code `"unsupported-schema"`). IndexedDB version errors map to the same TS error
+  code. Older SQLite schemas and older IndexedDB databases remain cache data and are dropped and
+  recreated empty.
+
+- **BREAKING:** `EventStore.query`, `count` and `negentropyItems` in the TS `MemoryEventStore`,
+  `IndexedDbEventStore` and `SqliteEventStore` — and `query`, `count` and `negentropy_items` in
+  nk-store's `MemoryStore` and `SqliteStore` — now refuse a filter whose IN-list chunks compile to
+  more than `MAX_FILTER_PLANS` (1024) SQL statements, before any backend operation. Such filters
+  previously executed an unbounded cartesian product of chunked statements. TS throws `StorageError`
+  with the new `readonly code: StorageErrorCode` set to `"filter-too-complex"` (`StorageErrorCode`
+  is exported from `@qntx/nostr/storage`; existing errors default to `"backend"`); nk-store returns
+  the new `Error::FilterTooComplex { plans, max }` variant.
 
 ### Fixed
 
 - The NIP-77 responder truncates an IdList that exceeds the frame limit like the reference
   `reconcileAux` instead of dropping it and fingerprinting the empty tail, so a large divergence
   converges instead of reconciling to nothing.
+- nk-store's `PutOutcome::Deleted` documentation now states that a valid deletion event is itself
+  stored (NIP-09 expects deletion requests to remain publishable), matching the TS `PutResult`
+  documentation. This corrects the docs only; store behaviour is unchanged.
+
+- `EventStore.query`, `count` and `negentropyItems` in the TS stores — and `query`, `count` and
+  `negentropy_items` in nk-store — now treat `limit: 0` or an empty inclusive `since`/`until`
+  window as matching nothing before index or SQL planning. nk-store's `MemoryStore` previously
+  panicked on `since > until`; TS `IndexedDbEventStore` previously threw an IndexedDB `DataError`
+  for a `since` beyond `Number.MAX_SAFE_INTEGER` with no `until`.
+
+- nk-store `MemoryStore::put` now resolves NIP-09 `a`-tag deletion targets through the
+  replaceable-address index instead of scanning every stored event once per tag, and the Rust/TS
+  SQLite deletion lookups deduplicate `a` tags in linear time. Deletion cost no longer grows with
+  the number of unrelated stored events.
+
+- nk-store `SqliteStore::negentropy_items` now merges every compiled SQL plan newest-first and
+  deduplicates before applying the filter `limit`. A filter whose IN lists compile to multiple
+  statements (for example more than 500 authors) previously kept the newest rows of the first
+  statement and could drop newer rows from later statements; it now returns the same newest rows as
+  `query`.
 
 ## [0.18.0] - 2026-11-28
 

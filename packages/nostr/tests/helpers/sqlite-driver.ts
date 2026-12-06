@@ -31,17 +31,17 @@ export class SqliteTestDriver implements SqlDriver {
     this.#db = db;
   }
 
-  static async open(): Promise<SqliteTestDriver> {
+  static async open(path = ":memory:"): Promise<SqliteTestDriver> {
     if ("Bun" in globalThis) {
       const specifier = "bun:sqlite";
       // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- bun:sqlite has no importable types; this is the RawDb contract
       const mod = (await import(specifier)) as {
         Database: new (path: string) => RawDb;
       };
-      return new SqliteTestDriver(new mod.Database(":memory:"));
+      return new SqliteTestDriver(new mod.Database(path));
     }
     const { DatabaseSync } = await import("node:sqlite");
-    return new SqliteTestDriver(new DatabaseSync(":memory:"));
+    return new SqliteTestDriver(new DatabaseSync(path));
   }
 
   /**

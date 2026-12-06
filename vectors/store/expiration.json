@@ -1,0 +1,200 @@
+{
+  "schema": 1,
+  "capability": "store.expiration",
+  "source": {
+    "kind": "generated",
+    "generator": "@qntx/nostr",
+    "version": "0.18.0"
+  },
+  "cases": [
+    {
+      "name": "none",
+      "tags": [],
+      "expiration": null
+    },
+    {
+      "name": "valid",
+      "tags": [
+        [
+          "expiration",
+          "1700000000"
+        ]
+      ],
+      "expiration": 1700000000
+    },
+    {
+      "name": "zero",
+      "tags": [
+        [
+          "expiration",
+          "0"
+        ]
+      ],
+      "expiration": 0
+    },
+    {
+      "name": "leading zeros",
+      "tags": [
+        [
+          "expiration",
+          "0001"
+        ]
+      ],
+      "expiration": 1
+    },
+    {
+      "name": "max safe",
+      "tags": [
+        [
+          "expiration",
+          "9007199254740991"
+        ]
+      ],
+      "expiration": 9007199254740991
+    },
+    {
+      "name": "above max safe",
+      "tags": [
+        [
+          "expiration",
+          "9007199254740992"
+        ]
+      ],
+      "expiration": null
+    },
+    {
+      "name": "empty",
+      "tags": [
+        [
+          "expiration",
+          ""
+        ]
+      ],
+      "expiration": null
+    },
+    {
+      "name": "missing",
+      "tags": [
+        [
+          "expiration"
+        ]
+      ],
+      "expiration": null
+    },
+    {
+      "name": "valueless first tag is skipped",
+      "tags": [
+        [
+          "expiration"
+        ],
+        [
+          "expiration",
+          "5"
+        ]
+      ],
+      "expiration": 5
+    },
+    {
+      "name": "later name only",
+      "tags": [
+        [
+          "t",
+          "x"
+        ],
+        [
+          "expiration",
+          "7"
+        ]
+      ],
+      "expiration": 7
+    },
+    {
+      "name": "sign",
+      "tags": [
+        [
+          "expiration",
+          "+1"
+        ]
+      ],
+      "expiration": null
+    },
+    {
+      "name": "negative",
+      "tags": [
+        [
+          "expiration",
+          "-1"
+        ]
+      ],
+      "expiration": null
+    },
+    {
+      "name": "space",
+      "tags": [
+        [
+          "expiration",
+          " 1"
+        ]
+      ],
+      "expiration": null
+    },
+    {
+      "name": "fraction",
+      "tags": [
+        [
+          "expiration",
+          "1.5"
+        ]
+      ],
+      "expiration": null
+    },
+    {
+      "name": "exponent",
+      "tags": [
+        [
+          "expiration",
+          "1e3"
+        ]
+      ],
+      "expiration": null
+    },
+    {
+      "name": "first malformed wins",
+      "tags": [
+        [
+          "expiration",
+          "bad"
+        ],
+        [
+          "expiration",
+          "1700000000"
+        ]
+      ],
+      "expiration": null
+    },
+    {
+      "name": "first valid wins",
+      "tags": [
+        [
+          "expiration",
+          "1700000000"
+        ],
+        [
+          "expiration",
+          "1800000000"
+        ]
+      ],
+      "expiration": 1700000000
+    },
+    {
+      "name": "case sensitive",
+      "tags": [
+        [
+          "Expiration",
+          "1700000000"
+        ]
+      ],
+      "expiration": null
+    }
+  ]
+}

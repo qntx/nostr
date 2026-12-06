@@ -33,6 +33,7 @@ rusqlite   = { workspace = true, optional = true }
 [dev-dependencies]
 criterion  = { workspace = true, features = ["html_reports"] }
 serde_json = { workspace = true }
+sha2       = { workspace = true }
 
 [package.metadata.docs.rs]
 all-features = true

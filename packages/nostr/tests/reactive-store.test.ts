@@ -830,18 +830,36 @@ describe("MemoryIndex maxTombstones (issue #134)", () => {
       .createdAt(at)
       .signWithKeys(keys);
 
-  test("pending deletion ids trim FIFO; a trimmed pending target is accepted again", () => {
+  test("maxTombstones does not trim pending deletions", () => {
     const index = new MemoryIndex({ maxTombstones: 2 });
     const a = note("a", 1);
     const b = note("b", 1);
     const c = note("c", 1);
-    // Deletions for ids not yet stored land in `pending`.
     index.put(kind5([a], 2));
     index.put(kind5([b], 3));
-    index.put(kind5([c], 4)); // pending exceeds the cap → oldest (a) trimmed
-    expect(index.put(a)).toBe("accepted"); // tombstone forgotten
-    expect(index.put(b)).toBe("duplicate"); // still pending-covered
+    index.put(kind5([c], 4));
+    expect(index.put(a)).toBe("duplicate");
+    expect(index.put(b)).toBe("duplicate");
     expect(index.put(c)).toBe("duplicate");
+  });
+
+  test("pending deletions are scoped to their deleter", () => {
+    const store = new ReactiveEventStore();
+    const aliceKeys = Keys.fromSecretKey(SK2);
+    const malloryKeys = Keys.fromSecretKey(SK3);
+    const target = EventBuilder.textNote("target").createdAt(1).signWithKeys(aliceKeys);
+    const malloryDelete = EventBuilder.deletion([target.id]).createdAt(2).signWithKeys(malloryKeys);
+    const aliceDelete = EventBuilder.deletion([target.id]).createdAt(3).signWithKeys(aliceKeys);
+    expect(store.add(malloryDelete)).toBe("deleted");
+    expect(store.add(aliceDelete)).toBe("deleted");
+    expect(store.add(target)).toBe("duplicate");
+    expect(store.get(target.id)).toBeUndefined();
+
+    const free = EventBuilder.textNote("free").createdAt(4).signWithKeys(aliceKeys);
+    const foreignOnly = EventBuilder.deletion([free.id]).createdAt(5).signWithKeys(malloryKeys);
+    expect(store.add(foreignOnly)).toBe("deleted");
+    expect(store.add(free)).toBe("accepted");
+    expect(store.get(free.id)).toStrictEqual(free);
   });
 
   test("coordinate tombstones trim FIFO; re-absorb moves a coordinate to the newest end", () => {

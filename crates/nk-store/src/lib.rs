@@ -19,6 +19,8 @@ pub use memory::MemoryStore;
 use criterion as _;
 #[cfg(all(test, not(feature = "sqlite")))]
 use serde_json as _;
+#[cfg(test)]
+use sha2 as _;
 #[cfg(feature = "sqlite")]
 pub use sqlite::SqliteStore;
 
@@ -53,8 +55,12 @@ pub enum PutOutcome {
     Rejected,
     /// An ephemeral event (kind 20000-29999) is never stored.
     Ephemeral,
-    /// A NIP-09 deletion event; it was processed (tombstones recorded) but is
-    /// not itself stored.
+    /// The NIP-40 expiration is at or before the store clock; the event is
+    /// not stored and has no deletion or replacement side effect.
+    Expired,
+    /// A NIP-09 deletion event. The deletion event itself is stored — relays
+    /// should continue publishing deletion requests indefinitely — and its
+    /// tombstones and target removals were applied.
     Deleted,
 }
 
@@ -110,26 +116,31 @@ pub trait EventStore: Send + Sync {
 
     /// Returns the union of `filters`, deduplicated, newest first
     /// ([`Event::cmp_newest_first`]). Each filter's `limit` applies to that
-    /// filter's own result set before the merge.
+    /// filter's own result set before the merge. A filter with `limit: 0`
+    /// or `since > until` matches nothing.
     ///
     /// # Errors
     ///
-    /// [`Error::Backend`] on a backend failure.
+    /// [`Error::FilterTooComplex`] when a filter compiles to too many SQL
+    /// statements; [`Error::Backend`] on a backend failure.
     fn query(&self, filters: &[Filter]) -> Result<Vec<Event>>;
 
     /// Same cardinality as [`EventStore::query`], without materializing.
     ///
     /// # Errors
     ///
-    /// [`Error::Backend`] on a backend failure.
+    /// [`Error::FilterTooComplex`] when a filter compiles to too many SQL
+    /// statements; [`Error::Backend`] on a backend failure.
     fn count(&self, filters: &[Filter]) -> Result<usize>;
 
     /// `(created_at, id)` pairs for one filter — its `limit` keeps the
-    /// newest — sorted `created_at` then id ascending.
+    /// newest — sorted `created_at` then id ascending. `limit: 0` or
+    /// `since > until` yields an empty vector.
     ///
     /// # Errors
     ///
-    /// [`Error::Backend`] on a backend failure.
+    /// [`Error::FilterTooComplex`] when `filter` compiles to too many SQL
+    /// statements; [`Error::Backend`] on a backend failure.
     fn negentropy_items(&self, filter: &Filter) -> Result<Vec<NegentropyItem>>;
 
     /// Deletes and tombstones `ids` (local NIP-09). Returns how many of them
