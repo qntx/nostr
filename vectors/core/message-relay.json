@@ -117,11 +117,11 @@
     },
     {
       "raw": "[\"OK\",\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",true,\"\",\"\\ud800\"]",
-      "encoded": "[\"OK\",\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",true,\"\"]"
+      "error": "MessageError"
     },
     {
       "raw": "[\"EOSE\",\"s\",[\"finish\",\"\\ud800\"]]",
-      "encoded": "[\"EOSE\",\"s\"]"
+      "error": "MessageError"
     },
     {
       "raw": "[\"EVENT\",\"s\",{\"id\":\"791e76a4715f1514309947f51c1d20a6f80698833ecc97b7b3a9c56cc3063113\",\"pubkey\":\"f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9\",\"created_at\":1700000000,\"kind\":1,\"tags\":[[\"t\",\"hi\"]],\"content\":\"gm\",\"sig\":\"35931bdb21989c9049272418de0df733b0ebede3bcb45c54161511d8633cab516d6b25cd808ddb8cbba7600940678e3ba3fe655a830abbe631e640e9fc460ff1\"},\"x\"]",
@@ -334,6 +334,57 @@
     {
       "raw": "[\"COUNT\",\"s\",{\"count\":9007199254740993}]",
       "error": "MessageError"
+    },
+    {
+      "raw": "[\"EVENT\",\"s\",{\"id\":\"791e76a4715f1514309947f51c1d20a6f80698833ecc97b7b3a9c56cc3063113\",\"pubkey\":\"f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9\",\"created_at\":1700000000,\"kind\":1,\"tags\":[[\"t\",\"hi\"]],\"content\":\"gm\",\"sig\":\"35931bdb21989c9049272418de0df733b0ebede3bcb45c54161511d8633cab516d6b25cd808ddb8cbba7600940678e3ba3fe655a830abbe631e640e9fc460ff1\",\"x\":\"\\ud800\"}]",
+      "error": "MessageError"
+    },
+    {
+      "raw": "[\"EVENT\",\"s\",{\"id\":\"791e76a4715f1514309947f51c1d20a6f80698833ecc97b7b3a9c56cc3063113\",\"pubkey\":\"f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9\",\"created_at\":1700000000,\"kind\":1,\"tags\":[[\"t\",\"hi\"]],\"content\":\"gm\",\"sig\":\"35931bdb21989c9049272418de0df733b0ebede3bcb45c54161511d8633cab516d6b25cd808ddb8cbba7600940678e3ba3fe655a830abbe631e640e9fc460ff1\",\"\\ud800\":1}]",
+      "error": "MessageError"
+    },
+    {
+      "raw": "[\"EOSE\",\"\\ud800\"]",
+      "error": "MessageError"
+    },
+    {
+      "raw": "[\"NOTICE\",\"\\ud800\"]",
+      "error": "MessageError"
+    },
+    {
+      "raw": "[\"OK\",\"abababababababababababababababababababababababababababababababab\",true,\"\\ud800\"]",
+      "error": "MessageError"
+    },
+    {
+      "raw": "[\"CLOSED\",\"s\",\"\\ud800\"]",
+      "error": "MessageError"
+    },
+    {
+      "raw": "[\"AUTH\",\"\\ud800\"]",
+      "error": "MessageError"
+    },
+    {
+      "raw": "[\"EOSE\",\"s\",[\"\\ud800\"]]",
+      "error": "MessageError"
+    },
+    {
+      "raw": "[\"NOTICE\",\"\\ud83d\\ude00\"]",
+      "encoded": "[\"NOTICE\",\"😀\"]"
+    },
+    {
+      "raw": "[\"NOTICE\",\"\\uD83D\\uDE00\"]",
+      "encoded": "[\"NOTICE\",\"😀\"]"
+    },
+    {
+      "raw": "[\"NOTICE\",\"\\\\ud800\"]"
+    },
+    {
+      "raw": "[\"NOTICE\",\"a\\u00e9\\u4e2db\"]",
+      "encoded": "[\"NOTICE\",\"aé中b\"]"
+    },
+    {
+      "raw": "[\"NOTICE\",\"\\ud83d\\ude00 ok\"]",
+      "encoded": "[\"NOTICE\",\"😀 ok\"]"
     }
   ]
 }

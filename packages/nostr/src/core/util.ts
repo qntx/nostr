@@ -199,3 +199,30 @@ export function normalizeRelayUrls(urls: Iterable<string>): string[] {
   }
   return [...seen];
 }
+
+// `isWellFormed` is es2024 — lib is es2023, so the method is typed through
+// this local shape and detected once at module load (Hermes may lack it).
+// Reflect access keeps this free of type assertions on the es2023 lib type.
+const maybeWellFormed: unknown = Reflect.get(String.prototype, "isWellFormed");
+const nativeIsWellFormed: ((text: string) => boolean) | undefined =
+  typeof maybeWellFormed === "function"
+    ? (text: string) => Reflect.apply(maybeWellFormed, text, []) === true
+    : undefined;
+
+/**
+ * True when the raw JSON text carries an unpaired UTF-16 surrogate — literal or as a ` XXXX` escape
+ * — anywhere in the document. Exact on both branches:
+ *
+ * - No `\u`+`d`/`D` escape introducer in the raw text: an escaped surrogate is impossible (only
+ *   escapes in `\uD800`-`\uDFFF` decode to surrogate code units), so a lone surrogate can only be a
+ *   literal code unit in `raw` itself — checked with native `isWellFormed` when present.
+ * - Otherwise the parsed value is scanned with {@link containsLoneSurrogate}: after `JSON.parse` the
+ *   literal and escaped forms are indistinguishable code units, while `\\ud800` (an escaped
+ *   backslash) never decodes to a surrogate and is correctly ignored.
+ */
+export function hasLoneSurrogateJson(raw: string, parsed: unknown): boolean {
+  if (!/\\u[dD]/.test(raw)) {
+    return nativeIsWellFormed ? !nativeIsWellFormed(raw) : hasLoneSurrogate(raw);
+  }
+  return containsLoneSurrogate(parsed);
+}

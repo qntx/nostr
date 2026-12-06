@@ -429,6 +429,22 @@
     {
       "raw": "[\"NEG-MSG\",\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"aabb\"]",
       "error": "MessageError"
+    },
+    {
+      "raw": "[\"REQ\",\"s\",{\"kinds\":[1],\"x\":\"\\ud800\"}]",
+      "error": "MessageError"
+    },
+    {
+      "raw": "[\"REQ\",\"s\",{\"#t\":[\"\\ud800\"]}]",
+      "error": "MessageError"
+    },
+    {
+      "raw": "[\"REQ\",\"s\",{\"search\":\"\\ud800\"}]",
+      "error": "MessageError"
+    },
+    {
+      "raw": "[\"REQ\",\"s\",{\"kinds\":[1],\"search\":\"\\ud83d\\ude00\"}]",
+      "encoded": "[\"REQ\",\"s\",{\"kinds\":[1],\"search\":\"😀\"}]"
     }
   ]
 }

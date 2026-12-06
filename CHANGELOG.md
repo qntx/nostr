@@ -11,6 +11,13 @@ A `vX.Y.Z` tag runs `publish-npm.yml` (publishing `packages/nostr`, `packages/no
 
 ### Security
 
+- Unpaired UTF-16 surrogates are invalid in wire JSON in both languages (rs F-13). TS accepted
+  every shape — literal or `\uXXXX` escape, in keys or values, known or unknown members; Rust
+  accepted them in ignored members, which serde decodes through `IgnoredAny` without decoding
+  escapes. `parseRelayMessage`/`parseClientMessage` (TS) and every nk-core text entry point now
+  reject the whole frame/event/filter with the invalid-JSON error; nk-core reports the new
+  `JsonErrorKind::LoneSurrogate` with the escape's line/column.
+
 - nk-core secret hygiene: transient secret material is zeroized in `nips::nip19` (bech32 decode
   working buffer), `nips::nip47` (`NwcUri::from_str` secret hex decoding — the form-decoded
   intermediate no longer copies the secret), `nips::nip49` (the NFKC-normalized password is
@@ -57,6 +64,10 @@ A `vX.Y.Z` tag runs `publish-npm.yml` (publishing `packages/nostr`, `packages/no
   linear-log (`BTreeSet`), and the duplicate-key error no longer echoes the key text.
 
 ### Changed
+
+- BREAKING (behavior): the NIP-01 `OK`/`CLOSED` `<params>` and NIP-67 EOSE hint handling no
+  longer treats lone-surrogate strings "as absent" — the whole frame is rejected as invalid JSON
+  in both languages. `JsonErrorKind` gained the `LoneSurrogate` variant.
 
 - BREAKING (nk-core): removed `impl Display` from `nips::nip46::BunkerUri` and
   `nips::nip46::NostrConnectUri` — they printed the connection secret. Use the new explicit

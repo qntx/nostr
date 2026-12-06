@@ -12,7 +12,14 @@ import { validateSignedEvent } from "../core/event.ts";
 import { Kind } from "../core/kind.ts";
 import { firstTagValue } from "../core/tag.ts";
 import type { Tag } from "../core/tag.ts";
-import { bytesToHex, nowSeconds, utf8Decoder, utf8Encoder, lowerAscii } from "../core/util.ts";
+import {
+  hasLoneSurrogateJson,
+  bytesToHex,
+  nowSeconds,
+  utf8Decoder,
+  utf8Encoder,
+  lowerAscii,
+} from "../core/util.ts";
 import { verifyEvent } from "../core/verifier.ts";
 
 const AUTHORIZATION_SCHEME = "Nostr ";
@@ -120,6 +127,9 @@ export function unpackEventFromToken(token: string): Event {
   try {
     parsed = JSON.parse(json);
   } catch {
+    throw new Nip98Error("invalid token JSON");
+  }
+  if (hasLoneSurrogateJson(json, parsed)) {
     throw new Nip98Error("invalid token JSON");
   }
   if (!validateSignedEvent(parsed)) {

@@ -59,6 +59,8 @@ pub enum JsonErrorKind {
     Data,
     /// The input ended mid-value.
     Eof,
+    /// A `\uXXXX` escape decodes to an unpaired UTF-16 surrogate.
+    LoneSurrogate,
 }
 
 impl fmt::Display for JsonError {
@@ -67,6 +69,7 @@ impl fmt::Display for JsonError {
             JsonErrorKind::Syntax => "syntax error",
             JsonErrorKind::Data => "data error",
             JsonErrorKind::Eof => "end of input",
+            JsonErrorKind::LoneSurrogate => "lone surrogate escape",
         };
         if self.line == 0 {
             write!(f, "invalid JSON ({kind})")
@@ -96,6 +99,79 @@ impl From<serde_json::Error> for JsonError {
             line: error.line(),
             column: error.column(),
         }
+    }
+}
+
+/// Rejects the raw text when any `\uXXXX` escape decodes to an unpaired
+/// UTF-16 surrogate. Literal lone surrogates cannot exist in `&str`, so
+/// only escapes matter. Runs before serde so every text entry point fails
+/// with [`JsonErrorKind::LoneSurrogate`] consistently — including ignored
+/// members, which serde decodes through `IgnoredAny` without decoding
+/// escapes.
+pub(crate) fn check_surrogates(raw: &str) -> Result<()> {
+    let mut index = 0;
+    while let Some(offset) = raw[index..].find('\\') {
+        index += offset;
+        let step = scan_escape(raw.as_bytes(), index).map_err(|()| surrogate_error(raw, index))?;
+        index += step;
+    }
+    Ok(())
+}
+
+/// The length of the escape sequence at `index` (a `\\`), erroring when it
+/// decodes to an unpaired surrogate.
+fn scan_escape(bytes: &[u8], index: usize) -> core::result::Result<usize, ()> {
+    if bytes.get(index + 1) != Some(&b'u') {
+        // `\\`-escaped backslashes and every other escape skip two bytes —
+        // `\\ud800` never decodes to a surrogate.
+        return Ok(2);
+    }
+    let Some(unit) = hex4(bytes, index + 2) else {
+        // Malformed escape — the parser reports it.
+        return Ok(2);
+    };
+    if (0xD800..=0xDBFF).contains(&unit) {
+        // A high surrogate must be immediately followed by a low-surrogate
+        // escape, consumed with it.
+        return if is_low_escape(bytes, index + 6) {
+            Ok(12)
+        } else {
+            Err(())
+        };
+    }
+    if (0xDC00..=0xDFFF).contains(&unit) {
+        return Err(());
+    }
+    Ok(6)
+}
+
+fn hex4(bytes: &[u8], start: usize) -> Option<u16> {
+    let mut unit: u16 = 0;
+    for i in 0..4 {
+        let byte = *bytes.get(start + i)?;
+        let digit = u8::try_from((byte as char).to_digit(16)?).ok()?;
+        unit = (unit << 4) | u16::from(digit);
+    }
+    Some(unit)
+}
+
+fn is_low_escape(bytes: &[u8], index: usize) -> bool {
+    bytes.get(index) == Some(&b'\\')
+        && bytes.get(index + 1) == Some(&b'u')
+        && hex4(bytes, index + 2).is_some_and(|low| (0xDC00..=0xDFFF).contains(&low))
+}
+
+fn surrogate_error(raw: &str, index: usize) -> JsonError {
+    let prefix = &raw[..index];
+    let line = prefix.bytes().filter(|byte| *byte == b'\n').count() + 1;
+    let column = prefix
+        .rsplit('\n')
+        .next()
+        .map_or(index + 1, |tail| tail.len() + 1);
+    JsonError {
+        kind: JsonErrorKind::LoneSurrogate,
+        line,
+        column,
     }
 }
 

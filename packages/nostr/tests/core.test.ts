@@ -918,3 +918,67 @@ describe("core errors never echo input", () => {
     }
   });
 });
+
+describe("lone surrogate JSON rejection (F-13)", () => {
+  test("relay frames with lone surrogates are rejected", () => {
+    const shapes = [
+      String.raw`["NOTICE","\ud800"]`,
+      String.raw`["EOSE","\ud800"]`,
+      `["OK","${"ab".repeat(32)}",true,"\\ud800"]`,
+      String.raw`["CLOSED","s","\ud800"]`,
+      String.raw`["AUTH","\ud800"]`,
+      String.raw`["NOTICE","\uD800"]`,
+      String.raw`["NOTICE","\udc00"]`,
+      String.raw`["EVENT","s",{"id":"00","x":"\ud800"}]`,
+    ];
+    for (const raw of shapes) {
+      expect(() => parseRelayMessage(raw)).toThrow("not valid JSON");
+    }
+  });
+
+  test("client frames with lone surrogates are rejected", () => {
+    const shapes = [
+      String.raw`["REQ","s",{"kinds":[1],"x":"\ud800"}]`,
+      String.raw`["REQ","s",{"#t":["\ud800"]}]`,
+      String.raw`["REQ","s",{"search":"\ud800"}]`,
+    ];
+    for (const raw of shapes) {
+      expect(() => parseClientMessage(raw)).toThrow("not valid JSON");
+    }
+  });
+
+  test("literal lone surrogate in the raw text is rejected", () => {
+    const literal = `["NOTICE","${String.fromCodePoint(0xd800)}"]`;
+    expect(() => parseRelayMessage(literal)).toThrow("not valid JSON");
+  });
+
+  test("controls accepted: pairs, escaped backslash, literal emoji", () => {
+    expect(parseRelayMessage(String.raw`["NOTICE","\ud83d\ude00"]`)).toStrictEqual([
+      "NOTICE",
+      "😀",
+    ]);
+    expect(parseRelayMessage(String.raw`["NOTICE","\uD83D\uDE00"]`)).toStrictEqual([
+      "NOTICE",
+      "😀",
+    ]);
+    expect(parseRelayMessage(String.raw`["NOTICE","\\ud800"]`)).toStrictEqual([
+      "NOTICE",
+      String.raw`\ud800`,
+    ]);
+    expect(parseRelayMessage('["NOTICE","a😀b"]')).toStrictEqual(["NOTICE", "a😀b"]);
+  });
+
+  test("hasLoneSurrogateJson fast path vs slow path", async () => {
+    const { hasLoneSurrogateJson } = await import("../src/core/util.ts");
+    expect(hasLoneSurrogateJson('["NOTICE","hi"]', ["NOTICE", "hi"])).toBe(false);
+    const literalLone = `["NOTICE","${String.fromCodePoint(0xd800)}"]`;
+    expect(hasLoneSurrogateJson(literalLone, null)).toBe(true);
+    expect(hasLoneSurrogateJson(String.raw`["NOTICE","\ud800"]`, ["NOTICE", "\uD800"])).toBe(true);
+    expect(hasLoneSurrogateJson(String.raw`["NOTICE","\ud83d\ude00"]`, ["NOTICE", "😀"])).toBe(
+      false,
+    );
+    expect(
+      hasLoneSurrogateJson(String.raw`["NOTICE","\\ud800"]`, ["NOTICE", String.raw`\ud800`]),
+    ).toBe(false);
+  });
+});

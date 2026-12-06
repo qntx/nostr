@@ -155,7 +155,7 @@ pub(crate) fn drain<'de, A: SeqAccess<'de>>(seq: &mut A) -> Result<(), A::Error>
 
 /// Reads an optional element leniently: captures it as raw JSON, then parses
 /// the captured text as `T`. Any element that fails the `T` parse — mistyped,
-/// out of range, or a lone-surrogate escape — reads as `None` rather than
+/// out of range — reads as `None` rather than
 /// failing the frame, the same lenience COUNT applies to a bad
 /// `approximate`/`hll`.
 fn optional_value<'de, A: SeqAccess<'de>, T: DeserializeOwned>(
@@ -459,14 +459,13 @@ mod tests {
             )),
             (true, Some(String::from("p")))
         );
-        // A lone-surrogate escape can't deserialize as a `String`, so like a
-        // mistyped element it reads as absent (required strings reject the
-        // whole frame instead — serde_json's string path validates escapes).
-        assert_eq!(
-            ok_parts(&alloc::format!(
+        // A lone-surrogate escape anywhere invalidates the whole frame
+        // (F-13) — checked before serde sees the text.
+        assert!(
+            RelayMessage::from_json(&alloc::format!(
                 "[\"OK\",\"{ok_hex}\",true,\"\",\"\\ud800\"]"
-            )),
-            (true, None)
+            ))
+            .is_err()
         );
         // NIP-67 EOSE hints: an all-string array is kept (empty
         // included); anything else drops.
@@ -482,7 +481,11 @@ mod tests {
             "[\"EOSE\",\"s\",[\"more\",1e400]]",
             "[\"EOSE\",\"s\",[\"finish\",\"\\ud800\"]]",
         ] {
-            assert_eq!(eose_hints(raw), None, "{raw}");
+            if raw.contains("ud800") {
+                assert!(RelayMessage::from_json(raw).is_err(), "{raw}");
+            } else {
+                assert_eq!(eose_hints(raw), None, "{raw}");
+            }
         }
         // NIP-01 CLOSED `<params>`: same rule as OK.
         assert_eq!(

@@ -115,6 +115,7 @@ impl UnsignedEvent {
     /// [`JsonError`] on any malformed input, reported by category and
     /// position — never with input text.
     pub fn from_json(json: &str) -> json::Result<Self> {
+        json::check_surrogates(json)?;
         serde_json::from_str(json).map_err(JsonError::from)
     }
 
