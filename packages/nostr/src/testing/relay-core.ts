@@ -27,6 +27,11 @@ export type FakeRelayOptions = {
   rateLimited?: boolean | undefined;
   /** Out-of-order reply: send EOSE first, then the stored events. */
   eoseBeforeEvents?: boolean | undefined;
+  /**
+   * NEG-OPEN reconciles over the relay's full store instead of the filter-scoped match: a broken
+   * relay can thus push out-of-scope ids into the client's need set.
+   */
+  unscopedNegentropy?: boolean | undefined;
 };
 
 export type FakeRelay = {
@@ -459,7 +464,10 @@ export class FakeRelayCore implements FakeRelay {
           return;
         }
         // The NIP-77 filter is a plain NIP-01 filter — `limit` applies.
-        const matched = await this.#matched([rawFilter]);
+        const matched =
+          this.#opts.unscopedNegentropy === true
+            ? await this.#store.query([{}])
+            : await this.#matched([rawFilter]);
         const neg = new Negentropy(storageFromEvents(matched));
         let opened: string | undefined;
         try {

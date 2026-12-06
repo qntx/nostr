@@ -1,7 +1,7 @@
 import { throwIfAborted } from "../core/abort.ts";
 import { errorMessage, toError } from "../core/error.ts";
 import type { Event } from "../core/event.ts";
-import { canonicalizeFilter } from "../core/filter.ts";
+import { canonicalizeFilter, matchFilter } from "../core/filter.ts";
 import type { Filter } from "../core/filter.ts";
 import { storageFromItems } from "../nips/nip77.ts";
 import type { NegentropyStorageVector } from "../nips/nip77.ts";
@@ -28,6 +28,12 @@ export type SyncDeps = {
 const SYNC_ID_BATCH = 100;
 const SYNC_UPLOAD_CONCURRENCY = 8;
 
+/**
+ * Bounds download work and memory per relay per sync run: only the first this many need ids are
+ * fetched; the rest is reported in `deferred` and picked up by the next run.
+ */
+export const SYNC_MAX_NEED_PER_RELAY = 10_000;
+
 function uniqueIds(ids: ReadonlyArray<string>): string[] {
   return [...new Set(ids)];
 }
@@ -38,6 +44,7 @@ function emptySummary(): SyncSummary {
     remote: [],
     sent: [],
     received: [],
+    deferred: [],
     sendFailures: {},
     persistFailures: {},
   };
@@ -51,6 +58,7 @@ function mergeSyncSummary(into: SyncSummary, other: SyncSummary): SyncSummary {
     remote: uniqueIds([...into.remote, ...other.remote]),
     sent: uniqueIds([...into.sent, ...other.sent]),
     received: uniqueIds([...into.received, ...other.received]),
+    deferred: uniqueIds([...into.deferred, ...other.deferred]),
     sendFailures,
     persistFailures,
   };
@@ -79,6 +87,14 @@ export async function syncToRelay(
     signal: opts?.signal,
   });
 
+  // A sync filter carrying `ids` scopes the download: need ids outside it are out
+  // of scope — neither fetched nor deferred. The cap bounds one run; the remainder
+  // is reported deferred for the next run.
+  const scope = canon.ids === undefined ? undefined : new Set(canon.ids);
+  const scopedNeed = scope === undefined ? need : need.filter((id) => scope.has(id));
+  const fetchNeed = scopedNeed.slice(0, SYNC_MAX_NEED_PER_RELAY);
+  const deferred = scopedNeed.slice(SYNC_MAX_NEED_PER_RELAY);
+
   const sent: string[] = [];
   const received: string[] = [];
   const sendFailures: Record<string, string> = {};
@@ -88,6 +104,7 @@ export async function syncToRelay(
     remote: need,
     sent,
     received,
+    deferred,
     sendFailures,
     persistFailures,
   };
@@ -134,16 +151,25 @@ export async function syncToRelay(
     }
   }
 
-  if ((direction === SyncDirection.Down || direction === SyncDirection.Both) && need.length > 0) {
+  if (
+    (direction === SyncDirection.Down || direction === SyncDirection.Both) &&
+    fetchNeed.length > 0
+  ) {
     const shouldObserve = opts?.observe !== false;
-    for (let i = 0; i < need.length; i += SYNC_ID_BATCH) {
-      const batch = need.slice(i, i + SYNC_ID_BATCH);
+    // The batch REQ is the intersection of the sync filter and the batch: a `limit`
+    // makes no sense for an id fetch and the ids are already scope-restricted, so
+    // every matching response is guaranteed in scope even before the guard below.
+    const canonWithoutLimit = { ...canon };
+    delete canonWithoutLimit.limit;
+    delete canonWithoutLimit.ids;
+    for (let i = 0; i < fetchNeed.length; i += SYNC_ID_BATCH) {
+      const batch = fetchNeed.slice(i, i + SYNC_ID_BATCH);
       throwIfAborted(opts?.signal);
       // Every relay that delivered an event is recorded once it is ingested.
       const urlsById = new Map<string, string[]>();
       // Id batches are fetched serially so backpressure stays bounded.
       // oxlint-disable-next-line eslint/no-await-in-loop
-      const events = await deps.pool.fetch([url], [{ ids: batch }], {
+      const batchEvents = await deps.pool.fetch([url], [{ ...canonWithoutLimit, ids: batch }], {
         timeoutMs: opts?.timeoutMs,
         signal: opts?.signal,
         onEvent: shouldObserve
@@ -157,6 +183,12 @@ export async function syncToRelay(
             }
           : undefined,
       });
+      // Transport-independent guard: anything outside the batch or the sync filter
+      // is dropped here regardless of what the relay chose to serve.
+      const batchSet = new Set(batch);
+      const events = batchEvents.filter(
+        (event) => batchSet.has(event.id) && matchFilter(canon, event),
+      );
       if (!shouldObserve) {
         for (const event of events) {
           received.push(event.id);

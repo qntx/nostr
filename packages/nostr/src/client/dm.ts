@@ -17,6 +17,7 @@ import type { Recipient } from "../nips/nip17.ts";
 import { unwrap } from "../nips/nip59.ts";
 import type { Rumor, Nip59Crypto } from "../nips/nip59.ts";
 import type { Pool, PoolPublishResult } from "../relay/pool.ts";
+import { RECENT_EVENT_IDS, RecentIds } from "../relay/recent-ids.ts";
 import type { Closer } from "../relay/subscription.ts";
 import type {
   FetchPrivateMessagesOptions,
@@ -215,10 +216,10 @@ export async function subscribePrivateMessages(
   throwIfAborted(opts?.signal);
   const relays = requireDmRelays(self, deps.gossip.dmRelays(self));
 
-  const seen = new Set<string>();
+  const seen = new RecentIds();
   // Wrap ids processed (observed) already; receipts before that are buffered
   // so every delivering relay URL lands in seenOn once the wrap is indexed.
-  const processed = new Set<string>();
+  const processed = new RecentIds();
   const pendingUrls = new Map<string, string[]>();
   const flushSeen = (wrapId: string): void => {
     processed.add(wrapId);
@@ -268,6 +269,12 @@ export async function subscribePrivateMessages(
           }
           const list = pendingUrls.get(id);
           if (list === undefined) {
+            if (pendingUrls.size >= RECENT_EVENT_IDS) {
+              const oldest = pendingUrls.keys().next().value;
+              if (oldest !== undefined) {
+                pendingUrls.delete(oldest);
+              }
+            }
             pendingUrls.set(id, [relayUrl]);
           } else if (!list.includes(relayUrl)) {
             list.push(relayUrl);

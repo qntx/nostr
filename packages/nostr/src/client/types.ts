@@ -41,6 +41,11 @@ export type SyncSummary = {
   readonly remote: ReadonlyArray<string>;
   readonly sent: ReadonlyArray<string>;
   readonly received: ReadonlyArray<string>;
+  /**
+   * Need ids beyond the per-relay download cap ({@link SYNC_MAX_NEED_PER_RELAY}): not fetched this
+   * run, picked up by the next one.
+   */
+  readonly deferred: ReadonlyArray<string>;
   /** Publish failures by event id: relay messages or thrown-error text. */
   readonly sendFailures: Readonly<Record<string, string>>;
   /** PutMany throws by event id. */
@@ -119,7 +124,10 @@ export type SubscribeOptions = {
    * the relay that delivered it first.
    */
   onEvent?: ((event: Event, relayUrl: string) => void) | undefined;
-  /** Every receipt from every relay, including duplicates skipped by dedupe. */
+  /**
+   * Every verified, filter-matching receipt from every relay, including duplicates skipped by
+   * dedupe.
+   */
   onEventSeen?: ((id: string, relayUrl: string) => void) | undefined;
   onEose?: (() => void) | undefined;
   onClose?: ((reason: string) => void) | undefined;

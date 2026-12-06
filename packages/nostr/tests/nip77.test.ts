@@ -287,6 +287,20 @@ describe("Negentropy algorithm", () => {
     expect(need).toStrictEqual([extra.id]);
   });
 
+  test("responder truncates an oversized IdList and the initiator still converges", () => {
+    // Regression: the responder must shrink the emitted range at the truncation index
+    // (hoytech/negentropy cpp reconcileAux) — dropping the whole overflowed list, as the
+    // original port did, left divergences above one frame permanently unreconciled.
+    const remoteOnly = Array.from({ length: 5000 }, (_, i) => markedFakeNote(i + 1, 1000 + i));
+    const { have, need, rounds } = runUntilDone(
+      new Negentropy(storageFromEvents([])),
+      new Negentropy(storageFromEvents(remoteOnly)),
+    );
+    expect(have).toStrictEqual([]);
+    expect(need.toSorted()).toStrictEqual(remoteOnly.map((e) => e.id).toSorted());
+    expect(rounds).toBeGreaterThan(1);
+  });
+
   test("runNegSession collects have/need until nextMessage is null", async () => {
     const shared = note(SK_A, "shared", 10);
     const onlyA = note(SK_A, "alice", 11);
@@ -500,6 +514,98 @@ describe("Relay.negReconcile + Client.sync", () => {
     expect(summary.received).toStrictEqual([remote.id]);
     expect(summary.persistFailures).toStrictEqual({});
     await expect(store.get(remote.id)).resolves.toBeDefined();
+    await client.shutdown();
+  });
+
+  test("Client.sync down drops a served event whose id is not in the requested batch", async () => {
+    const remote = note(SK_B, "in-scope", 20);
+    const extra = note(SK_B, "out-of-batch", 21);
+    net.relay("wss://neg.example").seed([remote]);
+    const store = new MemoryEventStore();
+    const client = new Client({
+      storage: store,
+      relays: ["wss://neg.example"],
+      websocketImplementation: net.websocketImplementation,
+      enableReconnect: false,
+    });
+    await client.connect();
+    // A hostile or broken relay serving extra events inside the batch response:
+    // anything whose id was never requested must not be stored nor counted.
+    const origFetch = client.pool.fetch.bind(client.pool);
+    client.pool.fetch = async (relays, filters, opts) => {
+      const events = await origFetch(relays, filters, opts);
+      return [...events, extra];
+    };
+    const summary = await client.sync(
+      { kinds: [1] },
+      { direction: SyncDirection.Down, timeoutMs: 2000 },
+    );
+    expect(summary.received).toStrictEqual([remote.id]);
+    expect(summary.deferred).toStrictEqual([]);
+    await expect(store.get(remote.id)).resolves.toBeDefined();
+    await expect(store.get(extra.id)).resolves.toBeUndefined();
+    await client.shutdown();
+  });
+
+  test("Client.sync down drops a served in-batch event that does not match the sync filter", async () => {
+    const remote = note(SK_B, "out-of-scope-author", 20);
+    net.relay("wss://neg.example").seed([remote]);
+    // A broken relay reconciling over its full store pushes the out-of-scope id into need.
+    net.relay("wss://neg.example").configure({ unscopedNegentropy: true });
+    const store = new MemoryEventStore();
+    const client = new Client({
+      storage: store,
+      relays: ["wss://neg.example"],
+      websocketImplementation: net.websocketImplementation,
+      enableReconnect: false,
+    });
+    await client.connect();
+    // remote's id is genuinely in the need batch, but its author is outside the sync
+    // filter: a hostile relay serving it inside the batch response must not get it
+    // stored nor counted.
+    const origFetch = client.pool.fetch.bind(client.pool);
+    client.pool.fetch = async (relays, filters, opts) => {
+      // The filter-scoped REQ can never match remote, so it is never served genuinely.
+      const events = await origFetch(relays, filters, opts);
+      return [...events, remote];
+    };
+    const summary = await client.sync(
+      { kinds: [1], authors: [Keys.fromSecretKey(SK_A).publicKey] },
+      { direction: SyncDirection.Down, timeoutMs: 2000 },
+    );
+    expect(summary.received).toStrictEqual([]);
+    await expect(store.get(remote.id)).resolves.toBeUndefined();
+    await client.shutdown();
+  });
+
+  test("Client.sync down caps the download at SYNC_MAX_NEED_PER_RELAY and defers the rest", async () => {
+    const total = 10_005;
+    const remotes = Array.from({ length: total }, (_, i) => markedFakeNote(i + 1, 1000 + i));
+    net.relay("wss://neg.example").seed(remotes);
+    const store = new MemoryEventStore();
+    const client = new Client({
+      storage: store,
+      relays: ["wss://neg.example"],
+      websocketImplementation: net.websocketImplementation,
+      enableReconnect: false,
+      persistEvents: false,
+      verifyEvent: () => true,
+    });
+    await client.connect();
+    const summary = await client.sync(
+      { kinds: [1] },
+      { direction: SyncDirection.Down, timeoutMs: 30_000 },
+    );
+    expect(summary.remote).toHaveLength(total);
+    expect(summary.deferred).toStrictEqual(summary.remote.slice(10_000));
+    expect(summary.deferred).toHaveLength(5);
+    expect(summary.received).toHaveLength(10_000);
+    expect(new Set(summary.received)).toStrictEqual(new Set(summary.remote.slice(0, 10_000)));
+    const reqFrames = net
+      .relay("wss://neg.example")
+      .clientMessages()
+      .filter((m) => (m as [string])[0] === "REQ");
+    expect(reqFrames).toHaveLength(100);
     await client.shutdown();
   });
 
