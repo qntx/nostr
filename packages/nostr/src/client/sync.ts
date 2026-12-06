@@ -151,7 +151,9 @@ export async function syncToRelay(
                   ? "publish failed"
                   : first.status === "failed"
                     ? errorMessage(first.error)
-                    : first.message;
+                    : first.status === "skipped"
+                      ? "publish skipped"
+                      : first.message;
             }
           } catch (error) {
             sendFailures[event.id] = errorMessage(error);

@@ -24,6 +24,10 @@ pub enum Error {
     /// busy; the URL was not dialled.
     #[error("the relay pool is full")]
     PoolFull,
+    /// The operation's routed-relay cap was already full; the URL was
+    /// not dialled.
+    #[error("the relay was not dialled: the operation's routed-relay cap was reached")]
+    Skipped,
     /// The relay `CLOSED` a request with a reason (NIP-45 `COUNT`, and
     /// any `auth-required:` that could not be answered).
     #[error("the relay refused the request")]

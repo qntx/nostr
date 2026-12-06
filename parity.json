@@ -606,5 +606,16 @@
     "rust": {
       "tests": ["crates/nk-core/tests/it/core.rs"]
     }
+  },
+  {
+    "id": "gossip.route-cap",
+    "ts": {
+      "module": "packages/nostr/src/gossip/gossip.ts",
+      "tests": ["packages/nostr/tests/vectors/gossip.test.ts"]
+    },
+    "vectors": ["vectors/gossip/route-cap.json"],
+    "rust": {
+      "tests": ["crates/nk/tests/it/gossip.rs"]
+    }
   }
 ]

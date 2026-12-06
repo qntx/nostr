@@ -222,7 +222,7 @@ export type NwcTransport = {
   ) => Promise<
     ReadonlyArray<{
       readonly url: string;
-      readonly status: "ok" | "rejected" | "failed";
+      readonly status: "ok" | "rejected" | "failed" | "skipped";
       readonly message?: string | undefined;
       readonly error?: Error | undefined;
     }>

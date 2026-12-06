@@ -208,7 +208,8 @@ export type PoolPublishResult =
       /** The NIP-01 `<params>` of the OK frame, only when the relay sent one. */
       readonly params?: string | undefined;
     }
-  | { readonly url: string; readonly status: "failed"; readonly error: Error };
+  | { readonly url: string; readonly status: "failed"; readonly error: Error }
+  | { readonly url: string; readonly status: "skipped" };
 
 /** Multi-relay subscribe options: callbacks also receive the normalized relay URL. */
 export type PoolSubscribeOptions = Omit<

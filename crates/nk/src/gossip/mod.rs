@@ -17,7 +17,11 @@ use admission::admit;
 pub(crate) use admission::{Admission, admit_str};
 
 /// Per-event relay-hint cap — matches the TS SDK's per-event hint cap.
-const MAX_HINTS_PER_EVENT: usize = 3;
+pub const MAX_HINTS_PER_EVENT: usize = 3;
+
+/// Distinct gossip-routed relays one operation may select. Caller-configured
+/// relays are never counted or skipped.
+pub const MAX_ROUTED_RELAYS_PER_OPERATION: usize = 32;
 
 /// The `p` tag letter, const-evaluated (`'p'` is always a valid letter).
 pub(crate) const P_TAG: SingleLetterTag = match SingleLetterTag::new('p') {
@@ -126,6 +130,8 @@ pub struct Routing {
     pub per_relay: BTreeMap<RelayUrl, Vec<Filter>>,
     /// Filters nobody claimed — send to fallback relays or drop.
     pub remainder: Vec<Filter>,
+    /// Routed relays skipped after the operation cap, in first-skipped order.
+    pub skipped: Vec<RelayUrl>,
 }
 
 /// `route(..)` errors.
@@ -152,6 +158,7 @@ impl Routing {
         let Self {
             mut per_relay,
             remainder,
+            ..
         } = self;
         if remainder.is_empty() {
             return Ok(per_relay);
@@ -179,6 +186,17 @@ pub struct Gossip {
     routes: LruCache<PublicKey, Routes>,
     max_relays: usize,
     admission: Admission,
+}
+
+/// The publish routing decision for one event.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct PublishRouting {
+    /// Relays to dial, in routing order and capped at
+    /// [`MAX_ROUTED_RELAYS_PER_OPERATION`] distinct gossip-routed relays.
+    pub relays: Vec<RelayUrl>,
+    /// Routed relays not dialled because the operation cap was already full.
+    pub skipped: Vec<RelayUrl>,
 }
 
 impl Gossip {
@@ -303,24 +321,48 @@ impl Gossip {
         }
     }
 
+    /// Whether `url` may join this operation's routed relay set. Already
+    /// chosen relays always remain usable; new ones stop at the operation cap.
+    fn choose_relay(routing: &mut Routing, url: &RelayUrl) -> bool {
+        if routing.per_relay.contains_key(url) {
+            return true;
+        }
+        if routing.per_relay.len() >= MAX_ROUTED_RELAYS_PER_OPERATION {
+            if !routing.skipped.contains(url) {
+                routing.skipped.push(url.clone());
+            }
+            return false;
+        }
+        routing.per_relay.entry(url.clone()).or_default();
+        true
+    }
+
     /// Authors narrowed to their write relays — one filter per relay
     /// carrying every author routed there (relays cap filters per REQ).
     /// Unrouted authors land in a narrowed remainder (the original
     /// filter when nothing routed).
+    #[allow(
+        clippy::excessive_nesting,
+        reason = "the key/relay/cap lattice is clearer as one routing loop"
+    )]
     fn narrow_authors(&mut self, filter: Filter, authors: &[PublicKey], routing: &mut Routing) {
         let mut unrouted: Vec<PublicKey> = Vec::new();
         let mut per_relay: BTreeMap<RelayUrl, Vec<PublicKey>> = BTreeMap::new();
         for &key in authors {
             let relays = self.routes.get(&key).map_or(&[][..], |r| r.write());
-            if relays.is_empty() {
-                unrouted.push(key);
-                continue;
-            }
+            let mut key_routed = false;
             for relay in relays {
+                if !Self::choose_relay(routing, relay.as_url()) {
+                    continue;
+                }
+                key_routed = true;
                 per_relay
                     .entry(relay.as_url().clone())
                     .or_default()
                     .push(key);
+            }
+            if !key_routed {
+                unrouted.push(key);
             }
         }
         let any_routed = !per_relay.is_empty();
@@ -347,6 +389,10 @@ impl Gossip {
     /// `#p` values narrowed to their read relays — one filter per relay
     /// carrying every routed value. Values without routes land in a
     /// narrowed remainder.
+    #[allow(
+        clippy::excessive_nesting,
+        reason = "the key/relay/cap lattice is clearer as one routing loop"
+    )]
     fn narrow_p(&mut self, filter: Filter, values: &[String], routing: &mut Routing) {
         let mut unrouted: Vec<String> = Vec::new();
         let mut per_relay: BTreeMap<RelayUrl, Vec<String>> = BTreeMap::new();
@@ -355,15 +401,19 @@ impl Gossip {
                 .ok()
                 .and_then(|key| self.routes.get(&key).map(Routes::read))
                 .unwrap_or_default();
-            if relays.is_empty() {
-                unrouted.push(value.clone());
-                continue;
-            }
+            let mut value_routed = false;
             for relay in relays {
+                if !Self::choose_relay(routing, relay.as_url()) {
+                    continue;
+                }
+                value_routed = true;
                 per_relay
                     .entry(relay.as_url().clone())
                     .or_default()
                     .push(value.clone());
+            }
+            if !value_routed {
+                unrouted.push(value.clone());
             }
         }
         let any_routed = !per_relay.is_empty();
@@ -391,6 +441,10 @@ impl Gossip {
 
     /// Both authors and `#p`: the whole filter goes to every routed
     /// relay; any unrouted key also makes it the remainder.
+    #[allow(
+        clippy::excessive_nesting,
+        reason = "the key/relay/cap lattice is clearer as one routing loop"
+    )]
     fn broad(
         &mut self,
         filter: Filter,
@@ -402,20 +456,33 @@ impl Gossip {
         let mut any_unrouted = false;
         for &key in authors {
             let hit = self.union_relays(&key);
-            if hit.is_empty() {
+            let mut key_routed = false;
+            for url in hit {
+                if Self::choose_relay(routing, url.as_url()) {
+                    key_routed = true;
+                    relays.insert(url);
+                }
+            }
+            if !key_routed {
                 any_unrouted = true;
             }
-            relays.extend(hit);
         }
         for value in p_hex {
             let hit = PublicKey::from_wire_hex(value)
                 .ok()
                 .map_or_else(Vec::new, |key| self.union_relays(&key));
-            if hit.is_empty() {
+            let mut value_routed = false;
+            for url in hit {
+                if Self::choose_relay(routing, url.as_url()) {
+                    value_routed = true;
+                    relays.insert(url);
+                }
+            }
+            if !value_routed {
                 any_unrouted = true;
             }
-            relays.extend(hit);
         }
+        let no_relays = relays.is_empty();
         for url in relays {
             routing
                 .per_relay
@@ -423,7 +490,7 @@ impl Gossip {
                 .or_default()
                 .push(filter.clone());
         }
-        if any_unrouted {
+        if any_unrouted || no_relays {
             routing.remainder.push(filter);
         }
     }
@@ -440,15 +507,36 @@ impl Gossip {
     /// tag's inbox, then up to 3 admitted `e`/`a` relay hints —
     /// deduplicated, in that order.
     #[must_use]
-    pub fn publish_relays(&mut self, event: &Event) -> Vec<RelayUrl> {
-        let mut out = Vec::new();
+    pub fn publish_relays(&mut self, event: &Event) -> PublishRouting {
+        self.publish_relays_with_exemptions(event, &HashSet::new())
+    }
+
+    /// `publish_relays` with caller-configured relays exempt from the
+    /// cap; exempt relays are still deduplicated into the relay list.
+    pub(crate) fn publish_relays_with_exemptions(
+        &mut self,
+        event: &Event,
+        exempt: &HashSet<RelayUrl>,
+    ) -> PublishRouting {
+        let mut routing = PublishRouting::default();
         let mut seen = HashSet::new();
+        let mut routed_count = 0;
         let mut push = |url: &AdmittedUrl| -> bool {
             let url = url.as_url();
             if !seen.insert(url.clone()) {
                 return false;
             }
-            out.push(url.clone());
+            if exempt.contains(url) {
+                routing.relays.push(url.clone());
+                return true;
+            }
+            if routed_count >= MAX_ROUTED_RELAYS_PER_OPERATION {
+                // `seen` admits each URL here once, so this is its first skip.
+                routing.skipped.push(url.clone());
+                return false;
+            }
+            routed_count += 1;
+            routing.relays.push(url.clone());
             true
         };
         if let Some(r) = self.routes.get(&event.pubkey()) {
@@ -494,7 +582,7 @@ impl Gossip {
                 hints += 1;
             }
         }
-        out
+        routing
     }
 }
 
@@ -743,6 +831,40 @@ mod tests {
     }
 
     #[test]
+    fn route_caps_distinct_relays_per_operation() {
+        let mut g = Gossip::new(GossipOptions::default());
+        let mut authors = Vec::new();
+        for i in 1..=40u8 {
+            let k = keys(i);
+            authors.push(k.public_key());
+            g.ingest(&list_10002(
+                &k,
+                T1,
+                &[&format!("wss://r{i}a"), &format!("wss://r{i}b")],
+                &[],
+            ));
+        }
+        let filter = Filter::new().authors(authors).expect("filter");
+        let routing = g.route(&[filter]);
+        assert_eq!(routing.per_relay.len(), 32);
+        assert_eq!(routing.skipped.len(), 48);
+        assert_eq!(routing.remainder.len(), 1);
+        assert_eq!(
+            routing.remainder[0]
+                .get_authors()
+                .expect("remainder authors")
+                .len(),
+            24
+        );
+        assert!(
+            routing
+                .skipped
+                .iter()
+                .all(|u| u.as_str().starts_with("wss://r"))
+        );
+    }
+
+    #[test]
     fn route_neither_is_remainder() {
         let mut g = Gossip::new(GossipOptions::default());
         let filter = Filter::new().kinds([Kind::new(1)]).expect("filter");
@@ -814,7 +936,7 @@ mod tests {
         );
         let got = g.publish_relays(&ev);
         assert_eq!(
-            got,
+            got.relays,
             vec![
                 url("wss://w1"),
                 url("wss://w2"),
@@ -966,7 +1088,7 @@ mod tests {
         );
         let got = g.publish_relays(&ev);
         assert_eq!(
-            got,
+            got.relays,
             vec![
                 url("wss://w1"),
                 url("wss://r1"),
@@ -976,6 +1098,27 @@ mod tests {
             ],
             "the outbox dup frees a slot for h3"
         );
+    }
+
+    #[test]
+    fn publish_relays_caps_distinct_relays_per_operation() {
+        let author = keys(41);
+        let mut g = Gossip::new(GossipOptions::default());
+        let mut tags = Vec::new();
+        for i in 42..=81u8 {
+            let tagged = keys(i);
+            g.ingest(&list_10002(&tagged, T1, &[], &[&format!("wss://in{i}")]));
+            tags.push(Tag::public_key(tagged.public_key(), None, None));
+        }
+        let ev = sign(
+            &author,
+            EventBuilder::new(Kind::new(1), "cap").tags(tags),
+            T2,
+        );
+        let routing = g.publish_relays(&ev);
+        assert_eq!(routing.relays.len(), 32);
+        assert_eq!(routing.skipped.len(), 8);
+        assert_eq!(routing.skipped[0], url("wss://in74"));
     }
 
     #[test]
@@ -989,12 +1132,12 @@ mod tests {
             T2,
         );
         let mut denied = Gossip::new(GossipOptions::default());
-        assert_eq!(denied.publish_relays(&ev), Vec::<RelayUrl>::new());
+        assert_eq!(denied.publish_relays(&ev).relays, Vec::<RelayUrl>::new());
         let mut allowed = Gossip::new(GossipOptions {
             allow_insecure: true,
             ..GossipOptions::default()
         });
-        assert_eq!(allowed.publish_relays(&ev), vec![url(hint)]);
+        assert_eq!(allowed.publish_relays(&ev).relays, vec![url(hint)]);
     }
 
     #[test]
@@ -1008,12 +1151,12 @@ mod tests {
             T2,
         );
         let mut denied = Gossip::new(GossipOptions::default());
-        assert_eq!(denied.publish_relays(&ev), Vec::<RelayUrl>::new());
+        assert_eq!(denied.publish_relays(&ev).relays, Vec::<RelayUrl>::new());
         let mut allowed = Gossip::new(GossipOptions {
             allow_private_hosts: true,
             ..GossipOptions::default()
         });
-        assert_eq!(allowed.publish_relays(&ev), vec![url(hint)]);
+        assert_eq!(allowed.publish_relays(&ev).relays, vec![url(hint)]);
     }
 
     #[test]

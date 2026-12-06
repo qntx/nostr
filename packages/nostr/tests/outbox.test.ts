@@ -28,6 +28,14 @@ const SK_B = "0000000000000000000000000000000000000000000000000000000000000001";
 
 type ReqFilter = { authors?: string[]; kinds?: number[]; since?: number };
 
+const first = <T>(items: ReadonlyArray<T>): T => {
+  const [item] = items;
+  if (item === undefined) {
+    throw new Error("expected one item");
+  }
+  return item;
+};
+
 async function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -350,6 +358,53 @@ describe("groupAuthorsByOutboxRelay", () => {
     );
     expect([...withoutSlash.keys()][0]).toBe(normalizeURL("wss://d.example"));
     expect([...withoutSlash.keys()]).toStrictEqual(slashed);
+  });
+
+  test("caps gossip-routed relays while discovery fallback remains configured", () => {
+    const gossip = new Gossip();
+    const authors = Array.from({ length: 40 }, (_, i) =>
+      Keys.fromSecretKey((i + 1).toString(16).padStart(64, "0")),
+    );
+    for (const [i, keys] of authors.entries()) {
+      gossip.setRoutes(keys.publicKey, [
+        { url: `wss://r${i}a.example`, marker: "write" },
+        { url: `wss://r${i}b.example`, marker: "write" },
+      ]);
+    }
+
+    const discovery = configuredRelayUrls(["wss://discovery.example"]);
+    const map = groupAuthorsByOutboxRelay(
+      authors.map((keys) => keys.publicKey),
+      gossip,
+      discovery,
+      3,
+    );
+    const discoveryKey = first(discovery);
+    const routedKeys = [...map.keys()].filter((url) => url !== discoveryKey);
+    expect(routedKeys).toHaveLength(32);
+    expect(map.get(discoveryKey)).toHaveLength(24);
+  });
+
+  test("discovery overlap does not consume a routed relay cap slot", () => {
+    const gossip = new Gossip();
+    const authors = Array.from({ length: 34 }, (_, i) =>
+      Keys.fromSecretKey((i + 1).toString(16).padStart(64, "0")),
+    );
+    for (const [i, keys] of authors.entries()) {
+      gossip.setRoutes(keys.publicKey, [{ url: `wss://r${i}.example`, marker: "write" }], 1);
+    }
+
+    const discovery = configuredRelayUrls(["wss://r0.example"]);
+    const map = groupAuthorsByOutboxRelay(
+      authors.map((keys) => keys.publicKey),
+      gossip,
+      discovery,
+      3,
+    );
+    // r0 is configured and exempt: r1..r32 fill the 32 untrusted slots, so only
+    // author33 falls back. The fallback relay is r0 itself, hence two authors there.
+    expect(map.get(first(discovery))).toHaveLength(2);
+    expect([...map.keys()].filter((url) => url !== first(discovery))).toHaveLength(32);
   });
 
   test("empty discovery omits leftover authors", () => {

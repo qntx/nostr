@@ -88,7 +88,7 @@ const sawProgress = (
 ): boolean => received.length > 0 || persisted.includes(id) || decrypts > 0;
 
 const anyResultOk = (w: {
-  results: ReadonlyArray<{ readonly status: "ok" | "rejected" | "failed" }>;
+  results: ReadonlyArray<{ readonly status: "ok" | "rejected" | "failed" | "skipped" }>;
 }): boolean => w.results.some((r) => r.status === "ok");
 
 const firstCallGate = (count: number, gate: Promise<void>): Promise<void> | undefined =>

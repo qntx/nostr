@@ -3,6 +3,8 @@ import type { Event } from "../core/event.ts";
 import type { Filter } from "../core/filter.ts";
 import { formatEventAddress } from "../core/tag.ts";
 import { nowSeconds } from "../core/util.ts";
+import { MAX_ROUTED_RELAYS_PER_OPERATION } from "../nips/relay-admission.ts";
+import type { AdmittedRelayUrl } from "../nips/relay-admission.ts";
 import type { LoaderContext } from "./context.ts";
 import { DataLoader } from "./dataloader.ts";
 
@@ -10,6 +12,8 @@ import { DataLoader } from "./dataloader.ts";
 export type ReplaceableLoadResult = {
   readonly event: Event | undefined;
   readonly fresh: boolean;
+  /** This key's admitted hint relays not dialled because the batch reached the routed-relay cap. */
+  readonly skippedHints: ReadonlyArray<AdmittedRelayUrl>;
 };
 
 /** `default`: fetch when stale or unfetched; `force`: always fetch; `cache-only`: index only. */
@@ -49,10 +53,30 @@ export function createReplaceableLoader(ctx: LoaderContext, kind: number): Repla
   const loader = new DataLoader<Key, ReplaceableLoadResult, string>(
     async (keys) => {
       const authors = [...new Set(keys.map((k) => k.pubkey))];
-      // per-key hints are untrusted: at most MAX_RELAY_HINTS_PER_SOURCE admitted URLs per key
-      const relays = [
-        ...new Set([...keys.flatMap((k) => ctx.dialer.admit(k.hints ?? [])), ...ctx.relays]),
-      ];
+      // Per-key hints are untrusted and capped per source; across one batch at most
+      // MAX_ROUTED_RELAYS_PER_OPERATION distinct hinted relays are dialled. Caller-configured
+      // ctx.relays are added separately and never counted.
+      const chosenHints = new Set<AdmittedRelayUrl>();
+      const configured = new Set<AdmittedRelayUrl>(ctx.relays);
+      const hintPlan = keys.map((k) => {
+        const chosen: AdmittedRelayUrl[] = [];
+        const skippedHints: AdmittedRelayUrl[] = [];
+        for (const url of ctx.dialer.admit(k.hints ?? [])) {
+          if (configured.has(url)) {
+            continue;
+          }
+          if (chosenHints.has(url)) {
+            chosen.push(url);
+          } else if (chosenHints.size < MAX_ROUTED_RELAYS_PER_OPERATION) {
+            chosenHints.add(url);
+            chosen.push(url);
+          } else {
+            skippedHints.push(url);
+          }
+        }
+        return { chosen, skippedHints };
+      });
+      const relays = [...new Set([...hintPlan.flatMap((plan) => plan.chosen), ...ctx.relays])];
       if (relays.length > 0) {
         const filter: Filter = { kinds: [kind], authors };
         await ctx.dialer.fetch(relays, [filter], {
@@ -61,13 +85,13 @@ export function createReplaceableLoader(ctx: LoaderContext, kind: number): Repla
         });
       }
       const now = nowSeconds();
-      return keys.map((k) => {
+      return keys.map((k, index) => {
         const addr = formatEventAddress(kind, k.pubkey, "");
         const event = ctx.index.getByAddress(addr);
         // Record the fetch even when nothing came back: a recent miss must
         // not be retried on every `default` load.
         markFetched(addr, event !== undefined, now);
-        return { event, fresh: true };
+        return { event, fresh: true, skippedHints: hintPlan[index]?.skippedHints ?? [] };
       });
     },
     {
@@ -84,7 +108,7 @@ export function createReplaceableLoader(ctx: LoaderContext, kind: number): Repla
     const current = (): Event | undefined => ctx.index.getByAddress(address);
 
     if (style === "cache-only") {
-      return { event: current(), fresh: false };
+      return { event: current(), fresh: false, skippedHints: [] };
     }
     if (style === "default") {
       const rec = fetchedAt.get(address);
@@ -92,7 +116,7 @@ export function createReplaceableLoader(ctx: LoaderContext, kind: number): Repla
       // A fresh record short-circuits the fetch, unless it was a hit whose
       // winner has since been evicted — that would report a stale miss.
       if (rec !== undefined && ctx.isFresh(rec.at) && (!rec.hit || event !== undefined)) {
-        return { event, fresh: false };
+        return { event, fresh: false, skippedHints: [] };
       }
     }
     return loader.load({ pubkey: pk, hints: opts?.hints });

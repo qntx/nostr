@@ -9,7 +9,7 @@ mod persist;
 mod subscription;
 mod sync;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -21,7 +21,7 @@ use nk_core::{Event, EventBuilder, Filter, Kind, NostrSigner, PublicKey, RelayUr
 use nk_store::EventStore;
 use persist::Persister;
 pub use subscription::ClientSubscription;
-pub use sync::{SyncDirection, SyncOptions, SyncReport};
+pub use sync::{MAX_SYNC_DOWNLOAD, SyncDirection, SyncOptions, SyncReport};
 
 use crate::gossip::{Gossip, GossipOptions, Routes};
 use crate::pool::{PoolFetch, PoolOptions, RelayPool};
@@ -236,13 +236,24 @@ impl Client {
         event: &Event,
     ) -> Result<BTreeMap<RelayUrl, relay::Result<PublishOutcome>>> {
         self.check_open()?;
-        let mut targets = self.gossip().publish_relays(event);
+        let configured: HashSet<RelayUrl> = self.inner.relays.iter().cloned().collect();
+        let routing = self
+            .gossip()
+            .publish_relays_with_exemptions(event, &configured);
+        let skipped = routing.skipped.clone();
+        let mut targets = routing.relays;
         for url in &self.inner.relays {
             if !targets.contains(url) {
                 targets.push(url.clone());
             }
         }
-        self.publish_targets(targets, event).await
+        let mut results = self.publish_targets(targets, event).await?;
+        for url in skipped {
+            if !self.inner.relays.contains(&url) {
+                results.insert(url, Err(relay::Error::Skipped));
+            }
+        }
+        Ok(results)
     }
 
     /// Publishes `event` to the given relays.
@@ -531,7 +542,7 @@ fn explicit_plan<'a>(
 
 /// Deduplicates keeping first-seen order.
 fn dedup(urls: Vec<RelayUrl>) -> Vec<RelayUrl> {
-    let mut seen = std::collections::HashSet::with_capacity(urls.len());
+    let mut seen = HashSet::with_capacity(urls.len());
     let mut out = Vec::with_capacity(urls.len());
     for url in urls {
         if seen.insert(url.clone()) {

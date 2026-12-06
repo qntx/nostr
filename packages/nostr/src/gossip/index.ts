@@ -1,1 +1,1 @@
-export { Gossip, type RoutedFilter, type GossipOptions, type PubkeyRoutes } from "./gossip.ts";
+export { Gossip, type GossipRouting, type GossipOptions, type PubkeyRoutes } from "./gossip.ts";

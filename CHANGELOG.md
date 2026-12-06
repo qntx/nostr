@@ -65,6 +65,9 @@ A `vX.Y.Z` tag runs `publish-npm.yml` (publishing `packages/nostr`, `packages/no
 - TS relay fetches are capped at `DEFAULT_MAX_FETCH_EVENTS` (10,000 distinct events after
   dedupe), configurable with `RelayOptions.maxFetchEvents`; exceeding the cap closes the REQ,
   discards the collection, and rejects with `RelayTooManyEventsError`, matching nk F-09.
+- One operation can be steered to at most `MAX_ROUTED_RELAYS_PER_OPERATION` (32) distinct
+  gossip-routed relays in both languages. Caller-configured relays are never counted or skipped;
+  publish results report skipped relays instead of dialing them.
 - NIP-46 `auth_url` is passed to `onAuthUrl` at most once per request and only as an `https:` URL
   without credentials; anything else is reported through `onError` (audit F8). A
   `nostrconnect://` handshake that times out or aborts while its signer is being built closes
@@ -164,9 +167,14 @@ A `vX.Y.Z` tag runs `publish-npm.yml` (publishing `packages/nostr`, `packages/no
 ### Added
 
 - `admitRelayUrls`, `configuredRelayUrls`, `isPrivateRelayHost`, `AdmittedRelayUrl`,
-  `RelayAdmissionPolicy`, `DEFAULT_RELAY_ADMISSION`, `MAX_RELAY_HINTS_PER_SOURCE`; `Pool.admit`,
-  `Pool.fetchRouted`, `Pool.subscribeRouted`, `RelayDialer`, `AdmittedRoutedJob`,
-  `DEFAULT_MAX_RELAYS`, `PoolOptions.allowPrivateHosts`, `GossipOptions.admission`.
+  `RelayAdmissionPolicy`, `DEFAULT_RELAY_ADMISSION`, `MAX_RELAY_HINTS_PER_SOURCE`,
+  `MAX_ROUTED_RELAYS_PER_OPERATION`; `Pool.admit`, `Pool.fetchRouted`, `Pool.subscribeRouted`,
+  `RelayDialer`, `AdmittedRoutedJob`, `DEFAULT_MAX_RELAYS`, `PoolOptions.allowPrivateHosts`,
+  `GossipOptions.admission`.
+- `DEFAULT_MAX_FETCH_EVENTS`, `RelayOptions.maxFetchEvents`, `RelayTooManyEventsError`,
+  NIP-05 `allowPrivateHosts`, `ReplaceableLoadResult.skippedHints`; nk
+  `gossip::MAX_ROUTED_RELAYS_PER_OPERATION`, `Routing::skipped`, `PublishRouting`, and
+  `relay::Error::Skipped`.
 - `authlimit` event on `Relay` and `Pool`; `MAX_AUTH_SIGNATURES_PER_CONNECTION`,
   `STABLE_CONNECTION_MS`.
 - `NwcCancelledError`; `Nip46SignerOptions.onError`.
@@ -181,6 +189,10 @@ A `vX.Y.Z` tag runs `publish-npm.yml` (publishing `packages/nostr`, `packages/no
 
 ### Changed
 
+- **BREAKING:** TS `Gossip.route` now takes a filter array and returns `GossipRouting`
+  (`perRelay`, `remainder`, `skipped`); `RoutedFilter` is removed. nk `Gossip::publish_relays`
+  returns `PublishRouting` and `Routing` gains `skipped`. `PoolPublishResult` gains the
+  `{ status: "skipped" }` variant for relays not dialed because of the operation cap.
 - **BREAKING:** `MemoryIndexOptions.maxTombstones` and `ReactiveEventStoreOptions.maxTombstones`
   are removed. Tombstone bounding is fixed store policy rather than per-index FIFO configuration.
 - **BREAKING:** TS `SyncSummary` gains the required `expired` field; nk `SyncReport` gains

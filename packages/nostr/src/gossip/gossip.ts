@@ -8,7 +8,11 @@ import { nowSeconds } from "../core/util.ts";
 import { parseDmRelayList } from "../nips/nip17.ts";
 import { parseRelayList } from "../nips/nip65.ts";
 import type { RelayListItem } from "../nips/nip65.ts";
-import { DEFAULT_RELAY_ADMISSION, admitRelayUrls } from "../nips/relay-admission.ts";
+import {
+  DEFAULT_RELAY_ADMISSION,
+  MAX_ROUTED_RELAYS_PER_OPERATION,
+  admitRelayUrls,
+} from "../nips/relay-admission.ts";
 import type { AdmittedRelayUrl, RelayAdmissionPolicy } from "../nips/relay-admission.ts";
 
 /** Relay routing state for one pubkey: NIP-65 outbox/inbox plus NIP-17 DM relays. */
@@ -29,20 +33,43 @@ export type PubkeyRoutes = {
   readonly dmListId?: string | undefined;
 };
 
-/** A filter split by gossip routes: per-relay narrowed filters plus the unrouted remainder. */
-export type RoutedFilter = {
-  /** Admitted url → already-narrowed filter. Empty when nothing routed. */
-  readonly perRelay: ReadonlyMap<AdmittedRelayUrl, Filter>;
+/** Filters split by gossip routes for one operation. */
+export type GossipRouting = {
+  /** Admitted url → already-narrowed filters planned for that relay. */
+  readonly perRelay: ReadonlyMap<AdmittedRelayUrl, Filter[]>;
+  /** Filters nobody claimed — serve them from caller-configured fallback relays. */
+  readonly remainder: Filter[];
   /**
-   * Unrouted work for the caller:
-   *
-   * - No authors and no #p: original filter ("generic")
-   * - Authors/#p all unrouted: original filter ("orphan")
-   * - Mixed: narrowed leftover ("fallback")
-   * - All routed: undefined
+   * Gossip-routed relays skipped because the operation reached `MAX_ROUTED_RELAYS_PER_OPERATION`,
+   * in first-skipped order. Never includes caller-configured fallback relays.
    */
-  readonly remainder?: Filter | undefined;
+  readonly skipped: AdmittedRelayUrl[];
 };
+
+type CapState = {
+  readonly chosen: Set<AdmittedRelayUrl>;
+  readonly skipped: AdmittedRelayUrl[];
+  readonly skippedSeen: Set<AdmittedRelayUrl>;
+};
+
+function capState(): CapState {
+  return { chosen: new Set(), skipped: [], skippedSeen: new Set() };
+}
+
+function choose(cap: CapState, url: AdmittedRelayUrl): boolean {
+  if (cap.chosen.has(url)) {
+    return true;
+  }
+  if (cap.chosen.size >= MAX_ROUTED_RELAYS_PER_OPERATION) {
+    if (!cap.skippedSeen.has(url)) {
+      cap.skippedSeen.add(url);
+      cap.skipped.push(url);
+    }
+    return false;
+  }
+  cap.chosen.add(url);
+  return true;
+}
 
 export type GossipOptions = {
   /**
@@ -237,98 +264,125 @@ export class Gossip {
   }
 
   /**
-   * Route a user-facing filter into per-relay sub-filters plus leftover.
+   * Route user-facing filters into per-relay sub-filters plus leftovers.
    *
-   * - Authors → outbox relays, filter narrowed per relay's authors
+   * - Authors → outbox relays, filters narrowed per relay's authors
    * - #p only → inbox relays of those pubkeys
-   * - Neither / all unrouted → remainder is the original filter
+   * - Neither / all unrouted → remainder carries the original filter
    * - Mixed → remainder is the narrowed leftover; all routed → no remainder
+   *
+   * At most `MAX_ROUTED_RELAYS_PER_OPERATION` distinct routed relays are chosen across the whole
+   * filter list, in filter order, key order, then stored relay order. Further new relays are
+   * reported in `skipped`; keys whose relays were all skipped count as unrouted.
    */
-  route(filter: Filter): RoutedFilter {
-    const f = canonicalizeFilter(filter);
+  route(filters: ReadonlyArray<Filter>): GossipRouting {
+    const cap = capState();
+    const perRelay = new Map<AdmittedRelayUrl, Filter[]>();
+    const remainder: Filter[] = [];
+    for (const input of filters) {
+      this.#routeOne(input, cap, perRelay, remainder);
+    }
+    return { perRelay, remainder, skipped: cap.skipped };
+  }
+
+  #routeOne(
+    input: Filter,
+    cap: CapState,
+    perRelay: Map<AdmittedRelayUrl, Filter[]>,
+    remainder: Filter[],
+  ): void {
+    const f = canonicalizeFilter(input);
     const { authors } = f;
     const pTags = f["#p"];
 
     if (authors === undefined && pTags === undefined) {
-      return { perRelay: new Map(), remainder: f };
+      remainder.push(f);
+      return;
     }
 
     if (authors !== undefined && pTags === undefined) {
-      return this.#breakAuthors(f, [...authors], "write");
+      this.#breakAuthors(f, [...authors], "write", cap, perRelay, remainder);
+      return;
     }
 
     if (pTags !== undefined && authors === undefined) {
       const { authors: _authors, ...base } = f;
-      return this.#breakAuthors(base, [...pTags], "read", (b, pubkeys) => ({
+      this.#breakAuthors(base, [...pTags], "read", cap, perRelay, remainder, (b, pubkeys) => ({
         ...b,
         "#p": pubkeys,
       }));
+      return;
     }
 
     // both authors and #p: send full filter to union of routes
-    const unionKeys = new Set([...(authors ?? []), ...(pTags ?? [])]);
+    const unionKeys = [...new Set([...(authors ?? []), ...(pTags ?? [])])];
     const relays = new Set<AdmittedRelayUrl>();
     let anyUnrouted = false;
     for (const pk of unionKeys) {
       const r = this.#lookup(pk);
       const urls = r ? [...r.write, ...r.read] : [];
-      if (urls.length === 0) {
-        anyUnrouted = true;
-        continue;
-      }
+      let routed = false;
       for (const u of urls) {
-        relays.add(u);
+        if (choose(cap, u)) {
+          relays.add(u);
+          routed = true;
+        }
+      }
+      if (!routed) {
+        anyUnrouted = true;
       }
     }
-    if (relays.size === 0) {
-      return { perRelay: new Map(), remainder: filter };
-    }
-    const map = new Map<AdmittedRelayUrl, Filter>();
     for (const url of relays) {
-      map.set(url, { ...filter });
+      const list = perRelay.get(url) ?? [];
+      list.push({ ...input });
+      perRelay.set(url, list);
     }
-    return anyUnrouted ? { perRelay: map, remainder: filter } : { perRelay: map };
+    if (anyUnrouted || relays.size === 0) {
+      remainder.push(input);
+    }
   }
 
   #breakAuthors(
     filter: Filter,
     pubkeys: string[],
     direction: "read" | "write",
+    cap: CapState,
+    perRelay: Map<AdmittedRelayUrl, Filter[]>,
+    remainder: Filter[],
     narrow: (base: Filter, pubkeys: string[]) => Filter = (base, pks) => ({
       ...base,
       authors: pks,
     }),
-  ): RoutedFilter {
-    const perRelay = new Map<AdmittedRelayUrl, string[]>();
+  ): void {
+    const relayKeys = new Map<AdmittedRelayUrl, string[]>();
     const unrouted: string[] = [];
-    let anyRoute = false;
 
     for (const pk of pubkeys) {
       const routes = this.#lookup(pk);
       const urls = direction === "write" ? routes?.write : routes?.read;
-      if (!urls || urls.length === 0) {
-        unrouted.push(pk);
-        continue;
-      }
-      anyRoute = true;
-      for (const url of urls) {
-        const list = perRelay.get(url) ?? [];
+      let routed = false;
+      for (const url of urls ?? []) {
+        if (!choose(cap, url)) {
+          continue;
+        }
+        routed = true;
+        const list = relayKeys.get(url) ?? [];
         list.push(pk);
-        perRelay.set(url, list);
+        relayKeys.set(url, list);
+      }
+      if (!routed) {
+        unrouted.push(pk);
       }
     }
 
-    if (!anyRoute) {
-      return { perRelay: new Map(), remainder: filter };
+    for (const [url, pks] of relayKeys) {
+      const list = perRelay.get(url) ?? [];
+      list.push(narrow(filter, pks));
+      perRelay.set(url, list);
     }
-
-    const map = new Map<AdmittedRelayUrl, Filter>();
-    for (const [url, pks] of perRelay) {
-      map.set(url, narrow(filter, pks));
+    if (unrouted.length > 0) {
+      remainder.push(relayKeys.size > 0 ? narrow(filter, unrouted) : filter);
     }
-    return unrouted.length > 0
-      ? { perRelay: map, remainder: narrow(filter, unrouted) }
-      : { perRelay: map };
   }
 
   /** Read that refreshes LRU recency. */

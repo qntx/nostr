@@ -51,7 +51,7 @@ export type Nip46Transport = {
     event: Event,
   ) => Promise<
     ReadonlyArray<{
-      readonly status: "ok" | "rejected" | "failed";
+      readonly status: "ok" | "rejected" | "failed" | "skipped";
       readonly message?: string;
       readonly error?: Error;
     }>
