@@ -23,6 +23,17 @@ A `vX.Y.Z` tag runs `publish-npm.yml` (publishing `packages/nostr`, `packages/no
   advertised `nip44_v2`, the client never downgrades to NIP-04 for that wallet again.
 - **I13:** the fake NIP-46 bunker enforces the connection secret, and the fake relay enforces
   NIP-42's ten-minute `created_at` window on AUTH events, so tests exercise real rejection paths.
+- **F6:** NIP-44 conversation keys are now held in a bounded LRU (256 entries per signer) that
+  zero-fills evicted and disposed keys — a remote party can no longer make a signer retain
+  unbounded secret material by messaging it from fresh keys. NIP-59 gift-wrap ephemeral keys are
+  never cached at all (`cache: false`), and a failed decrypt never inserts a key.
+- **I6:** NIP-49 `encrypt` zero-fills the scrypt-derived key on every path, validates the key
+  security byte at runtime, and the NFKC password bytes are zero-filled after the KDF returns or
+  throws.
+- **F15:** the wasm crypto module now exports `nostr_wipe` and every secret-bearing operation
+  (sign, publicKey, ecdhX) wipes its entire scratch region — input copies, outputs, spill — once
+  results are copied out, closing secret-residue retention in linear memory; the native
+  `ecdhX` failure path wipes the output buffer before throwing.
 
 ### Changed
 
@@ -38,6 +49,11 @@ A `vX.Y.Z` tag runs `publish-npm.yml` (publishing `packages/nostr`, `packages/no
 - NIP-46 and NWC error messages no longer interpolate relay-supplied text, connect results, or
   URLs (`connect result…`, `logout result…`, `ping result…`, `request not accepted…`,
   `no relay accepted the wallet request` are now fixed strings).
+- **BREAKING:** `@qntx/nostr-wasm` now requires ABI version 5 — an older `nostr_wasm.wasm`
+  artifact fails to instantiate; consumers loading the wasm bytes themselves must ship the
+  rebuilt artifact from this version.
+- NIP-49 error messages no longer echo the input: a corrupted `ncryptsec` drops its scure
+  `cause` (which quoted the input) and the wrong-prefix error is a fixed string.
 
 ### Added
 
@@ -45,6 +61,8 @@ A `vX.Y.Z` tag runs `publish-npm.yml` (publishing `packages/nostr`, `packages/no
 - `Nip46SignerOptions.onError` for non-fatal protocol violations by the remote signer.
 - `createFakeNip46Signer` options `secret` and `authUrlRepeat`; `AUTH_CREATED_AT_WINDOW_SECONDS`
   in the testing relay core.
+- `Nip44DecryptOptions` (`{ cache?: boolean }`) — the optional third parameter of
+  `NostrSigner.nip44Decrypt` (additive, not breaking); `CONVERSATION_KEY_CACHE_SIZE`.
 
 ### Security
 

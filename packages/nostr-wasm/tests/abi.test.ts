@@ -98,6 +98,7 @@ describe("nostr byte ABI contract", () => {
       nostr_verify: () => 0,
       nostr_verify_serialized: () => 0,
       nostr_sign: () => 0,
+      nostr_wipe: () => {},
       nostr_public_key: () => 0,
       nostr_ecdh_x: () => 0,
     };

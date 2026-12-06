@@ -1,5 +1,5 @@
 /*
- * wasm32 platform layer for the shared C core (ABI version 3 of `nostr_wasm.wasm`).
+ * wasm32 platform layer for the shared C core (ABI version 5 of `nostr_wasm.wasm`).
  *
  * Built freestanding (-nostdlib): the minimal libc surface below is all the vendored
  * libsecp256k1 and this file need. The crypto lives in nostr_core.c; this file owns the
@@ -48,7 +48,7 @@ static _Alignas(16) unsigned char ctx_mem[CTX_MEM_SIZE];
 static nostr_native_secp256k1_context *ctx;
 static int initialized;
 
-__attribute__((export_name("nostr_abi_version"))) int nostr_abi_version(void) { return 4; }
+__attribute__((export_name("nostr_abi_version"))) int nostr_abi_version(void) { return 5; }
 
 /* nostr_init(seed32): create the context once and (re)randomize it with the caller's 32 seed
  * bytes. The seed region is wiped on every path; a second call re-randomizes the same
@@ -92,6 +92,16 @@ __attribute__((export_name("nostr_buffer"))) unsigned char *nostr_buffer(size_t 
     }
   }
   return __heap_base;
+}
+
+/* Wipes `len` caller-region bytes with the non-elidable nostr_core_wipe: the TS ABI layer runs
+ * every secret-bearing op inside one scratch reservation and scrubs the whole region through
+ * this export once the results are copied out. */
+__attribute__((export_name("nostr_wipe"))) void nostr_wipe(unsigned char *ptr, size_t len) {
+  if (ptr == NULL) {
+    return;
+  }
+  nostr_core_wipe(ptr, len);
 }
 
 __attribute__((export_name("nostr_verify"))) int nostr_verify(const unsigned char *id,
