@@ -64,10 +64,10 @@ if (import.meta.main) {
       writeFileSync(path, `${JSON.stringify(pkg, null, 2)}\n`);
     }
 
-    // bun.lock mirrors the workspace versions under `workspaces`; refresh
     // Cargo.lock must record the new workspace version. bumpp runs the
-    // `execute` hook without a shell — `&&` would reach bun as arguments —
-    // so the refresh is spawned here instead of chained in bump.config.ts.
+    // `execute` hook without a shell — `&&` would reach the spawned program
+    // as arguments — so the refresh is spawned here instead of chained in
+    // bump.config.ts.
     const update = spawnSync("cargo", ["update", "--workspace"], { stdio: "inherit" });
     if (update.status !== 0) {
       const why =
@@ -75,6 +75,33 @@ if (import.meta.main) {
       console.error(`sync-versions: cargo update --workspace failed: ${why}`);
       process.exitCode = 1;
     }
+    // fuzz/ is a standalone workspace outside the root lock. Updating only
+    // the internal path packages refreshes their version entries without
+    // revisiting crates.io versions pinned in fuzz/Cargo.lock.
+    const fuzzUpdate = spawnSync(
+      "cargo",
+      [
+        "update",
+        "--manifest-path",
+        "fuzz/Cargo.toml",
+        "-p",
+        "nk",
+        "-p",
+        "nk-core",
+        "-p",
+        "nk-store",
+      ],
+      { stdio: "inherit" },
+    );
+    if (fuzzUpdate.status !== 0) {
+      const why =
+        fuzzUpdate.error === undefined
+          ? `exit code ${String(fuzzUpdate.status)}`
+          : fuzzUpdate.error.message;
+      console.error(`sync-versions: fuzz lock update failed: ${why}`);
+      process.exitCode = 1;
+    }
+    // bun.lock mirrors the workspace versions under `workspaces`; refresh
     // the lockfile without touching dependencies.
     const lock = spawnSync("bun", ["install", "--lockfile-only"], { stdio: "inherit" });
     if (lock.status !== 0) {
