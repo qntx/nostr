@@ -15,7 +15,8 @@ use crate::pool::{PoolEvent, PoolSubscription};
 /// What a decrypted response means to a waiting call.
 pub(crate) enum Reply {
     /// `result == "auth_url"` — the real reply follows under
-    /// `auth_timeout`; `error` carries the URL.
+    /// `auth_timeout`; `error` carries the unvalidated URL string, which
+    /// the RPC waiter validates before honoring.
     AuthUrl(String),
     /// The terminal reply for the request id.
     Response {

@@ -44,11 +44,16 @@ enum Tamper {
 struct BunkerCfg {
     /// Overrides the `connect` reply (default `"ack"`).
     connect_result: Option<String>,
-    /// Answers `auth_url` once for this method, then delays the real
-    /// reply by `auth_delay`.
+    /// Answers `auth_url` for this method, then delays the real reply by
+    /// `auth_delay`.
     auth_url_for: Option<Method>,
-    /// Delay between `auth_url` and the real reply.
+    /// URLs sent as `auth_url` challenges instead of the default single
+    /// valid URL.
+    auth_urls: Vec<String>,
+    /// Delay between `auth_url` replies and the real reply.
     auth_delay: Duration,
+    /// Stop after the `auth_url` replies instead of sending the real reply.
+    auth_then_silent: bool,
     /// Raw `switch_relays` result (default `"null"`).
     switch_result: Option<String>,
     /// This method is answered with `error: "denied"`.
@@ -58,6 +63,8 @@ struct BunkerCfg {
     tamper: Tamper,
     /// Counts `auth_url` replies sent (for assertions).
     auth_sent: Arc<AtomicUsize>,
+    /// Records when each `auth_url` reply send starts.
+    auth_send_times: Arc<Mutex<Vec<std::time::Instant>>>,
 }
 
 /// An in-process bunker: remote-signer keys + the user keys it holds.
@@ -220,21 +227,35 @@ async fn bunker_loop(relays: Vec<RelayUrl>, remote: Keys, user: Keys, cfg: Bunke
             continue;
         }
         if cfg.auth_url_for.as_ref() == Some(&req.method) && auth_used.insert(req.id.clone()) {
-            cfg.auth_sent.fetch_add(1, AOrd::Relaxed);
-            bunker_reply(
-                &pool,
-                &remote,
-                &relay,
-                event.pubkey(),
-                &conversation,
-                Response {
-                    id: req.id.clone(),
-                    result: Some(String::from("auth_url")),
-                    error: Some(String::from("https://auth.example/go")),
-                },
-            )
-            .await;
-            tokio::time::sleep(cfg.auth_delay).await;
+            let urls: Vec<&str> = if cfg.auth_urls.is_empty() {
+                vec!["https://auth.example/go"]
+            } else {
+                cfg.auth_urls.iter().map(String::as_str).collect()
+            };
+            for url in urls {
+                cfg.auth_sent.fetch_add(1, AOrd::Relaxed);
+                cfg.auth_send_times
+                    .lock()
+                    .expect("lock")
+                    .push(std::time::Instant::now());
+                bunker_reply(
+                    &pool,
+                    &remote,
+                    &relay,
+                    event.pubkey(),
+                    &conversation,
+                    Response {
+                        id: req.id.clone(),
+                        result: Some(String::from("auth_url")),
+                        error: Some(String::from(url)),
+                    },
+                )
+                .await;
+                tokio::time::sleep(cfg.auth_delay).await;
+            }
+            if cfg.auth_then_silent {
+                continue;
+            }
         }
         let (result, error) = bunker_answer(&cfg, &req, &user);
         bunker_reply(
@@ -454,6 +475,109 @@ async fn auth_url_extends_the_deadline() {
         .expect("sign after auth_url");
     let urls = seen.lock().expect("lock");
     assert_eq!(urls.as_slice(), ["https://auth.example/go"]);
+}
+
+#[tokio::test]
+async fn auth_url_accepts_the_first_valid_https_only() {
+    let mut mock = MockRelay::start().await.expect("mock");
+    let valid = "https://auth.example/approved";
+    let sent = Arc::new(AtomicUsize::new(0));
+    let b = bunker(
+        &mut [&mut mock],
+        BunkerCfg {
+            auth_url_for: Some(Method::SignEvent),
+            auth_urls: vec![
+                String::from("http://auth.example/insecure"),
+                String::from("javascript:alert(1)"),
+                String::from(valid),
+            ],
+            auth_delay: Duration::ZERO,
+            auth_sent: Arc::clone(&sent),
+            ..BunkerCfg::default()
+        },
+    )
+    .await;
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let seen2 = Arc::clone(&seen);
+    let signer = RemoteSigner::connect(
+        &uri_for(&b, &[&mut mock], ""),
+        keys_n(0xCA),
+        opts(|o| {
+            o.request_timeout = Duration::from_secs(2);
+            o.auth_timeout = Duration::from_secs(2);
+            o.on_auth_url = Some(Arc::new(move |u| {
+                seen2.lock().expect("lock").push(u.to_owned());
+            }));
+        }),
+    )
+    .await
+    .expect("connect");
+    let unsigned = EventBuilder::new(Kind::new(1), "auth me").build(b.user.public_key());
+    signer
+        .sign_event(unsigned)
+        .await
+        .expect("sign after valid auth_url");
+    assert_eq!(sent.load(AOrd::Relaxed), 3);
+    let urls = seen.lock().expect("lock");
+    assert_eq!(urls.as_slice(), [valid]);
+}
+
+#[tokio::test]
+async fn repeated_auth_url_does_not_rearm_the_deadline() {
+    let mut mock = MockRelay::start().await.expect("mock");
+    let valid = "https://auth.example/again";
+    let auth_timeout = Duration::from_millis(600);
+    let sent = Arc::new(AtomicUsize::new(0));
+    let send_times = Arc::new(Mutex::new(Vec::new()));
+    let b = bunker(
+        &mut [&mut mock],
+        BunkerCfg {
+            auth_url_for: Some(Method::SignEvent),
+            auth_urls: vec![String::from(valid), String::from(valid)],
+            auth_delay: Duration::from_millis(400),
+            auth_then_silent: true,
+            auth_sent: Arc::clone(&sent),
+            auth_send_times: Arc::clone(&send_times),
+            ..BunkerCfg::default()
+        },
+    )
+    .await;
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let seen2 = Arc::clone(&seen);
+    let signer = RemoteSigner::connect(
+        &uri_for(&b, &[&mut mock], ""),
+        keys_n(0xCB),
+        opts(|o| {
+            o.request_timeout = Duration::from_millis(300);
+            o.auth_timeout = auth_timeout;
+            o.on_auth_url = Some(Arc::new(move |u| {
+                seen2.lock().expect("lock").push(u.to_owned());
+            }));
+        }),
+    )
+    .await
+    .expect("connect");
+    let unsigned = EventBuilder::new(Kind::new(1), "never signed").build(b.user.public_key());
+    let result = signer.sign_event(unsigned).await;
+    let ended_at = std::time::Instant::now();
+    match result {
+        Err(Nip46Error::Timeout) => {}
+        other => panic!("expected Timeout, got {other:?}"),
+    }
+    assert_eq!(sent.load(AOrd::Relaxed), 2);
+    let second_sent = {
+        let times = send_times.lock().expect("lock");
+        assert_eq!(times.len(), 2);
+        times[1]
+    };
+    let rearmed_deadline = second_sent + auth_timeout;
+    assert!(
+        ended_at < rearmed_deadline,
+        "timeout passed the second auth_url's re-armed deadline by {:?}",
+        ended_at.saturating_duration_since(rearmed_deadline)
+    );
+    let url_count = seen.lock().expect("lock").len();
+    assert_eq!(url_count, 1, "only the first auth_url may be honored");
 }
 
 #[tokio::test]

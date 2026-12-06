@@ -116,15 +116,17 @@ pub type AuthUrlCallback = Arc<dyn Fn(&str) + Send + Sync>;
 pub struct RemoteSignerOptions {
     /// Deadline for one RPC reply.
     pub request_timeout: Duration,
-    /// Deadline after an `auth_url` challenge, and for the
-    /// `nostrconnect://` handshake.
+    /// Deadline after the first valid `auth_url` challenge, and for the
+    /// `nostrconnect://` handshake. Later `auth_url` replies do not move
+    /// the request deadline.
     pub auth_timeout: Duration,
     /// Requested permissions sent with `connect` (`method[:kind]` list).
     pub perms: Vec<String>,
     /// Client metadata sent with `connect`.
     pub metadata: Option<ClientMetadata>,
-    /// Called with the URL when the bunker answers `auth_url` for a
-    /// pending request.
+    /// Called with the first valid `auth_url` challenge for a pending
+    /// request: an `https` URL without credentials. Called at most once
+    /// per request; invalid and repeated challenges are ignored.
     pub on_auth_url: Option<AuthUrlCallback>,
     /// `RelayOptions` for the private pool — `signer` is overwritten
     /// with the client keys.
@@ -220,6 +222,15 @@ pub struct RemoteSigner {
 /// Constant-time secret equality; a length mismatch is false.
 fn secret_eq(left: &str, right: &str) -> bool {
     bool::from(left.as_bytes().ct_eq(right.as_bytes()))
+}
+
+/// An auth challenge the application may open: HTTPS only, with no
+/// credentials embedded in the URL.
+fn valid_auth_url(raw: &str) -> bool {
+    let Ok(url) = url::Url::parse(raw) else {
+        return false;
+    };
+    url.scheme() == "https" && url.username().is_empty() && url.password().is_none()
 }
 
 /// Parses and deduplicates the URI's relay list, keeping order.
@@ -515,8 +526,8 @@ impl RemoteSigner {
 
     /// One RPC round trip: register the reply channel first, then
     /// encrypt, sign, and publish the kind-24133 request on the current
-    /// relays. A reply racing the publish wins; `auth_url` replies move
-    /// the deadline to `auth_timeout`.
+    /// relays. A reply racing the publish wins; the first valid `auth_url`
+    /// moves the deadline to `auth_timeout` once.
     async fn rpc(&self, request: impl FnOnce(String) -> Request) -> Result<String> {
         let inner = &*self.inner;
         if inner.closed.load(Ordering::Relaxed) {
@@ -550,6 +561,7 @@ impl RemoteSigner {
             .clone();
         let mut publish = std::pin::pin!(inner.pool.publish(&relays, &event).fuse());
         let mut deadline = Instant::now() + inner.options.request_timeout;
+        let mut auth_url_honored = false;
         let result = loop {
             tokio::select! {
                 out = &mut publish => {
@@ -560,12 +572,17 @@ impl RemoteSigner {
                 }
                 reply = rx.recv() => match reply {
                     Some(rpc::Reply::AuthUrl(url)) => {
-                        if !url.is_empty()
-                            && let Some(callback) = &inner.options.on_auth_url
-                        {
-                            callback(&url);
+                        if auth_url_honored {
+                            debug!("ignoring repeated nip46 auth_url");
+                        } else if valid_auth_url(&url) {
+                            if let Some(callback) = &inner.options.on_auth_url {
+                                callback(&url);
+                            }
+                            deadline = Instant::now() + inner.options.auth_timeout;
+                            auth_url_honored = true;
+                        } else {
+                            debug!("ignoring invalid nip46 auth_url");
                         }
-                        deadline = Instant::now() + inner.options.auth_timeout;
                     }
                     Some(rpc::Reply::Response { result, error }) => {
                         break match (result, error) {
