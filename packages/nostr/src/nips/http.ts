@@ -21,7 +21,13 @@ export const MAX_BLOB_BYTES = 16_777_216;
 /** Cap for server-supplied text carried on errors (e.g. the Blossom `x-reason` header). */
 export const MAX_SERVER_TEXT_CHARS = 256;
 
-export type HttpErrorCode = "timeout" | "too-large" | "bad-status" | "bad-content" | "network";
+export type HttpErrorCode =
+  | "timeout"
+  | "too-large"
+  | "bad-status"
+  | "bad-content"
+  | "network"
+  | "private-host";
 
 /**
  * Bounded-context HTTP failure. The message is a fixed string per {@link HttpError.code}: it never
@@ -48,7 +54,9 @@ export class HttpError extends NostrError {
             ? `HTTP status ${opts?.status ?? "unknown"}`
             : code === "bad-content"
               ? "HTTP response content is invalid"
-              : "HTTP request failed",
+              : code === "private-host"
+                ? "HTTP host is private"
+                : "HTTP request failed",
     );
     this.code = code;
     this.status = opts?.status;

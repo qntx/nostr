@@ -198,6 +198,35 @@ describe("nip05 query", () => {
     };
   }
 
+  test("private domains fail before any fetch unless explicitly allowed", async () => {
+    let calls = 0;
+    const fetchImpl: Nip05Fetch = async () => {
+      calls += 1;
+      await Promise.resolve();
+      return jsonResponse(200, { names: { alice: PK } });
+    };
+    await expect(queryNip05Document("alice@127.0.0.1", { fetch: fetchImpl })).rejects.toMatchObject(
+      {
+        name: "HttpError",
+        code: "private-host",
+      },
+    );
+    await expect(queryProfile("alice@printer.local", { fetch: fetchImpl })).rejects.toMatchObject({
+      code: "private-host",
+    });
+    await expect(verifyNip05(PK, "alice@127.0.0.1", { fetch: fetchImpl })).rejects.toMatchObject({
+      code: "private-host",
+    });
+    expect(calls).toBe(0);
+
+    const allowed = await queryNip05Document("alice@127.0.0.1", {
+      fetch: fetchImpl,
+      allowPrivateHosts: true,
+    });
+    expect(allowed?.doc.names["alice"]).toBe(PK);
+    expect(calls).toBe(1);
+  });
+
   test("queryProfile resolves names and relays", async () => {
     const fetchImpl = mockFetch({
       "https://fiatjaf.com/.well-known/nostr.json?name=_": {
