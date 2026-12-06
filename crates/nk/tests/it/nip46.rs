@@ -499,7 +499,10 @@ async fn switch_relays_moves_the_listener() {
     let signer = RemoteSigner::connect(
         &uri_for(&b, &[&mut mock_a], ""),
         keys_n(0xCA),
-        RemoteSignerOptions::default(),
+        opts(|o| {
+            o.allow_insecure = true;
+            o.allow_private_hosts = true;
+        }),
     )
     .await
     .expect("connect");
@@ -512,6 +515,35 @@ async fn switch_relays_moves_the_listener() {
             .is_some(),
         "no RPC frame on mock B"
     );
+}
+
+#[tokio::test]
+async fn switch_relays_private_reply_is_ignored_under_default_options() {
+    let mut mock_a = MockRelay::start().await.expect("a");
+    let mut mock_b = MockRelay::start().await.expect("b");
+    let b_url = mock_b.url();
+    let b = bunker(
+        &mut [&mut mock_a, &mut mock_b],
+        BunkerCfg {
+            switch_result: Some(format!(r#"["{b_url}"]"#)),
+            ..BunkerCfg::default()
+        },
+    )
+    .await;
+    let signer = RemoteSigner::connect(
+        &uri_for(&b, &[&mut mock_a], ""),
+        keys_n(0xCB),
+        RemoteSignerOptions::default(),
+    )
+    .await
+    .expect("connect");
+    assert_eq!(signer.bunker_uri().relays, [mock_a.url().to_string()]);
+    assert!(matches!(
+        signer.switch_relays().await,
+        Err(Nip46Error::NoRelays)
+    ));
+    assert_eq!(signer.bunker_uri().relays, [mock_a.url().to_string()]);
+    signer.ping().await.expect("rpc still works");
 }
 
 #[tokio::test]
@@ -672,6 +704,7 @@ async fn client_sends_dm_through_remote_signer() {
         let arc: Arc<dyn NostrSigner> = Arc::new(signer.clone());
         o.signer = Some(arc);
         o.gossip.allow_insecure = true;
+        o.gossip.allow_private_hosts = true;
         Client::new(o)
     };
     let bob = keys_n(0xD2);
@@ -679,6 +712,7 @@ async fn client_sends_dm_through_remote_signer() {
         let mut o = ClientOptions::default();
         o.signer = Some(Arc::new(bob.clone()));
         o.gossip.allow_insecure = true;
+        o.gossip.allow_private_hosts = true;
         Client::new(o)
     };
     // Route alice's and bob's DMs through the two mocks.

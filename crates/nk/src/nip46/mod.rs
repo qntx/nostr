@@ -32,7 +32,7 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use tracing::debug;
 
-use crate::gossip::P_TAG;
+use crate::gossip::{Admission, P_TAG, admit_str};
 use crate::pool::{PoolEvent, RelayPool};
 use crate::relay::{self, PublishOutcome, RelayOptions};
 
@@ -47,7 +47,7 @@ pub enum Error {
     /// The URI lists no relays.
     #[error("the URI lists no relays")]
     NoRelays,
-    /// A relay URL in the URI (or a `switch_relays` reply) is invalid.
+    /// A relay URL in the caller-supplied URI is invalid.
     #[error("invalid relay URL")]
     InvalidRelayUrl(#[source] nk_core::url::Error),
     /// The client keys do not match the `nostrconnect://` URI.
@@ -127,6 +127,16 @@ pub struct RemoteSignerOptions {
     /// `RelayOptions` for the private pool — `signer` is overwritten
     /// with the client keys.
     pub relay: RelayOptions,
+    /// Admit plain `ws://` URLs from `switch_relays` replies. Same
+    /// meaning as [`crate::gossip::GossipOptions::allow_insecure`]; the
+    /// caller-supplied bunker/nostrconnect URI relays are trusted and
+    /// stay unfiltered.
+    pub allow_insecure: bool,
+    /// Admit private-host URLs from `switch_relays` replies. Same
+    /// meaning as [`crate::gossip::GossipOptions::allow_private_hosts`];
+    /// the caller-supplied bunker/nostrconnect URI relays are trusted
+    /// and stay unfiltered.
+    pub allow_private_hosts: bool,
 }
 
 impl Default for RemoteSignerOptions {
@@ -138,6 +148,8 @@ impl Default for RemoteSignerOptions {
             metadata: None,
             on_auth_url: None,
             relay: RelayOptions::default(),
+            allow_insecure: false,
+            allow_private_hosts: false,
         }
     }
 }
@@ -151,6 +163,8 @@ impl fmt::Debug for RemoteSignerOptions {
             .field("metadata", &self.metadata)
             .field("on_auth_url", &self.on_auth_url.as_ref().map(|_| ".."))
             .field("relay", &self.relay)
+            .field("allow_insecure", &self.allow_insecure)
+            .field("allow_private_hosts", &self.allow_private_hosts)
             .finish()
     }
 }
@@ -659,15 +673,30 @@ impl RemoteSigner {
     ///
     /// # Errors
     ///
-    /// [`Error::Codec`] on a malformed result; [`Error::NoRelays`] on an
-    /// empty list; [`Error::InvalidRelayUrl`] on a bad URL; the RPC
-    /// errors.
+    /// [`Error::Codec`] on a malformed result; [`Error::NoRelays`] when
+    /// no admissible relay remains; the RPC errors. Invalid or
+    /// inadmissible reply URLs are dropped.
     pub async fn switch_relays(&self) -> Result<Option<Vec<RelayUrl>>> {
         let result = self.rpc(call(Method::SwitchRelays, Vec::new())).await?;
         let Some(raw) = parse_switch_relays(&result).map_err(Error::Codec)? else {
             return Ok(None);
         };
-        let new_relays = parse_relays(&raw)?;
+        let policy = Admission {
+            allow_insecure: self.inner.options.allow_insecure,
+            allow_private_hosts: self.inner.options.allow_private_hosts,
+        };
+        let mut seen = HashSet::with_capacity(raw.len());
+        let new_relays: Vec<RelayUrl> = raw
+            .iter()
+            .filter_map(|url| admit_str(url, policy))
+            .filter_map(|url| {
+                let url = url.into_url();
+                seen.insert(url.clone()).then_some(url)
+            })
+            .collect();
+        if new_relays.is_empty() {
+            return Err(Error::NoRelays);
+        }
         // The new listener goes up before the old one drops — no reply
         // window is left uncovered.
         let handle = spawn_listener(

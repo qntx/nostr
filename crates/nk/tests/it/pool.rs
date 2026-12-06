@@ -508,6 +508,7 @@ async fn gossip_route_drives_routed_fetch() {
     let mut g = Gossip::new({
         let mut o = GossipOptions::default();
         o.allow_insecure = true;
+        o.allow_private_hosts = true;
         o
     });
     assert!(g.ingest(&list));

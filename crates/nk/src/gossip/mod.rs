@@ -10,6 +10,15 @@ use nk_core::nips::nip17::DmRelayList;
 use nk_core::nips::nip65::RelayList;
 use nk_core::{Event, EventId, Filter, Kind, PublicKey, RelayUrl, SingleLetterTag, Timestamp};
 
+pub(crate) mod admission;
+
+pub use admission::AdmittedUrl;
+use admission::admit;
+pub(crate) use admission::{Admission, admit_str};
+
+/// Per-event relay-hint cap — matches the TS SDK's per-event hint cap.
+const MAX_HINTS_PER_EVENT: usize = 3;
+
 /// The `p` tag letter, const-evaluated (`'p'` is always a valid letter).
 pub(crate) const P_TAG: SingleLetterTag = match SingleLetterTag::new('p') {
     Some(t) => t,
@@ -35,6 +44,11 @@ pub struct GossipOptions {
     /// (except `.onion`) is dropped before dedupe — the key falls back
     /// to the caller's own relays. TS `isInsecureRelayUrl`.
     pub allow_insecure: bool,
+    /// Keep relays on loopback, private, link-local, or local-resolution
+    /// hosts (`localhost`, `*.localhost`, `*.local`). Default `false`:
+    /// gossip-sourced relays are untrusted, so they must not steer the
+    /// client at local networks.
+    pub allow_private_hosts: bool,
 }
 
 impl Default for GossipOptions {
@@ -43,6 +57,7 @@ impl Default for GossipOptions {
             max_pubkeys: 10_000,
             max_relays_per_pubkey: 4,
             allow_insecure: false,
+            allow_private_hosts: false,
         }
     }
 }
@@ -75,29 +90,29 @@ impl Ord for Version {
 /// 10050 DM list, each with its own version.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Routes {
-    write: Vec<RelayUrl>,
-    read: Vec<RelayUrl>,
-    dm: Vec<RelayUrl>,
+    write: Vec<AdmittedUrl>,
+    read: Vec<AdmittedUrl>,
+    dm: Vec<AdmittedUrl>,
     relay_list: Option<Version>,
     dm_list: Option<Version>,
 }
 
 impl Routes {
-    /// Where this pubkey publishes (their outbox).
+    /// Where this pubkey publishes (their outbox); every URL passed gossip admission.
     #[must_use]
-    pub fn write(&self) -> &[RelayUrl] {
+    pub fn write(&self) -> &[AdmittedUrl] {
         &self.write
     }
 
-    /// Where this pubkey reads (their inbox).
+    /// Where this pubkey reads (their inbox); every URL passed gossip admission.
     #[must_use]
-    pub fn read(&self) -> &[RelayUrl] {
+    pub fn read(&self) -> &[AdmittedUrl] {
         &self.read
     }
 
-    /// Where this pubkey receives DMs (kind 10050).
+    /// Where this pubkey receives DMs (kind 10050); every URL passed gossip admission.
     #[must_use]
-    pub fn dm(&self) -> &[RelayUrl] {
+    pub fn dm(&self) -> &[AdmittedUrl] {
         &self.dm
     }
 }
@@ -163,7 +178,7 @@ impl Routing {
 pub struct Gossip {
     routes: LruCache<PublicKey, Routes>,
     max_relays: usize,
-    allow_insecure: bool,
+    admission: Admission,
 }
 
 impl Gossip {
@@ -174,11 +189,15 @@ impl Gossip {
             max_pubkeys,
             max_relays_per_pubkey,
             allow_insecure,
+            allow_private_hosts,
         } = options;
         Self {
             routes: LruCache::new(max_pubkeys),
             max_relays: max_relays_per_pubkey,
-            allow_insecure,
+            admission: Admission {
+                allow_insecure,
+                allow_private_hosts,
+            },
         }
     }
 
@@ -193,8 +212,8 @@ impl Gossip {
             id: event.id(),
         };
         let pubkey = event.pubkey();
-        let allow = self.allow_insecure;
-        let keep = move |u: &&RelayUrl| allow || secure(u);
+        let admission = self.admission;
+        let keep = move |u: &RelayUrl| admit(u, admission);
         // Version check and parse come before any write: inserting into a
         // full LRU evicts, so only a winning, parseable list may touch it.
         let stored = self.routes.peek(&pubkey);
@@ -207,8 +226,8 @@ impl Gossip {
                     return false;
                 };
                 let routes = self.routes.entry(pubkey).or_insert_with(Routes::default);
-                routes.write = take(list.write().filter(keep).cloned(), self.max_relays);
-                routes.read = take(list.read().filter(keep).cloned(), self.max_relays);
+                routes.write = take(list.write().filter_map(keep), self.max_relays);
+                routes.read = take(list.read().filter_map(keep), self.max_relays);
                 routes.relay_list = Some(version);
                 true
             }
@@ -220,7 +239,7 @@ impl Gossip {
                     return false;
                 };
                 let routes = self.routes.entry(pubkey).or_insert_with(Routes::default);
-                routes.dm = take(list.relays().iter().filter(keep).cloned(), self.max_relays);
+                routes.dm = take(list.relays().iter().filter_map(keep), self.max_relays);
                 routes.dm_list = Some(version);
                 true
             }
@@ -298,7 +317,10 @@ impl Gossip {
                 continue;
             }
             for relay in relays {
-                per_relay.entry(relay.clone()).or_default().push(key);
+                per_relay
+                    .entry(relay.as_url().clone())
+                    .or_default()
+                    .push(key);
             }
         }
         let any_routed = !per_relay.is_empty();
@@ -339,7 +361,7 @@ impl Gossip {
             }
             for relay in relays {
                 per_relay
-                    .entry(relay.clone())
+                    .entry(relay.as_url().clone())
                     .or_default()
                     .push(value.clone());
             }
@@ -397,7 +419,7 @@ impl Gossip {
         for url in relays {
             routing
                 .per_relay
-                .entry(url)
+                .entry(url.as_url().clone())
                 .or_default()
                 .push(filter.clone());
         }
@@ -407,7 +429,7 @@ impl Gossip {
     }
 
     /// Write + read relays for `key` (empty when unrouted).
-    fn union_relays(&mut self, key: &PublicKey) -> Vec<RelayUrl> {
+    fn union_relays(&mut self, key: &PublicKey) -> Vec<AdmittedUrl> {
         self.routes
             .get(key)
             .map(|r| r.write.iter().chain(r.read.iter()).cloned().collect())
@@ -415,13 +437,14 @@ impl Gossip {
     }
 
     /// The relays to publish `event` to: the author's outbox, each `p`
-    /// tag's inbox, then up to 5 `e`/`a` relay hints — deduplicated, in
-    /// that order.
+    /// tag's inbox, then up to 3 admitted `e`/`a` relay hints —
+    /// deduplicated, in that order.
     #[must_use]
     pub fn publish_relays(&mut self, event: &Event) -> Vec<RelayUrl> {
         let mut out = Vec::new();
         let mut seen = HashSet::new();
-        let mut push = |url: &RelayUrl| -> bool {
+        let mut push = |url: &AdmittedUrl| -> bool {
+            let url = url.as_url();
             if !seen.insert(url.clone()) {
                 return false;
             }
@@ -452,7 +475,7 @@ impl Gossip {
         }
         let mut hints = 0;
         for tag in event.tags() {
-            if hints >= 5 {
+            if hints >= MAX_HINTS_PER_EVENT {
                 break;
             }
             if !matches!(tag.name(), "e" | "a") {
@@ -462,7 +485,7 @@ impl Gossip {
             let Some(hint) = items.get(2) else {
                 continue;
             };
-            let Ok(url) = RelayUrl::parse(hint) else {
+            let Some(url) = admit_str(hint, self.admission) else {
                 continue;
             };
             // A hint counts only when it adds a new URL — duplicates of
@@ -475,24 +498,9 @@ impl Gossip {
     }
 }
 
-/// Insecure means `ws://` on a non-`.onion` host — the TS
-/// `isInsecureRelayUrl` rule (every `RelayUrl` normalizes to `ws://` or
-/// `wss://`, so only `ws` needs the check).
-fn secure(url: &RelayUrl) -> bool {
-    if !url.as_str().starts_with("ws://") {
-        return true;
-    }
-    let Ok(parsed) = url::Url::parse(url.as_str()) else {
-        return true;
-    };
-    parsed
-        .host_str()
-        .is_some_and(|host| host.to_ascii_lowercase().ends_with(".onion"))
-}
-
 /// First `n` unique relays in list order — dedup before truncation so
 /// duplicates can't burn slots.
-fn take(iter: impl Iterator<Item = RelayUrl>, n: usize) -> Vec<RelayUrl> {
+fn take(iter: impl Iterator<Item = AdmittedUrl>, n: usize) -> Vec<AdmittedUrl> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
     for url in iter {
@@ -543,6 +551,12 @@ mod tests {
         RelayUrl::parse(s).expect("url")
     }
 
+    fn assert_urls(actual: &[AdmittedUrl], expected: &[&str]) {
+        let got: Vec<RelayUrl> = actual.iter().map(|u| u.as_url().clone()).collect();
+        let want: Vec<RelayUrl> = expected.iter().map(|s| url(s)).collect();
+        assert_eq!(got, want);
+    }
+
     /// A kind-10002 signed by `k` with `(write_urls, read_urls)`.
     fn list_10002(k: &Keys, at: Timestamp, write: &[&str], read: &[&str]) -> Event {
         let items: Vec<RelayListItem> = write
@@ -582,9 +596,9 @@ mod tests {
         )));
         assert!(g.ingest(&list_10050(&k, T1, &["wss://d1"])));
         let r = g.routes(&k.public_key()).expect("routes");
-        assert_eq!(r.write(), &[url("wss://w1"), url("wss://w2")]);
-        assert_eq!(r.read(), &[url("wss://r1")]);
-        assert_eq!(r.dm(), &[url("wss://d1")]);
+        assert_urls(r.write(), &["wss://w1", "wss://w2"]);
+        assert_urls(r.read(), &["wss://r1"]);
+        assert_urls(r.dm(), &["wss://d1"]);
     }
 
     #[test]
@@ -594,9 +608,9 @@ mod tests {
         assert!(g.ingest(&list_10002(&k, T2, &["wss://new"], &[])));
         // Older list loses.
         assert!(!g.ingest(&list_10002(&k, T1, &["wss://old"], &[])));
-        assert_eq!(
+        assert_urls(
             g.routes(&k.public_key()).expect("routes").write(),
-            &[url("wss://new")]
+            &["wss://new"],
         );
     }
 
@@ -623,9 +637,9 @@ mod tests {
         assert!(g.ingest(&list_10002(&k, T1, &["wss://w1"], &["wss://r1"])));
         assert!(g.ingest(&list_10050(&k, T1, &["wss://d1"])));
         let r = g.routes(&k.public_key()).expect("routes");
-        assert_eq!(r.write(), &[url("wss://w1")]);
-        assert_eq!(r.read(), &[url("wss://r1")]);
-        assert_eq!(r.dm(), &[url("wss://d1")]);
+        assert_urls(r.write(), &["wss://w1"]);
+        assert_urls(r.read(), &["wss://r1"]);
+        assert_urls(r.dm(), &["wss://d1"]);
     }
 
     #[test]
@@ -635,6 +649,7 @@ mod tests {
             max_pubkeys: 10,
             max_relays_per_pubkey: 2,
             allow_insecure: false,
+            allow_private_hosts: false,
         });
         assert!(g.ingest(&list_10002(
             &k,
@@ -642,9 +657,9 @@ mod tests {
             &["wss://a", "wss://b", "wss://c", "wss://d"],
             &[],
         )));
-        assert_eq!(
+        assert_urls(
             g.routes(&k.public_key()).expect("routes").write(),
-            &[url("wss://a"), url("wss://b")]
+            &["wss://a", "wss://b"],
         );
     }
 
@@ -784,7 +799,7 @@ mod tests {
         let mut g = Gossip::new(GossipOptions::default());
         g.ingest(&list_10002(&author, T1, &["wss://w1", "wss://w2"], &[]));
         g.ingest(&list_10002(&pkey, T1, &[], &["wss://r1"]));
-        // 6 hints — only the first 5 count.
+        // 6 hints — only the first 3 count.
         let mut tags = vec![Tag::public_key(pkey.public_key(), None, None)];
         for i in 1..=6 {
             tags.push(Tag::custom(
@@ -807,10 +822,8 @@ mod tests {
                 url("wss://h1"),
                 url("wss://h2"),
                 url("wss://h3"),
-                url("wss://h4"),
-                url("wss://h5"),
             ],
-            "author outbox, p inbox, 5 hints"
+            "author outbox, p inbox, 3 hints"
         );
     }
 
@@ -818,7 +831,7 @@ mod tests {
     fn insecure_ws_url_is_dropped() {
         let k = keys(26);
         let mut g = Gossip::new(GossipOptions::default());
-        assert!(g.ingest(&list_10002(&k, T1, &["ws://127.0.0.1:7777"], &[])));
+        assert!(g.ingest(&list_10002(&k, T1, &["ws://198.51.100.7:7777"], &[])));
         let r = g.routes(&k.public_key()).expect("routes");
         assert!(r.write().is_empty(), "ws:// dropped -> empty routes");
         let routing = g.route(&[Filter::new().authors([k.public_key()]).expect("filter")]);
@@ -831,9 +844,9 @@ mod tests {
         let k = keys(27);
         let mut g = Gossip::new(GossipOptions::default());
         assert!(g.ingest(&list_10002(&k, T1, &["ws://abcdefghij.onion"], &[])));
-        assert_eq!(
+        assert_urls(
             g.routes(&k.public_key()).expect("routes").write(),
-            &[url("ws://abcdefghij.onion")]
+            &["ws://abcdefghij.onion"],
         );
     }
 
@@ -844,10 +857,10 @@ mod tests {
             allow_insecure: true,
             ..GossipOptions::default()
         });
-        assert!(g.ingest(&list_10002(&k, T1, &["ws://127.0.0.1:7777"], &[])));
-        assert_eq!(
+        assert!(g.ingest(&list_10002(&k, T1, &["ws://198.51.100.7:7777"], &[])));
+        assert_urls(
             g.routes(&k.public_key()).expect("routes").write(),
-            &[url("ws://127.0.0.1:7777")]
+            &["ws://198.51.100.7:7777"],
         );
     }
 
@@ -872,6 +885,7 @@ mod tests {
             max_pubkeys: 2,
             max_relays_per_pubkey: 4,
             allow_insecure: true,
+            allow_private_hosts: false,
         });
         g.ingest(&list_10002(&k, T1, &["wss://keep"], &[]));
         for i in 26..126u8 {
@@ -880,9 +894,9 @@ mod tests {
             assert!(!g.ingest(&noise));
         }
         assert_eq!(g.len(), 1, "only the list entry survives");
-        assert_eq!(
+        assert_urls(
             g.routes(&k.public_key()).expect("routes").write(),
-            &[url("wss://keep")]
+            &["wss://keep"],
         );
     }
 
@@ -913,6 +927,7 @@ mod tests {
             max_pubkeys: 10,
             max_relays_per_pubkey: 3,
             allow_insecure: false,
+            allow_private_hosts: false,
         });
         // With truncate-first: [a,a,b] -> dedup [a,b]. Dedup-first: [a,b,c].
         assert!(g.ingest(&list_10002(
@@ -921,10 +936,9 @@ mod tests {
             &["wss://a", "wss://a", "wss://b", "wss://c"],
             &[],
         )));
-        assert_eq!(
+        assert_urls(
             g.routes(&k.public_key()).expect("routes").write(),
-            &[url("wss://a"), url("wss://b"), url("wss://c")],
-            "c reclaims the slot the duplicate burned"
+            &["wss://a", "wss://b", "wss://c"],
         );
     }
 
@@ -935,10 +949,11 @@ mod tests {
         let mut g = Gossip::new(GossipOptions::default());
         g.ingest(&list_10002(&author, T1, &["wss://w1"], &[]));
         g.ingest(&list_10002(&pkey, T1, &[], &["wss://r1"]));
-        // 6 hint tags but hint #1 duplicates the outbox — 5 unique remain.
+        // The first hint duplicates the outbox and does not count, so
+        // h3 still fits under the 3-hint cap.
         let mut tags = vec![Tag::public_key(pkey.public_key(), None, None)];
         tags.push(Tag::custom("e", ["00".repeat(32), "wss://w1".to_owned()]));
-        for i in 1..=5 {
+        for i in 1..=4 {
             tags.push(Tag::custom(
                 "e",
                 [format!("{i:064}"), format!("wss://h{i}")],
@@ -958,10 +973,68 @@ mod tests {
                 url("wss://h1"),
                 url("wss://h2"),
                 url("wss://h3"),
-                url("wss://h4"),
-                url("wss://h5"),
             ],
-            "the outbox dup frees a slot for h5"
+            "the outbox dup frees a slot for h3"
+        );
+    }
+
+    #[test]
+    fn publish_hint_insecure_ws_requires_allow_insecure() {
+        let author = keys(29);
+        let hint = "ws://198.51.100.7:7777";
+        let ev = sign(
+            &author,
+            EventBuilder::new(Kind::new(1), "post")
+                .tags([Tag::custom("e", ["ab".repeat(32), hint.to_owned()])]),
+            T2,
+        );
+        let mut denied = Gossip::new(GossipOptions::default());
+        assert_eq!(denied.publish_relays(&ev), Vec::<RelayUrl>::new());
+        let mut allowed = Gossip::new(GossipOptions {
+            allow_insecure: true,
+            ..GossipOptions::default()
+        });
+        assert_eq!(allowed.publish_relays(&ev), vec![url(hint)]);
+    }
+
+    #[test]
+    fn publish_hint_private_host_requires_allow_private_hosts() {
+        let author = keys(30);
+        let hint = "wss://192.168.1.10";
+        let ev = sign(
+            &author,
+            EventBuilder::new(Kind::new(1), "post")
+                .tags([Tag::custom("e", ["cd".repeat(32), hint.to_owned()])]),
+            T2,
+        );
+        let mut denied = Gossip::new(GossipOptions::default());
+        assert_eq!(denied.publish_relays(&ev), Vec::<RelayUrl>::new());
+        let mut allowed = Gossip::new(GossipOptions {
+            allow_private_hosts: true,
+            ..GossipOptions::default()
+        });
+        assert_eq!(allowed.publish_relays(&ev), vec![url(hint)]);
+    }
+
+    #[test]
+    fn ingest_private_host_requires_allow_private_hosts() {
+        let k = keys(31);
+        let list = list_10002(&k, T1, &["wss://192.168.1.10"], &[]);
+        let mut denied = Gossip::new(GossipOptions::default());
+        assert!(denied.ingest(&list));
+        let empty: &[AdmittedUrl] = &[];
+        assert_eq!(
+            denied.routes(&k.public_key()).expect("routes").write(),
+            empty
+        );
+        let mut allowed = Gossip::new(GossipOptions {
+            allow_private_hosts: true,
+            ..GossipOptions::default()
+        });
+        assert!(allowed.ingest(&list));
+        assert_urls(
+            allowed.routes(&k.public_key()).expect("routes").write(),
+            &["wss://192.168.1.10"],
         );
     }
 }

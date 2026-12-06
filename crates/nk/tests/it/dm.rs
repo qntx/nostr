@@ -19,11 +19,16 @@ fn keys(n: u8) -> Keys {
     Keys::new(SecretKey::from_bytes([n; 32]).expect("key"))
 }
 
+fn admitted(urls: &[nk::gossip::AdmittedUrl]) -> Vec<RelayUrl> {
+    urls.iter().map(|u| u.as_url().clone()).collect()
+}
+
 fn dm_client(k: &Keys, defaults: Vec<RelayUrl>) -> Client {
     let mut options = ClientOptions::default();
     options.relays = defaults;
     options.signer = Some(Arc::new(k.clone()));
     options.gossip.allow_insecure = true;
+    options.gossip.allow_private_hosts = true;
     Client::new(options)
 }
 
@@ -58,7 +63,7 @@ async fn set_dm_relays_publishes_and_routes() {
         "{out:?}"
     );
     assert_eq!(
-        client.routes(&alice.public_key()).expect("routes").dm(),
+        admitted(client.routes(&alice.public_key()).expect("routes").dm()),
         [mock_a.url()]
     );
     let frame = mock_a
@@ -237,6 +242,7 @@ async fn junk_gift_wrap_is_skipped_and_not_stored() {
 async fn dm_requires_signer() {
     let mut options = ClientOptions::default();
     options.gossip.allow_insecure = true;
+    options.gossip.allow_private_hosts = true;
     let client = Client::new(options);
     assert!(matches!(
         client

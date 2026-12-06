@@ -1026,6 +1026,7 @@ dependencies = [
  "nk-core",
  "nk-store",
  "rustls",
+ "serde_json",
  "thiserror",
  "tokio",
  "tokio-util",
