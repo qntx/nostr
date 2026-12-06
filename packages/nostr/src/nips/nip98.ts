@@ -22,14 +22,12 @@ export class Nip98Error extends NostrError {
   override name = "Nip98Error";
 }
 
-/** SHA-256 of the request body: raw bytes for string/Uint8Array, else JSON.stringify. */
-function hashPayload(payload: unknown): string {
-  const bytes =
-    typeof payload === "string"
-      ? utf8Encoder.encode(payload)
-      : payload instanceof Uint8Array
-        ? payload
-        : utf8Encoder.encode(JSON.stringify(payload));
+/** SHA-256 of the request body: strings hash as UTF-8, bytes as-is. */
+function hashPayload(payload: string | Uint8Array): string {
+  if (typeof payload !== "string" && !(payload instanceof Uint8Array)) {
+    throw new TypeError("payload must be a string or Uint8Array");
+  }
+  const bytes = typeof payload === "string" ? utf8Encoder.encode(payload) : payload;
   return bytesToHex(sha256(bytes));
 }
 
@@ -56,7 +54,12 @@ export async function getToken(
   opts?: {
     includeAuthorizationScheme?: boolean | undefined;
     content?: string | undefined;
-    payload?: unknown;
+    /**
+     * The request body the token is bound to: strings hash as UTF-8, bytes as-is; anything else
+     * throws `TypeError`. Convert `ArrayBuffer`/`Blob`/objects explicitly first (`new
+     * Uint8Array(await req.arrayBuffer())`, `JSON.stringify(obj)`).
+     */
+    payload?: string | Uint8Array | undefined;
     now?: number | undefined;
   },
 ): Promise<string> {
@@ -133,7 +136,15 @@ export function validateAuthEvent(
   event: Event,
   url: string,
   method: string,
-  opts?: { payload?: unknown; maxSkewSec?: number },
+  opts?: {
+    /**
+     * The request body the token must be bound to: strings hash as UTF-8, bytes as-is; anything
+     * else throws `TypeError`. Convert `ArrayBuffer`/`Blob`/objects explicitly first (`new
+     * Uint8Array(await req.arrayBuffer())`, `JSON.stringify(obj)`).
+     */
+    payload?: string | Uint8Array | undefined;
+    maxSkewSec?: number;
+  },
 ): boolean {
   if (!verifyEvent(event)) {
     return false;

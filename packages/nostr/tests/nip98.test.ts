@@ -98,9 +98,9 @@ describe("nip98", () => {
     expect(validateAuthEvent(future, URL, METHOD)).toBe(false);
   });
 
-  test("payload tag hashes objects via JSON.stringify; string/bytes as raw body", async () => {
-    const payload = { name: "file.png", size: 12 };
-    const expected = bytesToHex(sha256(utf8Encoder.encode(JSON.stringify(payload))));
+  test("payload tag hashes strings as UTF-8 and bytes as-is", async () => {
+    const payload = JSON.stringify({ name: "file.png", size: 12 });
+    const expected = bytesToHex(sha256(utf8Encoder.encode(payload)));
     const event = unpackEventFromToken(await getToken(URL, METHOD, sign, { payload }));
     expect(event.tags).toStrictEqual([
       ["u", URL],
@@ -108,7 +108,7 @@ describe("nip98", () => {
       ["payload", expected],
     ]);
     expect(validateAuthEvent(event, URL, METHOD, { payload })).toBe(true);
-    expect(validateAuthEvent(event, URL, METHOD, { payload: { name: "other" } })).toBe(false);
+    expect(validateAuthEvent(event, URL, METHOD, { payload: "other" })).toBe(false);
     expect(validateAuthEvent(event, URL, METHOD)).toBe(true);
 
     const raw = "raw-body";
@@ -124,6 +124,34 @@ describe("nip98", () => {
     const bytes = new Uint8Array([1, 2, 3]);
     const bytesEvent = unpackEventFromToken(await getToken(URL, METHOD, sign, { payload: bytes }));
     expect(bytesEvent.tags[2]).toStrictEqual(["payload", bytesToHex(sha256(bytes))]);
+  });
+
+  test("a token bound to one Uint8Array body fails validation with another", async () => {
+    const bodyA = new Uint8Array([1, 2, 3, 0, 255]);
+    const bodyB = new Uint8Array([1, 2, 3]);
+    const event = unpackEventFromToken(await getToken(URL, METHOD, sign, { payload: bodyA }));
+    expect(validateAuthEvent(event, URL, METHOD, { payload: bodyA })).toBe(true);
+    expect(validateAuthEvent(event, URL, METHOD, { payload: bodyB })).toBe(false);
+  });
+
+  test("ArrayBuffer, Blob and object payloads throw TypeError", async () => {
+    const buffer = new Uint8Array([1, 2, 3]).buffer as never;
+    await expect(getToken(URL, METHOD, sign, { payload: buffer })).rejects.toThrow(TypeError);
+    const event = unpackEventFromToken(await getToken(URL, METHOD, sign));
+    expect(() => validateAuthEvent(event, URL, METHOD, { payload: buffer })).toThrow(TypeError);
+    expect(() =>
+      validateAuthEvent(event, URL, METHOD, { payload: new Blob(["x"]) as never }),
+    ).toThrow(TypeError);
+    expect(() => validateAuthEvent(event, URL, METHOD, { payload: {} as never })).toThrow(
+      TypeError,
+    );
+  });
+
+  test("a string payload and its UTF-8 bytes hash the same", async () => {
+    const text = "émoji ⚡ body";
+    const event = unpackEventFromToken(await getToken(URL, METHOD, sign, { payload: text }));
+    expect(validateAuthEvent(event, URL, METHOD, { payload: utf8Encoder.encode(text) })).toBe(true);
+    expect(validateAuthEvent(event, URL, METHOD, { payload: text })).toBe(true);
   });
 
   test("wrong kind or bad signature fails validation", async () => {

@@ -4,7 +4,7 @@
   "source": {
     "kind": "generated",
     "generator": "@qntx/nostr",
-    "version": "0.14.0",
+    "version": "0.18.0",
     "note": "signed with a fixed key and fixed BIP-340 aux (SigningBackend injection); tokens are base64 of the wire-order event JSON"
   },
   "secret_key": "d217c1ff2f8a65c3e3a1740db3b9f58b8c848bb45e26d00ed4714e4a0f4ceecf",
@@ -154,42 +154,6 @@
       },
       "token": "eyJpZCI6IjI5MmQ5ZWE0N2ZiNmI4NDA3MTdiMDk1MDgwOWViYWUyNGM2M2UzOWVjY2NhYzU1OTJjNzNhOGM5MTcyMjk4ODAiLCJwdWJrZXkiOiI2YWYwZjlkZTU4OGYyYzUzY2VkY2JhMjZjNWUyNDAyZTBkMGFhNjRlYzdiNDdjOWY4ZDk3YjViYzU2MmJhYjVmIiwiY3JlYXRlZF9hdCI6MTcwMDAwMDAwMCwia2luZCI6MjcyMzUsInRhZ3MiOltbInUiLCJodHRwczovL2FwaS5leGFtcGxlLmNvbS8iXSxbIm1ldGhvZCIsIkhFQUQiXSxbInBheWxvYWQiLCJlM2IwYzQ0Mjk4ZmMxYzE0OWFmYmY0Yzg5OTZmYjkyNDI3YWU0MWU0NjQ5YjkzNGNhNDk1OTkxYjc4NTJiODU1Il1dLCJjb250ZW50IjoiIiwic2lnIjoiMjMxY2JjNjQ3NWIyMzVjYzZjNTYyNzE4ZTQyZmY0ZTczOGNlM2ViYzRkNTBiNDU0NjUzNDA4MWZmNTRmNTM4ZTZlMmI0N2FmYWQ0ZTk0ZjFmNDAzZjkzNDMwZGIyZTg2MDI0YWU2ZmI4ZTQ2Yjc1NGYyNWJkZWJmY2M3OTg0ODgifQ==",
       "header": "Nostr eyJpZCI6IjI5MmQ5ZWE0N2ZiNmI4NDA3MTdiMDk1MDgwOWViYWUyNGM2M2UzOWVjY2NhYzU1OTJjNzNhOGM5MTcyMjk4ODAiLCJwdWJrZXkiOiI2YWYwZjlkZTU4OGYyYzUzY2VkY2JhMjZjNWUyNDAyZTBkMGFhNjRlYzdiNDdjOWY4ZDk3YjViYzU2MmJhYjVmIiwiY3JlYXRlZF9hdCI6MTcwMDAwMDAwMCwia2luZCI6MjcyMzUsInRhZ3MiOltbInUiLCJodHRwczovL2FwaS5leGFtcGxlLmNvbS8iXSxbIm1ldGhvZCIsIkhFQUQiXSxbInBheWxvYWQiLCJlM2IwYzQ0Mjk4ZmMxYzE0OWFmYmY0Yzg5OTZmYjkyNDI3YWU0MWU0NjQ5YjkzNGNhNDk1OTkxYjc4NTJiODU1Il1dLCJjb250ZW50IjoiIiwic2lnIjoiMjMxY2JjNjQ3NWIyMzVjYzZjNTYyNzE4ZTQyZmY0ZTczOGNlM2ViYzRkNTBiNDU0NjUzNDA4MWZmNTRmNTM4ZTZlMmI0N2FmYWQ0ZTk0ZjFmNDAzZjkzNDMwZGIyZTg2MDI0YWU2ZmI4ZTQ2Yjc1NGYyNWJkZWJmY2M3OTg0ODgifQ=="
-    },
-    {
-      "url": "https://api.example.com/",
-      "method": "POST",
-      "payload_hex": "7b226e616d65223a2266696c652e706e67222c2273697a65223a31327d",
-      "payload_json": {
-        "name": "file.png",
-        "size": 12
-      },
-      "content": "",
-      "created_at": 1700000000,
-      "event": {
-        "kind": 27235,
-        "tags": [
-          [
-            "u",
-            "https://api.example.com/"
-          ],
-          [
-            "method",
-            "POST"
-          ],
-          [
-            "payload",
-            "947c587a7e36edb46552290598f5c2e27486bab2edb12fffba7f675a88736617"
-          ]
-        ],
-        "content": "",
-        "created_at": 1700000000,
-        "pubkey": "6af0f9de588f2c53cedcba26c5e2402e0d0aa64ec7b47c9f8d97b5bc562bab5f",
-        "id": "dcf166cf15a76d58a371fe0eb663f1f9779a28e81a7c15d5f29ee49c38a120fe",
-        "sig": "38a36c9ad257b34bb75449892935ce7682462fb947fa4ae97328affae79d75692730ebc0142d8315fdce24c175187bfe57e55e691c49223538529f41f2f95790"
-      },
-      "token": "eyJpZCI6ImRjZjE2NmNmMTVhNzZkNThhMzcxZmUwZWI2NjNmMWY5Nzc5YTI4ZTgxYTdjMTVkNWYyOWVlNDljMzhhMTIwZmUiLCJwdWJrZXkiOiI2YWYwZjlkZTU4OGYyYzUzY2VkY2JhMjZjNWUyNDAyZTBkMGFhNjRlYzdiNDdjOWY4ZDk3YjViYzU2MmJhYjVmIiwiY3JlYXRlZF9hdCI6MTcwMDAwMDAwMCwia2luZCI6MjcyMzUsInRhZ3MiOltbInUiLCJodHRwczovL2FwaS5leGFtcGxlLmNvbS8iXSxbIm1ldGhvZCIsIlBPU1QiXSxbInBheWxvYWQiLCI5NDdjNTg3YTdlMzZlZGI0NjU1MjI5MDU5OGY1YzJlMjc0ODZiYWIyZWRiMTJmZmZiYTdmNjc1YTg4NzM2NjE3Il1dLCJjb250ZW50IjoiIiwic2lnIjoiMzhhMzZjOWFkMjU3YjM0YmI3NTQ0OTg5MjkzNWNlNzY4MjQ2MmZiOTQ3ZmE0YWU5NzMyOGFmZmFlNzlkNzU2OTI3MzBlYmMwMTQyZDgzMTVmZGNlMjRjMTc1MTg3YmZlNTdlNTVlNjkxYzQ5MjIzNTM4NTI5ZjQxZjJmOTU3OTAifQ==",
-      "header": "Nostr eyJpZCI6ImRjZjE2NmNmMTVhNzZkNThhMzcxZmUwZWI2NjNmMWY5Nzc5YTI4ZTgxYTdjMTVkNWYyOWVlNDljMzhhMTIwZmUiLCJwdWJrZXkiOiI2YWYwZjlkZTU4OGYyYzUzY2VkY2JhMjZjNWUyNDAyZTBkMGFhNjRlYzdiNDdjOWY4ZDk3YjViYzU2MmJhYjVmIiwiY3JlYXRlZF9hdCI6MTcwMDAwMDAwMCwia2luZCI6MjcyMzUsInRhZ3MiOltbInUiLCJodHRwczovL2FwaS5leGFtcGxlLmNvbS8iXSxbIm1ldGhvZCIsIlBPU1QiXSxbInBheWxvYWQiLCI5NDdjNTg3YTdlMzZlZGI0NjU1MjI5MDU5OGY1YzJlMjc0ODZiYWIyZWRiMTJmZmZiYTdmNjc1YTg4NzM2NjE3Il1dLCJjb250ZW50IjoiIiwic2lnIjoiMzhhMzZjOWFkMjU3YjM0YmI3NTQ0OTg5MjkzNWNlNzY4MjQ2MmZiOTQ3ZmE0YWU5NzMyOGFmZmFlNzlkNzU2OTI3MzBlYmMwMTQyZDgzMTVmZGNlMjRjMTc1MTg3YmZlNTdlNTVlNjkxYzQ5MjIzNTM4NTI5ZjQxZjJmOTU3OTAifQ==",
-      "rust": false
     }
   ],
   "unpack": [
@@ -737,40 +701,6 @@
       "now": 1700000000,
       "max_skew_secs": 60,
       "result": false
-    },
-    {
-      "event": {
-        "kind": 27235,
-        "tags": [
-          [
-            "u",
-            "https://api.example.com/upload?x=1"
-          ],
-          [
-            "method",
-            "POST"
-          ],
-          [
-            "payload",
-            "a7db3014d470471b924e55d6abc7706002af84259e816d3ee3be8d49b0d53390"
-          ]
-        ],
-        "content": "",
-        "created_at": 1700000000,
-        "pubkey": "6af0f9de588f2c53cedcba26c5e2402e0d0aa64ec7b47c9f8d97b5bc562bab5f",
-        "id": "5e762e3c68443d1261364043c03057ee8302ffd3153efff9cdf13bba1d1ae7fe",
-        "sig": "596e13201755b379aed60e917645a68870b383101ca94e9643b4d63c97e3b95ae73a79ab64ababf06790c27a47c10c7885d152f003c814d467c7caf9cc12e0a0"
-      },
-      "url": "https://api.example.com/upload?x=1",
-      "method": "POST",
-      "payload_hex": "7b227768617465766572223a747275657d",
-      "payload_json": {
-        "whatever": true
-      },
-      "now": 1700000000,
-      "max_skew_secs": 60,
-      "result": false,
-      "rust": false
     },
     {
       "event": {

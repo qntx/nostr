@@ -23,15 +23,11 @@ struct AuthCase {
     method: String,
     #[serde(default)]
     payload_hex: Option<String>,
-    #[serde(default)]
-    payload_json: Option<Value>,
     content: String,
     created_at: u64,
     event: Value,
     token: String,
     header: String,
-    #[serde(default)]
-    rust: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -50,13 +46,9 @@ struct ValidateCase {
     method: String,
     #[serde(default)]
     payload_hex: Option<String>,
-    #[serde(default)]
-    payload_json: Option<Value>,
     now: u64,
     max_skew_secs: u64,
     result: bool,
-    #[serde(default)]
-    rust: Option<bool>,
 }
 
 const JSON: &str = include_str!(concat!(
@@ -70,12 +62,6 @@ fn nip98_auth() {
     let keys = Keys::new(SecretKey::from_bytes(unhex_arr(&doc.secret_key).unwrap()).unwrap());
     let aux = unhex_arr(&doc.aux).unwrap();
     for (i, case) in doc.auth.iter().enumerate() {
-        // `payload_json` is the TS object-payload form (`JSON.stringify`);
-        // the byte-level API cannot express it — asserted as `rust: false`.
-        if case.payload_json.is_some() {
-            assert_eq!(case.rust, Some(false), "auth {i} rust marker");
-            continue;
-        }
         let payload = case
             .payload_hex
             .as_deref()
@@ -122,10 +108,6 @@ fn nip98_validate() {
     let doc: Doc = serde_json::from_str(JSON).unwrap();
     for (i, case) in doc.validate.iter().enumerate() {
         let event: Event = serde_json::from_value(case.event.clone()).unwrap();
-        if case.payload_json.is_some() {
-            assert_eq!(case.rust, Some(false), "validate {i} rust marker");
-            continue;
-        }
         let payload = case
             .payload_hex
             .as_deref()

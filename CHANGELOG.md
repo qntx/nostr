@@ -11,6 +11,11 @@ A `vX.Y.Z` tag runs `publish-npm.yml` (publishing `packages/nostr`, `packages/no
 
 ### Security
 
+- `getToken`/`validateAuthEvent` (TS NIP-98) no longer accept arbitrary objects as the `payload`:
+  anything that was not a string or `Uint8Array` — notably an `ArrayBuffer` or `Blob` — was hashed
+  as `JSON.stringify(payload)`, so binary request bodies silently hashed as `"{}"` and a token
+  could validate against a body it was never bound to. The payload is now `string | Uint8Array`
+  (strings hash as UTF-8, bytes as-is) and anything else throws `TypeError`.
 - nk-core: duplicate object-key detection in the strict wire-JSON parser (`Event`, `UnsignedEvent`,
   `Filter`, `COUNT` and relay-message decoding) was quadratic in the number of object members —
   a sub-1MiB relay frame with tens of thousands of keys took seconds to reject. Detection is now
@@ -18,6 +23,9 @@ A `vX.Y.Z` tag runs `publish-npm.yml` (publishing `packages/nostr`, `packages/no
 
 ### Changed
 
+- **BREAKING:** the NIP-98 `payload` option of `getToken`/`validateAuthEvent` is now typed
+  `string | Uint8Array`; callers convert `ArrayBuffer`/`Blob`/objects explicitly
+  (`new Uint8Array(await req.arrayBuffer())`, `JSON.stringify(obj)`).
 - **BREAKING:** `getFilterLimit` (TS) and `Filter::limit_bound` (nk-core) no longer treat an
   addressable kind without `#d` as one event per author: an author can publish any number of
   addressable events of one kind (one per `d` value), so such a filter is unbounded. The kind
