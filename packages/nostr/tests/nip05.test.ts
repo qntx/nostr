@@ -14,6 +14,7 @@ import {
   queryNip05Document,
 } from "../src/nips/nip05.ts";
 import type { Nip05Fetch } from "../src/nips/nip05.ts";
+import { expectNoSecretLeak } from "./helpers/error-leak.ts";
 
 const hasKey = (obj: object | undefined, key: string): boolean => key in (obj ?? {});
 
@@ -390,5 +391,19 @@ describe("lone surrogate JSON rejection", () => {
     await expect(
       queryNip05Document("bob@example.com", { fetch: fetchImpl }),
     ).resolves.toBeUndefined();
+  });
+});
+
+describe("error secret hygiene", () => {
+  test("document shape errors never echo document text", () => {
+    expect.hasAssertions();
+    const secret = "document-hunter2secret";
+    let error: unknown;
+    try {
+      parseNip05Document({ names: secret });
+    } catch (error_) {
+      error = error_;
+    }
+    expectNoSecretLeak(error, [secret]);
   });
 });

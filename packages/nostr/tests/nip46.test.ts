@@ -32,6 +32,7 @@ import {
 import type { Nip46Response } from "../src/nips/nip46.ts";
 import { createFakeNip46Signer, createFakeRelayNetwork } from "../src/testing/index.ts";
 import type { FakeRelayNetwork } from "../src/testing/index.ts";
+import { expectNoSecretLeak } from "./helpers/error-leak.ts";
 import { stubReportError } from "./helpers/report-error.ts";
 
 async function captureError(promise: Promise<unknown>): Promise<unknown> {
@@ -1442,5 +1443,25 @@ describe("lone surrogate JSON rejection", () => {
     const literal = `{"id":"1","result":"ok","x":"${String.fromCodePoint(0xd800)}"}`;
     expect(() => decodeNip46Response(escaped)).toThrow("invalid NIP-46 response JSON");
     expect(() => decodeNip46Response(literal)).toThrow("invalid NIP-46 response JSON");
+  });
+});
+
+describe("error secret hygiene", () => {
+  test("bunker input and malformed decrypted RPC errors never echo secrets", async () => {
+    expect.hasAssertions();
+    const secret = "hunter2secret";
+    const bunkerError = await Nip46Signer.connect(`bunker://zz?secret=${secret}`, {
+      clientSigner: clientSigner(),
+    }).catch((error: unknown) => error);
+    expectNoSecretLeak(bunkerError, [secret]);
+
+    const malformedRpc = `{"id":"1","method":"ping","params":["${secret}"`;
+    let rpcError: unknown;
+    try {
+      decodeNip46Request(malformedRpc);
+    } catch (error) {
+      rpcError = error;
+    }
+    expectNoSecretLeak(rpcError, [secret]);
   });
 });

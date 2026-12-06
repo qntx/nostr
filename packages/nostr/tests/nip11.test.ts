@@ -7,9 +7,11 @@ import {
   HttpError,
   Nip11Error,
   fetchRelayInformation,
+  parseRelayInformation,
   relayInfoHttpUrl,
 } from "../src/nips/nip11.ts";
 import type { Nip11Fetch, RelayInformation } from "../src/nips/nip11.ts";
+import { expectNoSecretLeak } from "./helpers/error-leak.ts";
 
 describe("relayInfoHttpUrl", () => {
   test("rewrites websocket schemes", () => {
@@ -494,5 +496,19 @@ describe("lone surrogate JSON rejection", () => {
     await expect(
       fetchRelayInformation("wss://relay.example.com", { fetch: fetchImpl }),
     ).rejects.toMatchObject({ name: "HttpError", code: "bad-content" });
+  });
+});
+
+describe("error secret hygiene", () => {
+  test("document shape errors never echo document text", () => {
+    expect.hasAssertions();
+    const secret = "document-hunter2secret";
+    let error: unknown;
+    try {
+      parseRelayInformation(secret);
+    } catch (error_) {
+      error = error_;
+    }
+    expectNoSecretLeak(error, [secret]);
   });
 });

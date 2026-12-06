@@ -47,6 +47,7 @@ import {
   verifyEvent,
 } from "../src/index.ts";
 import type { ClientMessage, Event, Filter, RelayMessage } from "../src/index.ts";
+import { expectNoSecretLeak } from "./helpers/error-leak.ts";
 
 const SK_HEX = "d217c1ff2f8a65c3e3a1740db3b9f58b8c848bb45e26d00ed4714e4a0f4ceecf";
 
@@ -882,17 +883,6 @@ describe("hasLoneSurrogate", () => {
 
 // F2 regression: core parse errors never echo input.
 describe("core errors never echo input", () => {
-  function expectNoLeak(error: unknown, secrets: string[]): void {
-    const err = error as Error & { cause?: unknown };
-    const serialized = JSON.stringify(error, Object.getOwnPropertyNames(error));
-    for (const secret of secrets) {
-      expect(err.message).not.toContain(secret);
-      expect(String(error)).not.toContain(secret);
-      expect(String(err.cause)).not.toContain(secret);
-      expect(serialized).not.toContain(secret);
-    }
-  }
-
   test("relay URL with marker scheme and invalid URL", () => {
     for (const input of ["secretmarker123x://relay.example", "wss://secretmarker123 example"]) {
       let error: unknown;
@@ -902,7 +892,26 @@ describe("core errors never echo input", () => {
         error = error_;
       }
       expect(error).toBeInstanceOf(Error);
-      expectNoLeak(error, ["secretmarker123"]);
+      expectNoSecretLeak(error, ["secretmarker123"]);
+    }
+  });
+
+  test("credential-bearing relay and connection strings do not leak secrets", () => {
+    expect.hasAssertions();
+    const secret = "hunter2secret";
+    const inputs = [
+      `wss://user:${secret}@host invalid`,
+      "nsec1mistyped secret",
+      `bunker://abc?secret=${secret}`,
+    ];
+    for (const input of inputs) {
+      let error: unknown;
+      try {
+        normalizeURL(input);
+      } catch (error_) {
+        error = error_;
+      }
+      expectNoSecretLeak(error, [secret, input]);
     }
   });
 
@@ -915,7 +924,7 @@ describe("core errors never echo input", () => {
         error = error_;
       }
       expect(error).toBeInstanceOf(Error);
-      expectNoLeak(error, ["SECRETMARKER123", "SECRETTYPE"]);
+      expectNoSecretLeak(error, ["SECRETMARKER123", "SECRETTYPE"]);
     }
   });
 });

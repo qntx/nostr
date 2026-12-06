@@ -28,6 +28,7 @@ import type {
   FakeNwcWallet,
   FakeNwcWalletOptions,
 } from "../src/testing/index.ts";
+import { expectNoSecretLeak } from "./helpers/error-leak.ts";
 
 const URL1 = "wss://nwc-one.test";
 const URL2 = "wss://nwc-two.test";
@@ -1140,5 +1141,30 @@ describe("lone surrogate JSON rejection", () => {
     expect(() => parseNotificationPayload(payload)).toThrow(
       "notification payload is not valid JSON",
     );
+  });
+});
+
+describe("error secret hygiene", () => {
+  test("NWC URI and malformed decrypted response errors never echo secrets", () => {
+    expect.hasAssertions();
+    const secret = "hunter2secret";
+    let uriError: unknown;
+    try {
+      parseNwcUri(`nostr+walletconnect://zz?secret=${secret}`);
+    } catch (error) {
+      uriError = error;
+    }
+    expectNoSecretLeak(uriError, [secret]);
+
+    let payloadError: unknown;
+    try {
+      parseResponsePayload(
+        "get_balance",
+        `{"result_type":"get_balance","result":{"balance":"${secret}"`,
+      );
+    } catch (error) {
+      payloadError = error;
+    }
+    expectNoSecretLeak(payloadError, [secret]);
   });
 });
