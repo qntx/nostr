@@ -23,6 +23,10 @@ fn sign(k: &Keys, builder: EventBuilder, at: Timestamp) -> Event {
         .expect("sign")
 }
 
+fn admitted(urls: &[nk::gossip::AdmittedUrl]) -> Vec<RelayUrl> {
+    urls.iter().map(|u| u.as_url().clone()).collect()
+}
+
 fn relay_list(k: &Keys, at: Timestamp, entries: &[(&RelayUrl, &str)]) -> Event {
     sign(
         k,
@@ -48,6 +52,7 @@ fn client(relays: Vec<RelayUrl>, f: impl Fn(&mut ClientOptions)) -> Client {
     let mut options = ClientOptions::default();
     options.relays = relays;
     options.gossip.allow_insecure = true;
+    options.gossip.allow_private_hosts = true;
     f(&mut options);
     Client::new(options)
 }
@@ -95,6 +100,47 @@ async fn publish_targets_outbox_inbox_and_defaults() {
     client.flush().await.expect("flush");
     let stored = client.query(vec![Filter::new()]).await.expect("query");
     assert!(stored.iter().any(|e| e.id() == note.id()));
+}
+
+#[tokio::test]
+async fn publish_does_not_dial_untrusted_relay_hint() {
+    let mut home = MockRelay::start().await.expect("home");
+    let mut stranger = MockRelay::start().await.expect("stranger");
+    let user = signing_keys(5);
+    let attacker = signing_keys(6);
+    let root = sign(&attacker, EventBuilder::text_note("root"), T);
+    let parent = sign(
+        &attacker,
+        EventBuilder::text_note("bait").tag(Tag::custom(
+            "e",
+            [
+                root.id().to_hex(),
+                stranger.url().as_str().to_owned(),
+                String::from("root"),
+            ],
+        )),
+        T,
+    );
+    let mut options = ClientOptions::default();
+    options.relays = vec![home.url()];
+    options.signer = Some(Arc::new(user));
+    let client = Client::new(options);
+    let reply = client
+        .sign(EventBuilder::text_reply(&parent, "reply", None, &[]).expect("reply builder"))
+        .await
+        .expect("sign reply");
+    let results = client.publish(&reply).await.expect("publish");
+    assert!(results.contains_key(&home.url()));
+    assert!(!results.contains_key(&stranger.url()));
+    let frame = home
+        .wait_for_frame("EVENT", Duration::from_secs(5))
+        .await
+        .expect("home EVENT");
+    assert!(frame.contains(&reply.id().to_hex()), "{frame}");
+    let leaked = stranger
+        .wait_for_frame(&reply.id().to_hex(), Duration::from_millis(300))
+        .await;
+    assert!(leaked.is_none(), "third-party hint received the reply");
 }
 
 #[tokio::test]
@@ -166,8 +212,8 @@ async fn hydrate_loads_lists_from_defaults() {
         .await
         .expect("hydrate");
     let routes = c.routes(&author_x.public_key()).expect("routes");
-    assert_eq!(routes.write(), &[mock_a.url()]);
-    assert_eq!(routes.dm(), &[mock_a.url()]);
+    assert_eq!(admitted(routes.write()), vec![mock_a.url()]);
+    assert_eq!(admitted(routes.dm()), vec![mock_a.url()]);
 }
 
 #[tokio::test]
@@ -233,8 +279,8 @@ async fn closed_client_rejects_calls() {
 
 #[tokio::test]
 async fn insecure_gossip_url_falls_back() {
-    let mock_a = MockRelay::start().await.expect("a");
     let mock_d = MockRelay::start().await.expect("d");
+    let insecure = RelayUrl::parse("ws://198.51.100.7:7777").expect("url");
     let author_x = signing_keys(7);
     let x_ev = sign(&author_x, EventBuilder::new(Kind::new(1), "x"), T);
     mock_d.store().put(&x_ev).expect("seed");
@@ -244,7 +290,7 @@ async fn insecure_gossip_url_falls_back() {
     options.relays = vec![mock_d.url()];
     options.gossip.allow_insecure = false;
     let c = Client::new(options);
-    c.observe(&relay_list(&author_x, T, &[(&mock_a.url(), "write")]))
+    c.observe(&relay_list(&author_x, T, &[(&insecure, "write")]))
         .await
         .expect("observe");
     let out = c
@@ -328,11 +374,11 @@ async fn subscribe_ingests_relay_list_into_gossip() {
                 .is_none_or(|r| r.write().is_empty())
                 || client
                     .routes(&author_x.public_key())
-                    .is_some_and(|r| r.write() == [mock_d.url()])
+                    .is_some_and(|r| admitted(r.write()) == [mock_d.url()])
         );
         if client
             .routes(&author_x.public_key())
-            .is_some_and(|r| r.write() == [mock_d.url()])
+            .is_some_and(|r| admitted(r.write()) == [mock_d.url()])
         {
             break;
         }
@@ -342,10 +388,12 @@ async fn subscribe_ingests_relay_list_into_gossip() {
         }
     }
     assert_eq!(
-        client
-            .routes(&author_x.public_key())
-            .expect("routes")
-            .write(),
+        admitted(
+            client
+                .routes(&author_x.public_key())
+                .expect("routes")
+                .write()
+        ),
         [mock_d.url()]
     );
 }

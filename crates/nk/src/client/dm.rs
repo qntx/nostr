@@ -337,7 +337,10 @@ impl Client {
         }
         let mut out = BTreeMap::new();
         for pk in pubkeys {
-            let relays = self.routes(pk).map(|r| r.dm().to_vec()).unwrap_or_default();
+            let relays: Vec<RelayUrl> = self
+                .routes(pk)
+                .map(|r| r.dm().iter().map(|u| u.as_url().clone()).collect())
+                .unwrap_or_default();
             if relays.is_empty() {
                 return Err(Error::NoDmRelays(*pk));
             }

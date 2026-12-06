@@ -10,6 +10,9 @@ fuzz_target!(|data: &str| {
         let wire = event.to_json();
         let reparsed = Event::from_json(&wire);
         assert!(reparsed.is_ok(), "re-encoded wire JSON must re-parse");
-        assert!(reparsed.ok() == Some(event), "re-parse must equal the original");
+        assert!(
+            reparsed.ok() == Some(event),
+            "re-parse must equal the original"
+        );
     }
 });

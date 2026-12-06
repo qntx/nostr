@@ -1,4 +1,5 @@
-# Caller owns on:. Pin at @v2.
+# Caller owns on:. Reusable workflows pin release commit SHAs; Dependabot
+# updates the SHA and trailing release-tag comment.
 # Required check-run on a tag: nk-core / publish.
 name: Publish Crates
 
@@ -10,8 +11,20 @@ permissions:
   contents: read
 
 jobs:
+  verify:
+    uses: qntx/workflows/.github/workflows/ci-rust.yml@c463888f2634a5578e70c8924a2dd5ee983dff77 # v2.15.0
+    permissions:
+      contents: read
+    with:
+      deny: true
+      doc: true
+      package-check: true
+      each-feature: true
+      packages: nk nk-core nk-store
+
   nk-core:
-    uses: qntx/workflows/.github/workflows/publish-crates.yml@v2
+    needs: verify
+    uses: qntx/workflows/.github/workflows/publish-crates.yml@c463888f2634a5578e70c8924a2dd5ee983dff77 # v2.15.0
     permissions:
       contents: read
     with:

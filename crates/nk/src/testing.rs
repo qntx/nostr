@@ -15,7 +15,7 @@ use hyper_util::rt::TokioIo;
 use nk_core::{ClientMessage, Event, RelayUrl, SubscriptionId};
 use nk_store::{EventStore, MemoryStore, PutOutcome};
 use tokio::net::TcpListener;
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::{Notify, broadcast, mpsc};
 use tracing::debug;
 use yawc::{Frame, OpCode, WebSocket};
 
@@ -24,6 +24,8 @@ use yawc::{Frame, OpCode, WebSocket};
 enum Hook {
     /// Send a raw text frame verbatim.
     Raw(String),
+    /// Send raw text frames as one burst.
+    RawBatch(Vec<String>),
     /// Close the socket (client sees a drop; it should reconnect).
     Drop,
     /// Stop reading the socket: the codec never sees the client's pings,
@@ -40,10 +42,18 @@ struct Shared {
     hold: Arc<AtomicBool>,
     /// NIP-42: refuse unauthenticated `EVENT`/`REQ`/`COUNT`/`NEG-OPEN`.
     require_auth: Arc<AtomicBool>,
+    /// Log AUTH frames without answering them.
+    ignore_auth: Arc<AtomicBool>,
+    /// Close every WebSocket right after the upgrade.
+    close_on_connect: Arc<AtomicBool>,
     /// The mock's `ws://` URL (checked in AUTH `relay` tags).
     relay_url: Arc<str>,
     /// Live WebSocket session count.
     conns: Arc<AtomicUsize>,
+    /// Total WebSocket sessions ever upgraded.
+    accepted: Arc<AtomicUsize>,
+    /// Wakes tests waiting for an upgrade count.
+    accept_notify: Arc<Notify>,
     /// Every raw client frame, for test assertions.
     log: mpsc::Sender<String>,
     /// Stored events, broadcast to every connection so each forwards to
@@ -215,6 +225,33 @@ async fn forward_event(
     }
 }
 
+/// Handles one client AUTH event: verify it and answer, unless the mock
+/// is configured to ignore AUTH entirely.
+async fn on_auth_frame(
+    ws: &mut yawc::HttpWebSocket,
+    shared: &Shared,
+    auth: &AuthState<'_>,
+    event: &Event,
+) {
+    if shared.ignore_auth.load(Ordering::Relaxed) {
+        return;
+    }
+    match verify_auth_event(event, auth.url, auth.challenge) {
+        Ok(()) => {
+            auth.authed.store(true, Ordering::Relaxed);
+            let frame = format!(r#"["OK","{}",true,""]"#, event.id().to_hex());
+            drop(ws.send(Frame::text(frame)).await);
+        }
+        Err(why) => {
+            let frame = format!(
+                r#"["OK","{}",false,"invalid: auth {why}"]"#,
+                event.id().to_hex()
+            );
+            drop(ws.send(Frame::text(frame)).await);
+        }
+    }
+}
+
 /// Routes one client text frame; `false` closes the connection.
 async fn on_client_frame(
     ws: &mut yawc::HttpWebSocket,
@@ -311,20 +348,7 @@ async fn on_client_frame(
         ClientMessage::NegClose(id) => {
             negs.remove(&id);
         }
-        ClientMessage::Auth(event) => match verify_auth_event(&event, auth.url, auth.challenge) {
-            Ok(()) => {
-                auth.authed.store(true, Ordering::Relaxed);
-                let frame = format!(r#"["OK","{}",true,""]"#, event.id().to_hex());
-                drop(ws.send(Frame::text(frame)).await);
-            }
-            Err(why) => {
-                let frame = format!(
-                    r#"["OK","{}",false,"invalid: auth {why}"]"#,
-                    event.id().to_hex()
-                );
-                drop(ws.send(Frame::text(frame)).await);
-            }
-        },
+        ClientMessage::Auth(event) => on_auth_frame(ws, shared, auth, &event).await,
         ClientMessage::Close(id) => {
             open.retain(|(s, _)| s != id.as_ref());
             let closed = format!(
@@ -338,6 +362,41 @@ async fn on_client_frame(
     true
 }
 
+/// Handles one control message for a connection; `false` closes it.
+async fn on_hook(
+    ws: &mut yawc::HttpWebSocket,
+    hook: Result<Hook, broadcast::error::RecvError>,
+    hook_rx: &mut broadcast::Receiver<Hook>,
+) -> bool {
+    match hook {
+        Ok(Hook::Raw(text)) => {
+            drop(ws.send(Frame::text(text)).await);
+        }
+        Ok(Hook::RawBatch(frames)) => {
+            // One write burst: queue every frame, then flush once.
+            for text in frames {
+                if ws.feed(Frame::text(text)).await.is_err() {
+                    return false;
+                }
+            }
+            drop(ws.flush().await);
+        }
+        Ok(Hook::Drop) | Err(broadcast::error::RecvError::Closed) => return false,
+        // Frozen: stop reading the socket so the codec never answers a
+        // ping; the client sees a dead connection.
+        Ok(Hook::Freeze) => {
+            while let Ok(h) = hook_rx.recv().await {
+                if matches!(h, Hook::Drop) {
+                    break;
+                }
+            }
+            return false;
+        }
+        Err(broadcast::error::RecvError::Lagged(_)) => {}
+    }
+    true
+}
+
 async fn serve_ws(
     mut ws: yawc::HttpWebSocket,
     shared: Shared,
@@ -346,7 +405,16 @@ async fn serve_ws(
     // `connections()` counts live WebSocket sessions: one per upgraded
     // socket, from the first frame until this loop exits.
     shared.conns.fetch_add(1, Ordering::Relaxed);
+    shared.accepted.fetch_add(1, Ordering::Relaxed);
+    shared.accept_notify.notify_one();
     let _guard = ConnGuard::new(&shared.conns);
+    if shared.close_on_connect.load(Ordering::Relaxed) {
+        drop(
+            ws.send(Frame::close(yawc::close::CloseCode::Normal, &[][..]))
+                .await,
+        );
+        return;
+    }
     // Open subscriptions on this connection for live EVENT delivery.
     let mut open: Vec<(SubscriptionId, Vec<nk_core::Filter>)> = Vec::new();
     // Live server-side negentropy sessions keyed by NEG-OPEN id.
@@ -390,20 +458,8 @@ async fn serve_ws(
                 }
             }
             hook = hook_rx.recv() => {
-                match hook {
-                    Ok(Hook::Raw(text)) => drop(ws.send(Frame::text(text)).await),
-                    Ok(Hook::Drop) | Err(broadcast::error::RecvError::Closed) => return,
-                    // Frozen: stop reading the socket so the codec never
-                    // answers a ping; the client sees a dead connection.
-                    Ok(Hook::Freeze) => {
-                        while let Ok(h) = hook_rx.recv().await {
-                            if matches!(h, Hook::Drop) {
-                                return;
-                            }
-                        }
-                        return;
-                    }
-                    Err(broadcast::error::RecvError::Lagged(_)) => {}
+                if !on_hook(&mut ws, hook, &mut hook_rx).await {
+                    return;
                 }
             }
         }
@@ -489,8 +545,12 @@ pub struct MockRelay {
     /// Every raw client frame the mock received (for assertions).
     log_rx: mpsc::Receiver<String>,
     conns: Arc<AtomicUsize>,
+    accepted: Arc<AtomicUsize>,
+    accept_notify: Arc<Notify>,
     hold: Arc<AtomicBool>,
     require_auth: Arc<AtomicBool>,
+    ignore_auth: Arc<AtomicBool>,
+    close_on_connect: Arc<AtomicBool>,
     /// The shared event store — seeds `REQ` replies and `COUNT`.
     store: Arc<MemoryStore>,
     /// The NIP-11 document — `set_information`.
@@ -519,14 +579,19 @@ impl MockRelay {
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e.to_string()))?;
         let (hook_tx, _) = broadcast::channel::<Hook>(16);
         let (log_tx, log_rx) = mpsc::channel::<String>(4096);
+        let accept_notify = Arc::new(Notify::new());
         let hook_for_accept = hook_tx.clone();
         let store = Arc::new(MemoryStore::new());
         let shared = Shared {
             store: Arc::clone(&store),
             hold: Arc::new(AtomicBool::new(false)),
             require_auth: Arc::new(AtomicBool::new(false)),
+            ignore_auth: Arc::new(AtomicBool::new(false)),
+            close_on_connect: Arc::new(AtomicBool::new(false)),
             relay_url: Arc::from(url.as_str().to_owned()),
             conns: Arc::new(AtomicUsize::new(0)),
+            accepted: Arc::new(AtomicUsize::new(0)),
+            accept_notify: Arc::clone(&accept_notify),
             log: log_tx,
             events: broadcast::channel(1024).0,
             information: Arc::new(Mutex::new(None)),
@@ -543,8 +608,12 @@ impl MockRelay {
             hooks: hook_tx,
             log_rx,
             conns: shared.conns,
+            accepted: shared.accepted,
+            accept_notify,
             hold: shared.hold,
             require_auth: shared.require_auth,
+            ignore_auth: shared.ignore_auth,
+            close_on_connect: shared.close_on_connect,
             store,
             information: shared.information,
             _accept: accept,
@@ -568,10 +637,27 @@ impl MockRelay {
         drop(self.hooks.send(Hook::Raw(text.to_owned())));
     }
 
+    /// Sends raw text frames as one burst — one write flush after every
+    /// frame has been queued, so they arrive back-to-back.
+    pub fn send_raw_batch(&self, frames: Vec<String>) {
+        drop(self.hooks.send(Hook::RawBatch(frames)));
+    }
+
     /// Toggles NIP-42: new connections get an `AUTH` challenge and all
     /// commands are refused with `auth-required:` until a good AUTH event.
     pub fn require_auth(&self, require: bool) {
         self.require_auth.store(require, Ordering::Relaxed);
+    }
+
+    /// While set, AUTH frames are logged but never answered with `OK`.
+    pub fn ignore_auth(&self, ignore: bool) {
+        self.ignore_auth.store(ignore, Ordering::Relaxed);
+    }
+
+    /// While set, every upgraded WebSocket is closed immediately after
+    /// the handshake.
+    pub fn close_on_connect(&self, close: bool) {
+        self.close_on_connect.store(close, Ordering::Relaxed);
     }
 
     /// Freezes the connection: the server stops reading the socket, so
@@ -612,6 +698,20 @@ impl MockRelay {
     #[must_use]
     pub fn connections(&self) -> usize {
         self.conns.load(Ordering::Relaxed)
+    }
+
+    /// Total WebSocket sessions ever upgraded — monotonic across
+    /// reconnects, unlike [`Self::connections`].
+    #[must_use]
+    pub fn accepted(&self) -> usize {
+        self.accepted.load(Ordering::Relaxed)
+    }
+
+    /// Waits until at least `count` WebSocket upgrades have been recorded.
+    pub async fn wait_for_accepted(&self, count: usize) {
+        while self.accepted() < count {
+            self.accept_notify.notified().await;
+        }
     }
 
     /// Waits for a client frame whose text contains `needle`.

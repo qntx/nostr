@@ -1,0 +1,4 @@
+bunker://3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d
+{"id":"req-1","method":"connect","params":["90a80db6eb294b9eab0b4e8ddfa3efe7263458ce2d07566df4e6c58868feef23","secret-token"]}
+{"id":"2","method":"sign_event","params":["{\"kind\":1,\"content\":\"héllo\"}"]}
+{"id":"r1","result":"sig-value"}

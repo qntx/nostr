@@ -102,6 +102,40 @@ A `vX.Y.Z` tag runs `publish-npm.yml` (publishing `packages/nostr`, `packages/no
   move to schema version 4 with a persistent `pending_deletions` table; IndexedDB stores move to
   version 7 and replay pending entries in insertion order. `MemoryIndexOptions.maxTombstones` and
   `ReactiveEventStoreOptions.maxTombstones` now trim id and coordinate tombstones only.
+- nk gossip now admits relay URLs learned from untrusted event data through one policy before they can
+  influence routing or publishing: plain `ws://` remains limited to opt-in or `.onion`, and loopback,
+  private, link-local, and local-resolution hosts (`localhost`, `*.localhost`, `*.local`) are refused by
+  default. This closes F-11, where a third-party `e`/`a` tag relay hint copied into a reply could make
+  `Client::publish` dial an attacker's `ws://` relay.
+- nk NIP-05 lookups refuse private-host domains before any network I/O unless
+  `HttpOptions::allow_private_hosts` is enabled.
+- nk Blossom upload/mirror descriptors must carry a parseable `https` or same-scheme URL whose path
+  contains the blob's lowercase hex hash.
+- nk relay fetches now deduplicate by event id before signature verification and are capped by
+  `RelayOptions::max_fetch_events`; a relay can no longer make one fetch retain unbounded duplicate
+  copies for its whole timeout (F-09).
+- nk relay NIP-42 authentication now bounds every signing/`OK` exchange by `request_timeout`,
+  coalesces rotating challenges into at most one signature in flight, and spends at most eight
+  signatures per connection before waiters fail with the relay's original `auth-required:` reason
+  (F-10/H-3).
+- nk relay reconnect backoff no longer resets when a relay accepts the WebSocket handshake and
+  immediately drops it; only connections stable for at least 10 seconds restart the backoff sequence,
+  matching the TS SDK (H-5).
+- nk's relay driver now yields to the runtime after each inbound text frame, so one buffered frame
+  burst cannot monopolize a current-thread runtime between frames.
+- nk relay pools now hold at most `MAX_ROUTED_RELAYS` (256) routed relays. A new routed relay evicts
+  the least-recently-active idle routed entry, a pool full of busy relays refuses to dial with
+  `relay::Error::PoolFull`, and one lazy sweeper drops routed relays after `PoolOptions::idle_timeout`
+  of inactivity so feed scrolling cannot accumulate sockets and driver tasks (I-12).
+- nk sync downloads now attempt at most 10 000 missing events per run and retain only events that
+  both belong to the requested id chunk and match the caller's sync filter; a malicious or inconsistent
+  relay can no longer smuggle unrelated events into gossip ingest and the local store, and an unbounded
+  `need` list cannot drive unbounded download work (H-1/ts I3).
+- nk stores NIP-46 connection secrets in zeroizing memory and compares secret echoes in constant
+  time, reducing exposure of bunker handshake secrets in memory and timing side channels (F-05/I-13).
+- nk honors at most one validated `https` NIP-46 `auth_url` challenge per request, without
+  credentials in the URL; invalid and repeated challenges can no longer feed applications arbitrary
+  URLs or re-arm the request deadline indefinitely.
 
 ### Added
 
@@ -201,6 +235,45 @@ A `vX.Y.Z` tag runs `publish-npm.yml` (publishing `packages/nostr`, `packages/no
   with the new `readonly code: StorageErrorCode` set to `"filter-too-complex"` (`StorageErrorCode`
   is exported from `@qntx/nostr/storage`; existing errors default to `"backend"`); nk-store returns
   the new `Error::FilterTooComplex { plans, max }` variant.
+- **BREAKING (nk):** `Routes::write`, `Routes::read`, and `Routes::dm` now return `&[AdmittedUrl]`
+  instead of `&[RelayUrl]`; use `AdmittedUrl::as_url` or `into_url` when a relay URL is needed.
+- nk `GossipOptions::allow_private_hosts` (default `false`) controls private-host relay admission.
+- nk `RemoteSignerOptions::{allow_insecure, allow_private_hosts}` (both default `false`) apply the same
+  admission policy to untrusted NIP-46 `switch_relays` replies; caller-supplied bunker/nostrconnect URI
+  relays remain trusted.
+- **BREAKING (nk):** the per-event relay-hint cap in gossip publishing is now 3 (was 5), matching the
+  TS SDK.
+- **BREAKING (nk):** `HttpOptions::max_response_size` is renamed to `max_blob_size`; JSON documents no
+  longer use that blob cap and are instead capped at `http::MAX_DOCUMENT_SIZE` (1 MiB).
+- **BREAKING (nk):** `HttpClient::get_blob` now takes a per-call `max_size: Option<usize>` argument;
+  `None` uses `HttpOptions::max_blob_size`.
+- nk adds `http::Error::PrivateHost` and `http::Error::InvalidDescriptorUrl`.
+- **BREAKING (nk):** `FetchEnd::Limit` is a new terminal state: a fetch whose filters have an
+  intrinsic bound (`ids`, `limit`, or replaceable/addressable authors) completes as soon as that
+  bound is reached and sends `CLOSE` without waiting for `EOSE`.
+- **BREAKING (nk):** nk adds `relay::Error::TooManyEvents` and
+  `RelayOptions::max_fetch_events` (default `DEFAULT_MAX_FETCH_EVENTS`, 10 000). Crossing the cap
+  fails the fetch and discards its collected events.
+- **BREAKING (nk):** a zero filter bound such as `limit: 0` now completes a fetch immediately with
+  no events and no `REQ` instead of waiting for the relay.
+- **BREAKING (nk):** `RelayPool::new` takes `PoolOptions` instead of `RelayOptions`; `PoolOptions`
+  contains `relay` plus `idle_timeout` (default `DEFAULT_IDLE_TIMEOUT`, 300 seconds).
+- **BREAKING (nk):** `RelayPool::relay` returns `Result<Relay>` and can fail with the new
+  `relay::Error::PoolFull`; `RelayPool::add` configures a relay that is never idle-evicted.
+- **BREAKING (nk):** `ClientOptions::relay` is renamed to `ClientOptions::pool`; the client signer
+  still overwrites `pool.relay.signer`.
+- nk `SyncReport::deferred` counts sync-download ids deferred by the per-run cap, and sync downloads
+  discard events outside the requested chunk or sync filter.
+- nk's crate metadata now builds docs.rs with all features and `docsrs` feature badges; `test-util`
+  remains documented because `MockRelay`/`MockHttp` are supported downstream integration-test APIs.
+- CI now runs the nk/nk-core cargo-fuzz matrix in-repo with per-target input-size limits, committed
+  vector-derived seed corpora, artifact upload on failure, and a two-second per-input timeout;
+  `scripts/check-version.ts` keeps the standalone fuzz lockfile's internal crates in workspace
+  lockstep and `scripts/sync-versions.ts` refreshes only those internal entries.
+- CI pins reusable qntx workflows to the v2.15.0 release commit SHA with Dependabot-updated tag
+  comments; version tags now run the full Rust or Bun CI verification before crate and npm publishes,
+  and a bare-metal `thumbv7em-none-eabihf` nk-core job checks both no_std feature sets for forbidden
+  `getrandom`/`tokio` dependencies.
 
 ### Fixed
 

@@ -1,0 +1,6 @@
+["EOSE","sub1"]
+["CLOSED","sub1","auth-required: we only allow authd"]
+["AUTH","challenge-string"]
+["COUNT","sub1",{"count":7}]
+["NEG-MSG","sub","deadbeef"]
+["NEG-ERR","sub","error: something"]

@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering as AOrd};
 
 use nk::client::{Client, ClientOptions, DmOptions};
 use nk::nip46::{Error as Nip46Error, RemoteSigner, RemoteSignerOptions};
-use nk::pool::{PoolEvent, RelayPool};
+use nk::pool::{PoolEvent, PoolOptions, RelayPool};
 use nk_core::nips::nip17::{DmRelayList, Recipient};
 use nk_core::nips::nip44::ConversationKey;
 use nk_core::nips::nip46::{BunkerUri, Method, NostrConnectUri, Request, Response};
@@ -44,11 +44,16 @@ enum Tamper {
 struct BunkerCfg {
     /// Overrides the `connect` reply (default `"ack"`).
     connect_result: Option<String>,
-    /// Answers `auth_url` once for this method, then delays the real
-    /// reply by `auth_delay`.
+    /// Answers `auth_url` for this method, then delays the real reply by
+    /// `auth_delay`.
     auth_url_for: Option<Method>,
-    /// Delay between `auth_url` and the real reply.
+    /// URLs sent as `auth_url` challenges instead of the default single
+    /// valid URL.
+    auth_urls: Vec<String>,
+    /// Delay between `auth_url` replies and the real reply.
     auth_delay: Duration,
+    /// Stop after the `auth_url` replies instead of sending the real reply.
+    auth_then_silent: bool,
     /// Raw `switch_relays` result (default `"null"`).
     switch_result: Option<String>,
     /// This method is answered with `error: "denied"`.
@@ -58,6 +63,8 @@ struct BunkerCfg {
     tamper: Tamper,
     /// Counts `auth_url` replies sent (for assertions).
     auth_sent: Arc<AtomicUsize>,
+    /// Records when each `auth_url` reply send starts.
+    auth_send_times: Arc<Mutex<Vec<std::time::Instant>>>,
 }
 
 /// An in-process bunker: remote-signer keys + the user keys it holds.
@@ -174,7 +181,7 @@ async fn bunker_reply(
 
 /// The bunker loop: subscribe for requests on every relay, answer each.
 async fn bunker_loop(relays: Vec<RelayUrl>, remote: Keys, user: Keys, cfg: BunkerCfg) {
-    let pool = RelayPool::new(RelayOptions::default());
+    let pool = RelayPool::new(PoolOptions::default());
     let filter = Filter::new()
         .kinds([Kind::NOSTR_CONNECT])
         .expect("filter")
@@ -220,21 +227,35 @@ async fn bunker_loop(relays: Vec<RelayUrl>, remote: Keys, user: Keys, cfg: Bunke
             continue;
         }
         if cfg.auth_url_for.as_ref() == Some(&req.method) && auth_used.insert(req.id.clone()) {
-            cfg.auth_sent.fetch_add(1, AOrd::Relaxed);
-            bunker_reply(
-                &pool,
-                &remote,
-                &relay,
-                event.pubkey(),
-                &conversation,
-                Response {
-                    id: req.id.clone(),
-                    result: Some(String::from("auth_url")),
-                    error: Some(String::from("https://auth.example/go")),
-                },
-            )
-            .await;
-            tokio::time::sleep(cfg.auth_delay).await;
+            let urls: Vec<&str> = if cfg.auth_urls.is_empty() {
+                vec!["https://auth.example/go"]
+            } else {
+                cfg.auth_urls.iter().map(String::as_str).collect()
+            };
+            for url in urls {
+                cfg.auth_sent.fetch_add(1, AOrd::Relaxed);
+                cfg.auth_send_times
+                    .lock()
+                    .expect("lock")
+                    .push(std::time::Instant::now());
+                bunker_reply(
+                    &pool,
+                    &remote,
+                    &relay,
+                    event.pubkey(),
+                    &conversation,
+                    Response {
+                        id: req.id.clone(),
+                        result: Some(String::from("auth_url")),
+                        error: Some(String::from(url)),
+                    },
+                )
+                .await;
+                tokio::time::sleep(cfg.auth_delay).await;
+            }
+            if cfg.auth_then_silent {
+                continue;
+            }
         }
         let (result, error) = bunker_answer(&cfg, &req, &user);
         bunker_reply(
@@ -320,6 +341,52 @@ async fn bunker_connect_and_rpc_round_trips() {
     assert_eq!(uri.remote_signer, b.remote.public_key());
     assert_eq!(uri.relays, [mock.url().to_string()]);
     assert_eq!(uri.secret.as_deref(), Some("s3cr3t"));
+    signer.close().await;
+}
+
+#[tokio::test]
+async fn connect_accepts_secret_echo() {
+    let mut mock = MockRelay::start().await.expect("mock");
+    let b = bunker(
+        &mut [&mut mock],
+        BunkerCfg {
+            connect_result: Some(String::from("echo-secret")),
+            ..BunkerCfg::default()
+        },
+    )
+    .await;
+    let signer = RemoteSigner::connect(
+        &uri_for(&b, &[&mut mock], "echo-secret"),
+        keys_n(0xC5),
+        RemoteSignerOptions::default(),
+    )
+    .await
+    .expect("secret echo connect");
+    signer.ping().await.expect("ping");
+    signer.close().await;
+}
+
+#[tokio::test]
+async fn debug_output_hides_connection_and_client_secrets() {
+    let mut mock = MockRelay::start().await.expect("mock");
+    let b = bunker(&mut [&mut mock], BunkerCfg::default()).await;
+    let client = keys_n(0xC4);
+    let mut options = RemoteSignerOptions::default();
+    options.relay.signer = Some(Arc::new(client.clone()));
+    let signer = RemoteSigner::connect(
+        &uri_for(&b, &[&mut mock], "debug-connection-secret"),
+        client,
+        options.clone(),
+    )
+    .await
+    .expect("connect");
+    let signer_debug = format!("{signer:?}");
+    let options_debug = format!("{options:?}");
+    let client_secret_hex = "c4".repeat(32);
+    for text in [&signer_debug, &options_debug] {
+        assert!(!text.contains("debug-connection-secret"), "{text}");
+        assert!(!text.contains(&client_secret_hex), "{text}");
+    }
     signer.close().await;
 }
 
@@ -411,6 +478,109 @@ async fn auth_url_extends_the_deadline() {
 }
 
 #[tokio::test]
+async fn auth_url_accepts_the_first_valid_https_only() {
+    let mut mock = MockRelay::start().await.expect("mock");
+    let valid = "https://auth.example/approved";
+    let sent = Arc::new(AtomicUsize::new(0));
+    let b = bunker(
+        &mut [&mut mock],
+        BunkerCfg {
+            auth_url_for: Some(Method::SignEvent),
+            auth_urls: vec![
+                String::from("http://auth.example/insecure"),
+                String::from("javascript:alert(1)"),
+                String::from(valid),
+            ],
+            auth_delay: Duration::ZERO,
+            auth_sent: Arc::clone(&sent),
+            ..BunkerCfg::default()
+        },
+    )
+    .await;
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let seen2 = Arc::clone(&seen);
+    let signer = RemoteSigner::connect(
+        &uri_for(&b, &[&mut mock], ""),
+        keys_n(0xCA),
+        opts(|o| {
+            o.request_timeout = Duration::from_secs(2);
+            o.auth_timeout = Duration::from_secs(2);
+            o.on_auth_url = Some(Arc::new(move |u| {
+                seen2.lock().expect("lock").push(u.to_owned());
+            }));
+        }),
+    )
+    .await
+    .expect("connect");
+    let unsigned = EventBuilder::new(Kind::new(1), "auth me").build(b.user.public_key());
+    signer
+        .sign_event(unsigned)
+        .await
+        .expect("sign after valid auth_url");
+    assert_eq!(sent.load(AOrd::Relaxed), 3);
+    let urls = seen.lock().expect("lock");
+    assert_eq!(urls.as_slice(), [valid]);
+}
+
+#[tokio::test]
+async fn repeated_auth_url_does_not_rearm_the_deadline() {
+    let mut mock = MockRelay::start().await.expect("mock");
+    let valid = "https://auth.example/again";
+    let auth_timeout = Duration::from_millis(600);
+    let sent = Arc::new(AtomicUsize::new(0));
+    let send_times = Arc::new(Mutex::new(Vec::new()));
+    let b = bunker(
+        &mut [&mut mock],
+        BunkerCfg {
+            auth_url_for: Some(Method::SignEvent),
+            auth_urls: vec![String::from(valid), String::from(valid)],
+            auth_delay: Duration::from_millis(400),
+            auth_then_silent: true,
+            auth_sent: Arc::clone(&sent),
+            auth_send_times: Arc::clone(&send_times),
+            ..BunkerCfg::default()
+        },
+    )
+    .await;
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let seen2 = Arc::clone(&seen);
+    let signer = RemoteSigner::connect(
+        &uri_for(&b, &[&mut mock], ""),
+        keys_n(0xCB),
+        opts(|o| {
+            o.request_timeout = Duration::from_millis(300);
+            o.auth_timeout = auth_timeout;
+            o.on_auth_url = Some(Arc::new(move |u| {
+                seen2.lock().expect("lock").push(u.to_owned());
+            }));
+        }),
+    )
+    .await
+    .expect("connect");
+    let unsigned = EventBuilder::new(Kind::new(1), "never signed").build(b.user.public_key());
+    let result = signer.sign_event(unsigned).await;
+    let ended_at = std::time::Instant::now();
+    match result {
+        Err(Nip46Error::Timeout) => {}
+        other => panic!("expected Timeout, got {other:?}"),
+    }
+    assert_eq!(sent.load(AOrd::Relaxed), 2);
+    let second_sent = {
+        let times = send_times.lock().expect("lock");
+        assert_eq!(times.len(), 2);
+        times[1]
+    };
+    let rearmed_deadline = second_sent + auth_timeout;
+    assert!(
+        ended_at < rearmed_deadline,
+        "timeout passed the second auth_url's re-armed deadline by {:?}",
+        ended_at.saturating_duration_since(rearmed_deadline)
+    );
+    let url_count = seen.lock().expect("lock").len();
+    assert_eq!(url_count, 1, "only the first auth_url may be honored");
+}
+
+#[tokio::test]
 async fn silent_method_times_out() {
     let mut mock = MockRelay::start().await.expect("mock");
     let b = bunker(
@@ -499,7 +669,10 @@ async fn switch_relays_moves_the_listener() {
     let signer = RemoteSigner::connect(
         &uri_for(&b, &[&mut mock_a], ""),
         keys_n(0xCA),
-        RemoteSignerOptions::default(),
+        opts(|o| {
+            o.allow_insecure = true;
+            o.allow_private_hosts = true;
+        }),
     )
     .await
     .expect("connect");
@@ -512,6 +685,35 @@ async fn switch_relays_moves_the_listener() {
             .is_some(),
         "no RPC frame on mock B"
     );
+}
+
+#[tokio::test]
+async fn switch_relays_private_reply_is_ignored_under_default_options() {
+    let mut mock_a = MockRelay::start().await.expect("a");
+    let mut mock_b = MockRelay::start().await.expect("b");
+    let b_url = mock_b.url();
+    let b = bunker(
+        &mut [&mut mock_a, &mut mock_b],
+        BunkerCfg {
+            switch_result: Some(format!(r#"["{b_url}"]"#)),
+            ..BunkerCfg::default()
+        },
+    )
+    .await;
+    let signer = RemoteSigner::connect(
+        &uri_for(&b, &[&mut mock_a], ""),
+        keys_n(0xCB),
+        RemoteSignerOptions::default(),
+    )
+    .await
+    .expect("connect");
+    assert_eq!(signer.bunker_uri().relays, [mock_a.url().to_string()]);
+    assert!(matches!(
+        signer.switch_relays().await,
+        Err(Nip46Error::NoRelays)
+    ));
+    assert_eq!(signer.bunker_uri().relays, [mock_a.url().to_string()]);
+    signer.ping().await.expect("rpc still works");
 }
 
 #[tokio::test]
@@ -672,6 +874,7 @@ async fn client_sends_dm_through_remote_signer() {
         let arc: Arc<dyn NostrSigner> = Arc::new(signer.clone());
         o.signer = Some(arc);
         o.gossip.allow_insecure = true;
+        o.gossip.allow_private_hosts = true;
         Client::new(o)
     };
     let bob = keys_n(0xD2);
@@ -679,6 +882,7 @@ async fn client_sends_dm_through_remote_signer() {
         let mut o = ClientOptions::default();
         o.signer = Some(Arc::new(bob.clone()));
         o.gossip.allow_insecure = true;
+        o.gossip.allow_private_hosts = true;
         Client::new(o)
     };
     // Route alice's and bob's DMs through the two mocks.

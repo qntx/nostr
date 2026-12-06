@@ -73,6 +73,25 @@ const LOCK = {
   ],
 };
 
+const FUZZ_LOCK = {
+  package: [
+    { name: "nk-core", version: "0.9.0" },
+    { name: "nk-fuzz", version: "0.0.0" },
+    {
+      name: "libfuzzer-sys",
+      version: "0.4.13",
+      source: "registry+https://github.com/rust-lang/crates.io-index",
+    },
+  ],
+};
+
+const FUZZ_LOCK_11 = {
+  package: [
+    { name: "nk-core", version: "0.11.0" },
+    { name: "nk-fuzz", version: "0.0.0" },
+  ],
+};
+
 // bun.lock mirrors the workspace manifests under `workspaces` keyed by
 // directory; the root entry ("") has no version and is skipped.
 const BUN_LOCK = {
@@ -112,7 +131,9 @@ const PACKAGES_11 = [
 
 describe("check-version", () => {
   test("accepts synced versions", () => {
-    expect(checkVersion(PACKAGES, PARSED, CARGO_TOML, MEMBERS, LOCK, BUN_LOCK)).toStrictEqual([]);
+    expect(
+      checkVersion(PACKAGES, PARSED, CARGO_TOML, MEMBERS, LOCK, FUZZ_LOCK, BUN_LOCK),
+    ).toStrictEqual([]);
   });
 
   test("rejects a missing version", () => {
@@ -122,6 +143,7 @@ describe("check-version", () => {
       CARGO_TOML,
       MEMBERS,
       LOCK,
+      FUZZ_LOCK,
       BUN_LOCK,
     );
     expect(errors).toStrictEqual([
@@ -139,6 +161,7 @@ describe("check-version", () => {
       CARGO_TOML,
       MEMBERS,
       LOCK,
+      FUZZ_LOCK,
       BUN_LOCK,
     );
     expect(errors).toStrictEqual([
@@ -155,6 +178,7 @@ describe("check-version", () => {
       CARGO_TOML,
       MEMBERS,
       LOCK,
+      FUZZ_LOCK,
       BUN_LOCK,
     );
     expect(errors).toStrictEqual([
@@ -166,7 +190,15 @@ describe("check-version", () => {
     const pkg = structuredClone(NOSTR_WASM.pkg);
     pkg.devDependencies["typescript"] = "^7.0.2";
     expect(
-      checkVersion([NOSTR, { ...NOSTR_WASM, pkg }], PARSED, CARGO_TOML, MEMBERS, LOCK, BUN_LOCK),
+      checkVersion(
+        [NOSTR, { ...NOSTR_WASM, pkg }],
+        PARSED,
+        CARGO_TOML,
+        MEMBERS,
+        LOCK,
+        FUZZ_LOCK,
+        BUN_LOCK,
+      ),
     ).toStrictEqual([]);
   });
 
@@ -179,6 +211,7 @@ describe("check-version", () => {
       CARGO_TOML_11,
       MEMBERS,
       LOCK_11,
+      FUZZ_LOCK_11,
       STALE_BUN_LOCK,
     );
     expect(errors).toStrictEqual([
@@ -188,7 +221,9 @@ describe("check-version", () => {
   });
 
   test("rejects a bun.lock workspace entry that is missing", () => {
-    const errors = checkVersion(PACKAGES, PARSED, CARGO_TOML, MEMBERS, LOCK, { workspaces: {} });
+    const errors = checkVersion(PACKAGES, PARSED, CARGO_TOML, MEMBERS, LOCK, FUZZ_LOCK, {
+      workspaces: {},
+    });
     expect(errors).toStrictEqual([
       'bun.lock: missing workspaces["packages/nostr"] entry',
       'bun.lock: missing workspaces["packages/nostr-wasm"] entry',
@@ -197,7 +232,15 @@ describe("check-version", () => {
 
   test("accepts a bumped pair with a synced lock", () => {
     expect(
-      checkVersion(PACKAGES_11, PARSED_11, CARGO_TOML_11, MEMBERS, LOCK_11, BUN_LOCK_11),
+      checkVersion(
+        PACKAGES_11,
+        PARSED_11,
+        CARGO_TOML_11,
+        MEMBERS,
+        LOCK_11,
+        FUZZ_LOCK_11,
+        BUN_LOCK_11,
+      ),
     ).toStrictEqual([]);
   });
 
@@ -208,6 +251,7 @@ describe("check-version", () => {
       CARGO_TOML,
       MEMBERS,
       LOCK,
+      FUZZ_LOCK,
       BUN_LOCK,
     );
     expect(errors).toStrictEqual([
@@ -223,6 +267,7 @@ describe("check-version", () => {
       CARGO_TOML,
       { "crates/nk-core/Cargo.toml": { package: { version: "0.9.0" } } },
       LOCK,
+      FUZZ_LOCK,
       BUN_LOCK,
     );
     expect(errors).toStrictEqual([
@@ -233,7 +278,7 @@ describe("check-version", () => {
   test("rejects an internal dependency without an exact pin", () => {
     const parsed = structuredClone(PARSED);
     parsed.workspace.dependencies["nk-core"].version = "^0.9.0";
-    const errors = checkVersion(PACKAGES, parsed, CARGO_TOML, MEMBERS, LOCK, BUN_LOCK);
+    const errors = checkVersion(PACKAGES, parsed, CARGO_TOML, MEMBERS, LOCK, FUZZ_LOCK, BUN_LOCK);
     expect(errors).toStrictEqual([
       'Cargo.toml: internal dependency "nk-core" must use version "=0.9.0", got "^0.9.0"',
     ]);
@@ -246,6 +291,7 @@ describe("check-version", () => {
       `${CARGO_TOML}\n# pinned at 0.9.0 for the release\n`,
       MEMBERS,
       LOCK,
+      FUZZ_LOCK,
       BUN_LOCK,
     );
     expect(errors).toStrictEqual([
@@ -256,9 +302,24 @@ describe("check-version", () => {
   test("rejects a stale Cargo.lock member version", () => {
     const lock = structuredClone(LOCK);
     lock.package[0] = { name: "nk-core", version: "0.9.1" };
-    const errors = checkVersion(PACKAGES, PARSED, CARGO_TOML, MEMBERS, lock, BUN_LOCK);
+    const errors = checkVersion(PACKAGES, PARSED, CARGO_TOML, MEMBERS, lock, FUZZ_LOCK, BUN_LOCK);
     expect(errors).toStrictEqual([
       'Cargo.lock: workspace member "nk-core" has version "0.9.1", expected "0.9.0"',
     ]);
+  });
+
+  test("rejects a stale fuzz lock internal crate version", () => {
+    const fuzzLock = structuredClone(FUZZ_LOCK);
+    fuzzLock.package[0] = { name: "nk-core", version: "0.8.0" };
+    const errors = checkVersion(PACKAGES, PARSED, CARGO_TOML, MEMBERS, LOCK, fuzzLock, BUN_LOCK);
+    expect(errors).toStrictEqual([
+      'fuzz/Cargo.lock: internal crate "nk-core" has version "0.8.0", expected "0.9.0"',
+    ]);
+  });
+
+  test("accepts the private fuzz crate and sourced packages in the fuzz lock", () => {
+    expect(
+      checkVersion(PACKAGES, PARSED, CARGO_TOML, MEMBERS, LOCK, FUZZ_LOCK, BUN_LOCK),
+    ).toStrictEqual([]);
   });
 });

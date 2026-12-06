@@ -109,6 +109,43 @@ async fn upload_descriptor_hash_mismatch() {
 }
 
 #[tokio::test]
+async fn upload_descriptor_without_hash_in_url_is_invalid() {
+    let http = MockHttp::start().await.unwrap();
+    let server = server(&http);
+    let hash = BlobHash::of(DATA);
+    http.route(
+        "PUT",
+        "/upload",
+        MockResponse::new(200).body(descriptor(&hash, "https://x/blob")),
+    );
+    let err = client()
+        .upload(&server, DATA.to_vec(), None, &auth(None))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, Error::InvalidDescriptorUrl), "{err:?}");
+}
+
+#[tokio::test]
+async fn get_blob_size_override_caps_only_that_call() {
+    let http = MockHttp::start().await.unwrap();
+    let server = server(&http);
+    let data = vec![42u8; 2 * 1024 * 1024];
+    let hash = BlobHash::of(&data);
+    http.route(
+        "GET",
+        &format!("/{hash}"),
+        MockResponse::new(200).body(data.clone()),
+    );
+    let err = client()
+        .get_blob(&server, &hash, Some(1024 * 1024))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, Error::BodyTooLarge), "{err:?}");
+    let got = client().get_blob(&server, &hash, None).await.unwrap();
+    assert_eq!(got, data);
+}
+
+#[tokio::test]
 async fn check_upload_sends_preflight_headers() {
     let mut http = MockHttp::start().await.unwrap();
     let server = server(&http);
@@ -254,14 +291,14 @@ async fn get_blob_verifies_the_hash() {
         &format!("/{hash}"),
         MockResponse::new(200).body(DATA),
     );
-    assert_eq!(client().get_blob(&server, &hash).await.unwrap(), DATA);
+    assert_eq!(client().get_blob(&server, &hash, None).await.unwrap(), DATA);
 
     http.route(
         "GET",
         &format!("/{hash}"),
         MockResponse::new(200).body(b"tampered"),
     );
-    let err = client().get_blob(&server, &hash).await.unwrap_err();
+    let err = client().get_blob(&server, &hash, None).await.unwrap_err();
     assert!(matches!(err, Error::HashMismatch), "{err:?}");
 }
 
@@ -310,7 +347,7 @@ async fn upload_to_servers_falls_back() {
     b.route(
         "PUT",
         "/upload",
-        MockResponse::new(200).body(descriptor(&hash, "https://b/")),
+        MockResponse::new(200).body(descriptor(&hash, &format!("https://b/{hash}"))),
     );
     let auth = auth(None);
     let result = client()
@@ -370,7 +407,7 @@ async fn client_signed_auth_round_trips_the_header() {
     http.route(
         "PUT",
         "/upload",
-        MockResponse::new(200).body(descriptor(&hash, "https://x/")),
+        MockResponse::new(200).body(descriptor(&hash, &format!("https://x/{hash}"))),
     );
     let mut options = ClientOptions::default();
     options.signer = Some(Arc::new(Keys::generate().unwrap()));

@@ -1,0 +1,2 @@
+nostrconnect://3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d?relay=wss%3A%2F%2Frelay.damus.io&relay=wss%3A%2F%2Frelay.two&secret=hunter2&perms=nip44_encrypt%2Csign_event&name=My+App&url=https%3A%2F%2Fmy.app%2F&image=https%3A%2F%2Fmy.app%2Fi.png
+{"id":"req-1","method":"connect","params":["90a80db6eb294b9eab0b4e8ddfa3efe7263458ce2d07566df4e6c58868feef23","secret-token"]}

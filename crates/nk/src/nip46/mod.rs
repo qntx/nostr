@@ -27,13 +27,15 @@ use nk_core::{
     Event, EventBuilder, Filter, Keys, Kind, PublicKey, RelayUrl, SignerBackendError, SignerError,
     SysRng, Tag, UnsignedEvent,
 };
+use subtle::ConstantTimeEq;
 use tokio::sync::OnceCell;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use tracing::debug;
+use zeroize::Zeroizing;
 
-use crate::gossip::P_TAG;
-use crate::pool::{PoolEvent, RelayPool};
+use crate::gossip::{Admission, P_TAG, admit_str};
+use crate::pool::{PoolEvent, PoolOptions, RelayPool};
 use crate::relay::{self, PublishOutcome, RelayOptions};
 
 /// The result type for this module.
@@ -47,7 +49,7 @@ pub enum Error {
     /// The URI lists no relays.
     #[error("the URI lists no relays")]
     NoRelays,
-    /// A relay URL in the URI (or a `switch_relays` reply) is invalid.
+    /// A relay URL in the caller-supplied URI is invalid.
     #[error("invalid relay URL")]
     InvalidRelayUrl(#[source] nk_core::url::Error),
     /// The client keys do not match the `nostrconnect://` URI.
@@ -114,19 +116,31 @@ pub type AuthUrlCallback = Arc<dyn Fn(&str) + Send + Sync>;
 pub struct RemoteSignerOptions {
     /// Deadline for one RPC reply.
     pub request_timeout: Duration,
-    /// Deadline after an `auth_url` challenge, and for the
-    /// `nostrconnect://` handshake.
+    /// Deadline after the first valid `auth_url` challenge, and for the
+    /// `nostrconnect://` handshake. Later `auth_url` replies do not move
+    /// the request deadline.
     pub auth_timeout: Duration,
     /// Requested permissions sent with `connect` (`method[:kind]` list).
     pub perms: Vec<String>,
     /// Client metadata sent with `connect`.
     pub metadata: Option<ClientMetadata>,
-    /// Called with the URL when the bunker answers `auth_url` for a
-    /// pending request.
+    /// Called with the first valid `auth_url` challenge for a pending
+    /// request: an `https` URL without credentials. Called at most once
+    /// per request; invalid and repeated challenges are ignored.
     pub on_auth_url: Option<AuthUrlCallback>,
     /// `RelayOptions` for the private pool — `signer` is overwritten
     /// with the client keys.
     pub relay: RelayOptions,
+    /// Admit plain `ws://` URLs from `switch_relays` replies. Same
+    /// meaning as [`crate::gossip::GossipOptions::allow_insecure`]; the
+    /// caller-supplied bunker/nostrconnect URI relays are trusted and
+    /// stay unfiltered.
+    pub allow_insecure: bool,
+    /// Admit private-host URLs from `switch_relays` replies. Same
+    /// meaning as [`crate::gossip::GossipOptions::allow_private_hosts`];
+    /// the caller-supplied bunker/nostrconnect URI relays are trusted
+    /// and stay unfiltered.
+    pub allow_private_hosts: bool,
 }
 
 impl Default for RemoteSignerOptions {
@@ -138,6 +152,8 @@ impl Default for RemoteSignerOptions {
             metadata: None,
             on_auth_url: None,
             relay: RelayOptions::default(),
+            allow_insecure: false,
+            allow_private_hosts: false,
         }
     }
 }
@@ -151,6 +167,8 @@ impl fmt::Debug for RemoteSignerOptions {
             .field("metadata", &self.metadata)
             .field("on_auth_url", &self.on_auth_url.as_ref().map(|_| ".."))
             .field("relay", &self.relay)
+            .field("allow_insecure", &self.allow_insecure)
+            .field("allow_private_hosts", &self.allow_private_hosts)
             .finish()
     }
 }
@@ -164,7 +182,7 @@ struct Inner {
     remote: PublicKey,
     /// The handshake secret, echoed back to persistence via
     /// `bunker_uri` — never logged.
-    secret: Option<String>,
+    secret: Option<Zeroizing<String>>,
     /// Client↔remote NIP-44 channel, derived once.
     conversation: ConversationKey,
     /// The private relay pool.
@@ -201,6 +219,20 @@ pub struct RemoteSigner {
     inner: Arc<Inner>,
 }
 
+/// Constant-time secret equality; a length mismatch is false.
+fn secret_eq(left: &str, right: &str) -> bool {
+    bool::from(left.as_bytes().ct_eq(right.as_bytes()))
+}
+
+/// An auth challenge the application may open: HTTPS only, with no
+/// credentials embedded in the URL.
+fn valid_auth_url(raw: &str) -> bool {
+    let Ok(url) = url::Url::parse(raw) else {
+        return false;
+    };
+    url.scheme() == "https" && url.username().is_empty() && url.password().is_none()
+}
+
 /// Parses and deduplicates the URI's relay list, keeping order.
 fn parse_relays(raw: &[String]) -> Result<Vec<RelayUrl>> {
     let mut seen = HashSet::with_capacity(raw.len());
@@ -222,7 +254,10 @@ fn parse_relays(raw: &[String]) -> Result<Vec<RelayUrl>> {
 fn pool_with(options: &RemoteSignerOptions, client: &Keys) -> RelayPool {
     let mut relay = options.relay.clone();
     relay.signer = Some(Arc::new(client.clone()));
-    RelayPool::new(relay)
+    RelayPool::new(PoolOptions {
+        relay,
+        ..PoolOptions::default()
+    })
 }
 
 /// Subscribes `pool` for responses on `relays` — kinds 24133 authored
@@ -275,11 +310,14 @@ impl RemoteSigner {
     async fn assemble(
         client: Keys,
         remote: PublicKey,
-        secret: Option<String>,
+        secret: Option<Zeroizing<String>>,
         relays: Vec<RelayUrl>,
         pool: RelayPool,
         options: RemoteSignerOptions,
     ) -> Result<Self> {
+        for url in &relays {
+            drop(pool.add(url));
+        }
         let conversation =
             ConversationKey::derive(client.secret_key(), &remote).map_err(Error::Encrypt)?;
         let pending = Arc::new(rpc::Pending::default());
@@ -327,7 +365,7 @@ impl RemoteSigner {
         Self::assemble(
             client,
             bunker.remote_signer,
-            bunker.secret.clone(),
+            bunker.secret.as_ref().map(|s| Zeroizing::new(s.clone())),
             relays,
             pool,
             options,
@@ -353,20 +391,28 @@ impl RemoteSigner {
         let signer = Self::attach(bunker, client, options).await?;
         let ready = async {
             let remote = signer.inner.remote;
-            let secret = bunker.secret.clone();
+            let secret = bunker.secret.as_ref().map(|s| Zeroizing::new(s.clone()));
             let perms = signer.inner.options.perms.clone();
             let metadata = signer.inner.options.metadata.clone();
-            let result = signer
-                .rpc(move |id| {
-                    Request::connect(id, &remote, secret.as_deref(), &perms, metadata.as_ref())
-                })
-                .await?;
+            let result = Zeroizing::new(
+                signer
+                    .rpc(move |id| {
+                        Request::connect(
+                            id,
+                            &remote,
+                            secret.as_deref().map(String::as_str),
+                            &perms,
+                            metadata.as_ref(),
+                        )
+                    })
+                    .await?,
+            );
             let secret_ok = signer
                 .inner
                 .secret
                 .as_deref()
-                .is_some_and(|s| !s.is_empty() && result == s);
-            if result != "ack" && !secret_ok {
+                .is_some_and(|s| !s.is_empty() && secret_eq(&result, s));
+            if result.as_str() != "ack" && !secret_ok {
                 return Err(Error::UnexpectedResult(Method::Connect));
             }
             if let Err(e) = signer.switch_relays().await {
@@ -430,7 +476,10 @@ impl RemoteSigner {
                             && let Ok(payload) = conversation.decrypt(event.content())
                             && let Ok(response) =
                                 nk_core::nips::nip46::Response::from_json(&payload)
-                            && response.result.as_deref() == Some(uri.secret())
+                            && response
+                                .result
+                                .as_deref()
+                                .is_some_and(|result| secret_eq(result, uri.secret()))
                         {
                             break Ok(event.pubkey());
                         }
@@ -452,7 +501,7 @@ impl RemoteSigner {
         let signer = Self::assemble(
             client,
             remote,
-            Some(uri.secret().to_owned()),
+            Some(Zeroizing::new(uri.secret().to_owned())),
             relays,
             pool,
             options,
@@ -477,8 +526,8 @@ impl RemoteSigner {
 
     /// One RPC round trip: register the reply channel first, then
     /// encrypt, sign, and publish the kind-24133 request on the current
-    /// relays. A reply racing the publish wins; `auth_url` replies move
-    /// the deadline to `auth_timeout`.
+    /// relays. A reply racing the publish wins; the first valid `auth_url`
+    /// moves the deadline to `auth_timeout` once.
     async fn rpc(&self, request: impl FnOnce(String) -> Request) -> Result<String> {
         let inner = &*self.inner;
         if inner.closed.load(Ordering::Relaxed) {
@@ -512,6 +561,7 @@ impl RemoteSigner {
             .clone();
         let mut publish = std::pin::pin!(inner.pool.publish(&relays, &event).fuse());
         let mut deadline = Instant::now() + inner.options.request_timeout;
+        let mut auth_url_honored = false;
         let result = loop {
             tokio::select! {
                 out = &mut publish => {
@@ -522,12 +572,17 @@ impl RemoteSigner {
                 }
                 reply = rx.recv() => match reply {
                     Some(rpc::Reply::AuthUrl(url)) => {
-                        if !url.is_empty()
-                            && let Some(callback) = &inner.options.on_auth_url
-                        {
-                            callback(&url);
+                        if auth_url_honored {
+                            debug!("ignoring repeated nip46 auth_url");
+                        } else if valid_auth_url(&url) {
+                            if let Some(callback) = &inner.options.on_auth_url {
+                                callback(&url);
+                            }
+                            deadline = Instant::now() + inner.options.auth_timeout;
+                            auth_url_honored = true;
+                        } else {
+                            debug!("ignoring invalid nip46 auth_url");
                         }
-                        deadline = Instant::now() + inner.options.auth_timeout;
                     }
                     Some(rpc::Reply::Response { result, error }) => {
                         break match (result, error) {
@@ -659,15 +714,33 @@ impl RemoteSigner {
     ///
     /// # Errors
     ///
-    /// [`Error::Codec`] on a malformed result; [`Error::NoRelays`] on an
-    /// empty list; [`Error::InvalidRelayUrl`] on a bad URL; the RPC
-    /// errors.
+    /// [`Error::Codec`] on a malformed result; [`Error::NoRelays`] when
+    /// no admissible relay remains; the RPC errors. Invalid or
+    /// inadmissible reply URLs are dropped.
     pub async fn switch_relays(&self) -> Result<Option<Vec<RelayUrl>>> {
         let result = self.rpc(call(Method::SwitchRelays, Vec::new())).await?;
         let Some(raw) = parse_switch_relays(&result).map_err(Error::Codec)? else {
             return Ok(None);
         };
-        let new_relays = parse_relays(&raw)?;
+        let policy = Admission {
+            allow_insecure: self.inner.options.allow_insecure,
+            allow_private_hosts: self.inner.options.allow_private_hosts,
+        };
+        let mut seen = HashSet::with_capacity(raw.len());
+        let new_relays: Vec<RelayUrl> = raw
+            .iter()
+            .filter_map(|url| admit_str(url, policy))
+            .filter_map(|url| {
+                let url = url.into_url();
+                seen.insert(url.clone()).then_some(url)
+            })
+            .collect();
+        if new_relays.is_empty() {
+            return Err(Error::NoRelays);
+        }
+        for url in &new_relays {
+            drop(self.inner.pool.add(url));
+        }
         // The new listener goes up before the old one drops — no reply
         // window is left uncovered.
         let handle = spawn_listener(
@@ -754,7 +827,7 @@ impl RemoteSigner {
                 .iter()
                 .map(|u| u.as_str().to_owned())
                 .collect(),
-            secret: self.inner.secret.clone(),
+            secret: self.inner.secret.as_ref().map(|s| s.as_str().to_owned()),
         }
     }
 
@@ -837,10 +910,15 @@ impl nk_core::NostrSigner for RemoteSigner {
 
 impl fmt::Debug for RemoteSigner {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let relays = self
+            .inner
+            .relays
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
         f.debug_struct("RemoteSigner")
             .field("remote", &self.inner.remote)
             .field("client", &self.inner.client.public_key())
-            .field("relays", &self.bunker_uri().relays)
+            .field("relays", &relays)
             .finish_non_exhaustive()
     }
 }

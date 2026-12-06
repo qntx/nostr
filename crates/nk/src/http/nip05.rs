@@ -4,7 +4,8 @@ use nk_core::PublicKey;
 use nk_core::nips::nip05::{Nip05Address, Nip05Document};
 use nk_core::nips::nip19::ProfilePointer;
 
-use super::{Error, HttpClient, Response, Result, utf8};
+use super::{Error, HttpClient, MAX_DOCUMENT_SIZE, Response, Result, utf8};
+use crate::gossip::admission::is_private_host_str;
 
 impl HttpClient {
     /// Fetches `address`'s `nostr.json`. NIP-05 requires an exact 200 —
@@ -14,8 +15,13 @@ impl HttpClient {
     ///
     /// [`Error::Status`] on any non-200 status (with `X-Reason` when
     /// sent); [`Error::Nip05`] on a document failing the wire checks;
-    /// the transport errors of `HttpClient::send`.
+    /// [`Error::PrivateHost`] when the domain is private and
+    /// `HttpOptions::allow_private_hosts` is false — checked before any
+    /// I/O; the transport errors of `HttpClient::send`.
     pub async fn nip05_document(&self, address: &Nip05Address) -> Result<Nip05Document> {
+        if !self.options.allow_private_hosts && is_private_host_str(address.domain()) {
+            return Err(Error::PrivateHost);
+        }
         self.nip05_document_at(&address.well_known_url()).await
     }
 
@@ -26,7 +32,9 @@ impl HttpClient {
             status,
             reason,
             body,
-        } = self.send(hyper::Method::GET, url, &[], None).await?;
+        } = self
+            .send(hyper::Method::GET, url, &[], None, MAX_DOCUMENT_SIZE)
+            .await?;
         if status != 200 {
             return Err(Error::Status { status, reason });
         }
@@ -153,5 +161,41 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(err, Error::Nip05(_)), "{err:?}");
+    }
+
+    #[tokio::test]
+    async fn private_hosts_are_refused_before_network() {
+        for raw in ["alice@127.0.0.1", "alice@printer.local"] {
+            let address = Nip05Address::from_str(raw).unwrap();
+            let err = client().nip05_document(&address).await.unwrap_err();
+            assert!(matches!(err, Error::PrivateHost), "{raw}: {err:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn allow_private_hosts_disables_the_refusal() {
+        let options = HttpOptions {
+            allow_private_hosts: true,
+            ..HttpOptions::default()
+        };
+        let client = HttpClient::new(options).unwrap();
+        let address = Nip05Address::from_str("alice@127.0.0.1").unwrap();
+        let err = client.nip05_document(&address).await.unwrap_err();
+        assert!(!matches!(err, Error::PrivateHost), "{err:?}");
+    }
+
+    #[tokio::test]
+    async fn document_size_is_capped() {
+        let http = MockHttp::start().await.unwrap();
+        http.route(
+            "GET",
+            "/",
+            MockResponse::new(200).body(vec![b'x'; MAX_DOCUMENT_SIZE + 1]),
+        );
+        let err = client()
+            .nip05_document_at(&format!("{}/", http.url()))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, Error::BodyTooLarge), "{err:?}");
     }
 }

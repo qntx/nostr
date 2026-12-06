@@ -20,6 +20,10 @@ use std::time::Duration;
 use http_body_util::BodyExt;
 use hyper::body::Bytes;
 
+/// Maximum size of a JSON document response — NIP-05, NIP-11, Blossom
+/// descriptors and lists. Matches the TS SDK.
+pub const MAX_DOCUMENT_SIZE: usize = 1024 * 1024;
+
 /// The result type for this module.
 pub type Result<T, E = Error> = core::result::Result<T, E>;
 
@@ -44,6 +48,15 @@ pub enum Error {
     /// The URL does not parse.
     #[error("invalid url")]
     InvalidUrl,
+    /// A NIP-05 domain is loopback, private, link-local, or locally
+    /// resolved and `HttpOptions::allow_private_hosts` is false. The host
+    /// is never echoed.
+    #[error("refusing a private host")]
+    PrivateHost,
+    /// A Blossom descriptor URL does not parse, uses a disallowed scheme,
+    /// or does not carry the blob hash in its path.
+    #[error("invalid blossom descriptor url")]
+    InvalidDescriptorUrl,
     /// The whole exchange exceeded `HttpOptions::timeout`.
     #[error("the request timed out")]
     Timeout,
@@ -59,8 +72,7 @@ pub enum Error {
         /// The `X-Reason` header, when the server sent one.
         reason: Option<String>,
     },
-    /// The body exceeded `HttpOptions::max_response_size` while
-    /// reading.
+    /// The body exceeded the call's size cap while reading.
     #[error("response body too large")]
     BodyTooLarge,
     /// The body is not valid UTF-8.
@@ -101,8 +113,13 @@ pub enum Error {
 pub struct HttpOptions {
     /// Deadline for the whole exchange — request plus body read.
     pub timeout: Duration,
-    /// Cap on the response body, enforced while reading.
-    pub max_response_size: usize,
+    /// Default cap on blob response bodies, enforced while reading.
+    pub max_blob_size: usize,
+    /// Allow NIP-05 lookups on loopback, private, link-local, or
+    /// local-resolution hosts (`localhost`, `*.localhost`, `*.local`).
+    /// Default `false`: untrusted identifiers must not steer the client
+    /// at local networks.
+    pub allow_private_hosts: bool,
     /// The `User-Agent` request header.
     pub user_agent: String,
 }
@@ -111,7 +128,8 @@ impl Default for HttpOptions {
     fn default() -> Self {
         Self {
             timeout: Duration::from_secs(10),
-            max_response_size: 16 * 1024 * 1024,
+            max_blob_size: 16 * 1024 * 1024,
+            allow_private_hosts: false,
             user_agent: String::from(concat!("nk/", env!("CARGO_PKG_VERSION"))),
         }
     }
@@ -169,8 +187,8 @@ impl HttpClient {
         })
     }
 
-    /// One exchange: `Uri` parse, request, status read and a
-    /// size-capped body read, all under `timeout`. Status
+    /// One exchange: `Uri` parse, request, status read and a body read
+    /// capped at `max_body_size`, all under `timeout`. Status
     /// interpretation is the caller's.
     async fn send(
         &self,
@@ -178,6 +196,7 @@ impl HttpClient {
         url: &str,
         headers: &[(&str, &str)],
         body: Option<Bytes>,
+        max_body_size: usize,
     ) -> Result<Response> {
         let uri: hyper::Uri = url.parse().map_err(|_| Error::InvalidUrl)?;
         let mut builder = hyper::Request::builder()
@@ -201,8 +220,7 @@ impl HttpClient {
                 .headers()
                 .get("x-reason")
                 .and_then(|v| v.to_str().ok().map(str::to_owned));
-            let limited =
-                http_body_util::Limited::new(response.into_body(), self.options.max_response_size);
+            let limited = http_body_util::Limited::new(response.into_body(), max_body_size);
             let bytes = match limited.collect().await {
                 Ok(collected) => collected.to_bytes(),
                 Err(e) => return Err(body_error(e)),

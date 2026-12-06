@@ -1,6 +1,14 @@
 //! A multi-relay fan-out handle — one [`Relay`] per URL, concurrent
 //! operations, per-relay results. Mechanism only; policy lives in the
 //! higher-level client.
+//!
+//! Relays are either configured or routed. Configured relays are added
+//! explicitly with [`RelayPool::add`] and are never evicted. Routed
+//! relays are created on demand for one-off gossip/outbox fan-outs,
+//! bounded by [`MAX_ROUTED_RELAYS`], and a single lazy sweeper drops
+//! routed entries once both their last hand-out and their driver-idle
+//! timestamp are at least [`PoolOptions::idle_timeout`] old. Dropping a
+//! pool entry never closes a caller's cloned [`Relay`] handle.
 
 mod subscription;
 
@@ -10,6 +18,8 @@ use std::time::Duration;
 
 use futures_util::future::join_all;
 use nk_core::{CountResult, Event, EventId, Filter, RelayUrl, Timestamp};
+use tokio::sync::oneshot;
+use tokio::time::Instant;
 
 use crate::relay::{
     Error, FetchEnd, PublishOutcome, Reconciliation, Relay, RelayOptions, RelayStatus, Result,
@@ -28,11 +38,61 @@ pub struct RelayPool {
     inner: Arc<Inner>,
 }
 
+/// Idle time after which a routed relay may be evicted. Long enough that
+/// bursts of routed fetches reuse a socket, short enough that one-off
+/// outbox relays from a feed scroll close.
+pub const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// Maximum routed relays held by one pool. This leaves room for the
+/// union of outbox relays of a normal following list (gossip keeps at
+/// most four per pubkey) while bounding tasks and sockets.
+pub const MAX_ROUTED_RELAYS: usize = 256;
+
+/// Pool configuration. `#[non_exhaustive]` — construct via
+/// `Default::default()` and mutate the fields:
+///
+/// ```
+/// let mut opts = nk::pool::PoolOptions::default();
+/// opts.idle_timeout = std::time::Duration::from_secs(60);
+/// ```
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct PoolOptions {
+    /// Options for every relay the pool creates.
+    pub relay: RelayOptions,
+    /// Idle time after which a routed relay may be evicted.
+    pub idle_timeout: Duration,
+}
+
+impl Default for PoolOptions {
+    fn default() -> Self {
+        Self {
+            relay: RelayOptions::default(),
+            idle_timeout: DEFAULT_IDLE_TIMEOUT,
+        }
+    }
+}
+
+/// One tracked relay.
+struct Entry {
+    relay: Relay,
+    /// Added explicitly by the caller; never idle-evicted.
+    configured: bool,
+    /// Last time the pool handed this relay out.
+    last_used: Instant,
+}
+
 struct Inner {
     /// Live relays keyed by normalized URL.
-    relays: Mutex<HashMap<RelayUrl, Relay>>,
+    relays: Mutex<HashMap<RelayUrl, Entry>>,
     /// Options for every relay the pool creates.
-    options: RelayOptions,
+    options: PoolOptions,
+    /// Routed relay cap — test-only construction can lower it.
+    max_routed: usize,
+    /// Dropped with the pool, which wakes the sweeper immediately.
+    _shutdown: oneshot::Sender<()>,
+    /// The lazy sweeper's shutdown receiver — taken by its first spawn.
+    shutdown_rx: Mutex<Option<oneshot::Receiver<()>>>,
 }
 
 /// A `fetch` result across relays.
@@ -46,39 +106,150 @@ pub struct PoolFetch {
 }
 
 impl RelayPool {
-    /// An empty pool; relays are created lazily per URL.
+    /// An empty pool; relays are created lazily per URL. Construction
+    /// itself is runtime-free; the idle sweeper starts when the first
+    /// routed relay is created inside a runtime.
     #[must_use]
-    pub fn new(options: RelayOptions) -> Self {
+    pub fn new(options: PoolOptions) -> Self {
+        Self::with_max_routed(options, MAX_ROUTED_RELAYS)
+    }
+
+    #[cfg(all(test, feature = "test-util"))]
+    pub(crate) fn with_max_routed_for_test(options: PoolOptions, max_routed: usize) -> Self {
+        Self::with_max_routed(options, max_routed)
+    }
+
+    fn with_max_routed(options: PoolOptions, max_routed: usize) -> Self {
+        let (shutdown, rx) = oneshot::channel();
         Self {
             inner: Arc::new(Inner {
                 relays: Mutex::new(HashMap::new()),
                 options,
+                max_routed,
+                _shutdown: shutdown,
+                shutdown_rx: Mutex::new(Some(rx)),
             }),
         }
     }
 
-    /// The shared relay for `url` — returns the cached handle or spawns
-    /// one. An entry whose status is `Closed` (through any handle) is
-    /// replaced with a fresh relay.
+    /// Adds `url` as a configured relay: it is never idle-evicted. An
+    /// existing routed entry is promoted.
     ///
     /// # Panics
     ///
-    /// Outside a tokio runtime — a new relay calls `tokio::spawn`.
+    /// Outside a tokio runtime when a new relay is created.
     #[must_use]
-    pub fn relay(&self, url: &RelayUrl) -> Relay {
+    pub fn add(&self, url: &RelayUrl) -> Relay {
+        let now = Instant::now();
         let mut relays = self
             .inner
             .relays
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        match relays.get(url) {
-            Some(relay) if relay.status() != RelayStatus::Closed => relay.clone(),
-            _ => {
-                let relay = Relay::new(url, self.inner.options.clone());
-                relays.insert(url.clone(), relay.clone());
-                relay
-            }
+        if let Some(entry) = relays.get_mut(url)
+            && entry.relay.status() != RelayStatus::Closed
+        {
+            entry.configured = true;
+            entry.last_used = now;
+            return entry.relay.clone();
         }
+        let relay = self.insert_relay(&mut relays, url, true, now);
+        drop(relays);
+        relay
+    }
+
+    /// The shared routed relay for `url`, creating it subject to the
+    /// routed cap. An entry whose status is `Closed` is replaced.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::PoolFull`] when `MAX_ROUTED_RELAYS` routed relays exist,
+    /// none is idle, and the URL was not dialled.
+    ///
+    /// # Panics
+    ///
+    /// Outside a tokio runtime — a new relay calls `tokio::spawn`.
+    pub fn relay(&self, url: &RelayUrl) -> Result<Relay> {
+        let now = Instant::now();
+        let (created, configured) = {
+            let mut relays = self
+                .inner
+                .relays
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let configured = match relays.get_mut(url) {
+                Some(entry) if entry.relay.status() != RelayStatus::Closed => {
+                    entry.last_used = now;
+                    return Ok(entry.relay.clone());
+                }
+                Some(entry) => entry.configured,
+                None => false,
+            };
+            if !configured
+                && relays.values().filter(|e| !e.configured).count() >= self.inner.max_routed
+                && !evict_lru_idle(&mut relays)
+            {
+                return Err(Error::PoolFull);
+            }
+            let relay = self.insert_relay(&mut relays, url, configured, now);
+            drop(relays);
+            (relay, configured)
+        };
+        if !configured {
+            self.ensure_sweeper();
+        }
+        Ok(created)
+    }
+
+    /// Inserts a fresh relay entry and returns its handle.
+    fn insert_relay(
+        &self,
+        relays: &mut HashMap<RelayUrl, Entry>,
+        url: &RelayUrl,
+        configured: bool,
+        now: Instant,
+    ) -> Relay {
+        let relay = Relay::new(url, self.inner.options.relay.clone());
+        relays.insert(
+            url.clone(),
+            Entry {
+                relay: relay.clone(),
+                configured,
+                last_used: now,
+            },
+        );
+        relay
+    }
+
+    /// Starts the one lazy sweeper; the shutdown receiver makes it
+    /// impossible to spawn a second one.
+    fn ensure_sweeper(&self) {
+        let rx = self
+            .inner
+            .shutdown_rx
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        let Some(mut shutdown) = rx else {
+            return;
+        };
+        let weak = Arc::downgrade(&self.inner);
+        let period = (self.inner.options.idle_timeout / 2).max(Duration::from_millis(1));
+        tokio::spawn(async move {
+            let mut ticks = tokio::time::interval_at(Instant::now() + period, period);
+            ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                tokio::select! {
+                    _ = &mut shutdown => break,
+                    _ = ticks.tick() => {
+                        let Some(inner) = weak.upgrade() else {
+                            break;
+                        };
+                        sweep_idle(&inner);
+                    }
+                }
+            }
+        });
     }
 
     /// The status of every tracked relay.
@@ -89,7 +260,7 @@ impl RelayPool {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .iter()
-            .map(|(url, relay)| (url.clone(), relay.status()))
+            .map(|(url, entry)| (url.clone(), entry.relay.status()))
             .collect()
     }
 
@@ -102,16 +273,17 @@ impl RelayPool {
             .unwrap_or_else(PoisonError::into_inner)
             .remove(url);
         match relay {
-            Some(relay) => {
-                relay.close().await;
+            Some(entry) => {
+                entry.relay.close().await;
                 true
             }
             None => false,
         }
     }
 
-    /// Closes every tracked relay concurrently and forgets them. The pool
-    /// stays usable — later calls create fresh relays.
+    /// Closes every tracked relay concurrently and forgets them, including
+    /// configured relays. The pool stays usable — later calls create fresh
+    /// relays.
     pub async fn close(&self) {
         let relays: Vec<Relay> = self
             .inner
@@ -119,7 +291,7 @@ impl RelayPool {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .drain()
-            .map(|(_, r)| r)
+            .map(|(_, entry)| entry.relay)
             .collect();
         join_all(relays.iter().map(Relay::close)).await;
     }
@@ -138,7 +310,7 @@ impl RelayPool {
     async fn fan_out<A, T, Fut>(
         &self,
         plan: impl IntoIterator<Item = (RelayUrl, A)>,
-        op: impl Fn(Relay, A) -> Fut,
+        op: impl Fn(Result<Relay>, A) -> Fut,
     ) -> BTreeMap<RelayUrl, T>
     where
         Fut: Future<Output = T>,
@@ -226,7 +398,7 @@ impl RelayPool {
     ) -> PoolFetch {
         let results = self
             .fan_out(plan, |relay, filters| async move {
-                relay.fetch(filters, timeout).await
+                relay?.fetch(filters, timeout).await
             })
             .await;
         let mut by_id = HashMap::new();
@@ -257,7 +429,7 @@ impl RelayPool {
         event: &Event,
     ) -> BTreeMap<RelayUrl, Result<PublishOutcome>> {
         let plan = Self::urls(urls).into_iter().map(|u| (u, ()));
-        self.fan_out(plan, |relay, ()| async move { relay.publish(event).await })
+        self.fan_out(plan, |relay, ()| async move { relay?.publish(event).await })
             .await
     }
 
@@ -276,7 +448,7 @@ impl RelayPool {
         }
         let plan = Self::urls(urls).into_iter().map(|u| (u, filters.clone()));
         Ok(self
-            .fan_out(plan, |relay, f| async move { relay.count(f).await })
+            .fan_out(plan, |relay, f| async move { relay?.count(f).await })
             .await)
     }
 
@@ -291,10 +463,43 @@ impl RelayPool {
             .into_iter()
             .map(|u| (u, (filter.clone(), items.clone())));
         self.fan_out(plan, |relay, (f, its)| async move {
-            relay.reconcile(f, its).await
+            relay?.reconcile(f, its).await
         })
         .await
     }
+}
+
+/// Removes the least-recently-active idle routed relay, if any.
+fn evict_lru_idle(relays: &mut HashMap<RelayUrl, Entry>) -> bool {
+    let victim = relays
+        .iter()
+        .filter(|(_, entry)| !entry.configured)
+        .filter_map(|(url, entry)| {
+            entry
+                .relay
+                .idle_since()
+                .map(|idle| (url.clone(), entry.last_used.max(idle)))
+        })
+        .min_by_key(|(_, activity)| *activity)
+        .map(|(url, _)| url);
+    victim.is_some_and(|url| relays.remove(&url).is_some())
+}
+
+/// Evicts routed relays idle for the configured timeout.
+fn sweep_idle(inner: &Inner) {
+    let now = Instant::now();
+    let timeout = inner.options.idle_timeout;
+    inner
+        .relays
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .retain(|_, entry| {
+            entry.configured
+                || entry.relay.idle_since().is_none_or(|idle| {
+                    now.duration_since(idle) < timeout
+                        || now.duration_since(entry.last_used) < timeout
+                })
+        });
 }
 
 impl std::fmt::Debug for RelayPool {
@@ -303,6 +508,154 @@ impl std::fmt::Debug for RelayPool {
         f.debug_struct("RelayPool")
             .field("relays", &count)
             .finish_non_exhaustive()
+    }
+}
+
+#[cfg(all(test, feature = "test-util"))]
+#[allow(
+    clippy::panic,
+    clippy::tests_outside_test_module,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    reason = "unit-test fixtures panic loudly"
+)]
+mod tests {
+    use super::*;
+    use crate::testing::MockRelay;
+    use futures_util::StreamExt;
+    use nk_core::{Event, EventBuilder, Keys, Kind, SysRng, rand_core::UnwrapErr};
+    use nk_store::EventStore;
+
+    fn event(text: &str) -> Event {
+        let keys = Keys::generate().expect("keys");
+        keys.sign_event(
+            EventBuilder::new(Kind::new(1), text).build(keys.public_key()),
+            &mut UnwrapErr(SysRng),
+        )
+        .expect("sign")
+    }
+
+    fn options(idle_timeout: Duration) -> PoolOptions {
+        let mut options = PoolOptions {
+            idle_timeout,
+            ..PoolOptions::default()
+        };
+        options.relay.request_timeout = Duration::from_secs(1);
+        options
+    }
+
+    async fn dead_url() -> RelayUrl {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        drop(listener);
+        RelayUrl::parse(&format!("ws://{addr}")).expect("url")
+    }
+
+    async fn fetch_one(pool: &RelayPool, url: &RelayUrl) {
+        let out = pool
+            .fetch([url], vec![Filter::new()], Duration::from_secs(2))
+            .await
+            .expect("fetch");
+        assert!(
+            out.relays.contains_key(url),
+            "fetch did not report the relay"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn idle_routed_relay_is_evicted() {
+        let routed_mock = MockRelay::start().await.expect("routed mock");
+        let configured_mock = MockRelay::start().await.expect("configured mock");
+        configured_mock
+            .store()
+            .put(&event("configured"))
+            .expect("seed");
+        let pool = RelayPool::with_max_routed_for_test(options(Duration::from_secs(2)), 3);
+        fetch_one(&pool, &routed_mock.url()).await;
+        drop(pool.add(&configured_mock.url()));
+        fetch_one(&pool, &configured_mock.url()).await;
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        let statuses = pool.statuses();
+        assert!(
+            !statuses.contains_key(&routed_mock.url()),
+            "routed relay kept"
+        );
+        assert!(
+            statuses.contains_key(&configured_mock.url()),
+            "configured relay evicted"
+        );
+        let mut yields = 0;
+        while routed_mock.connections() != 0 && yields < 100 {
+            tokio::task::yield_now().await;
+            yields += 1;
+        }
+        assert_eq!(routed_mock.connections(), 0, "evicted socket stayed open");
+        assert_eq!(configured_mock.connections(), 1, "configured socket closed");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn busy_routed_relay_is_kept() {
+        let mock = MockRelay::start().await.expect("mock");
+        let pool = RelayPool::with_max_routed_for_test(options(Duration::from_secs(2)), 3);
+        let _sub = pool
+            .subscribe(&[mock.url()], vec![Filter::new()])
+            .await
+            .expect("sub");
+        tokio::time::sleep(Duration::from_secs(20)).await;
+        assert!(pool.statuses().contains_key(&mock.url()));
+    }
+
+    #[tokio::test]
+    async fn routed_cap_evicts_least_recently_used_idle() {
+        let mocks = [
+            MockRelay::start().await.expect("mock 1"),
+            MockRelay::start().await.expect("mock 2"),
+            MockRelay::start().await.expect("mock 3"),
+        ];
+        let pool = RelayPool::with_max_routed_for_test(options(Duration::from_secs(60)), 3);
+        for mock in &mocks {
+            fetch_one(&pool, &mock.url()).await;
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        let fourth = MockRelay::start().await.expect("mock 4");
+        fetch_one(&pool, &fourth.url()).await;
+        let statuses = pool.statuses();
+        assert!(!statuses.contains_key(&mocks[0].url()), "LRU relay kept");
+        assert!(statuses.contains_key(&mocks[1].url()));
+        assert!(statuses.contains_key(&mocks[2].url()));
+        assert!(statuses.contains_key(&fourth.url()));
+    }
+
+    #[tokio::test]
+    async fn routed_cap_full_of_busy_relays_skips_url() {
+        let busy = [dead_url().await, dead_url().await, dead_url().await];
+        let pool = RelayPool::with_max_routed_for_test(options(Duration::from_secs(60)), 3);
+        let _sub = pool
+            .subscribe(&busy, vec![Filter::new()])
+            .await
+            .expect("sub");
+        let skipped = dead_url().await;
+        let mut fetch_plan = BTreeMap::new();
+        fetch_plan.insert(skipped.clone(), vec![Filter::new()]);
+        let fetch = pool.fetch_routed(fetch_plan, Duration::from_secs(1)).await;
+        assert!(matches!(fetch.relays[&skipped], Err(Error::PoolFull)));
+        let mut sub_plan = BTreeMap::new();
+        sub_plan.insert(skipped.clone(), vec![Filter::new()]);
+        let mut sub = pool.subscribe_routed(sub_plan).await;
+        match sub.next().await {
+            Some(PoolEvent::Failed {
+                relay,
+                error: Error::PoolFull,
+            }) => assert_eq!(relay, skipped),
+            other => panic!("expected PoolFull failure, got {other:?}"),
+        }
+        assert!(
+            !pool.statuses().contains_key(&skipped),
+            "skipped URL dialled"
+        );
     }
 }
 

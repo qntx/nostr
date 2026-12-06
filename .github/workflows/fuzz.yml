@@ -1,6 +1,3 @@
-# Caller owns on:. Pin at @v2.
-# ci-rust-fuzz auto-discovers every fuzz/fuzz_targets/*.rs stem; the
-# check-run names are fuzz / <target>.
 name: Fuzz
 
 on:
@@ -17,8 +14,87 @@ concurrency:
 
 jobs:
   fuzz:
-    uses: qntx/workflows/.github/workflows/ci-rust-fuzz.yml@v2
-    permissions:
-      contents: read
-    with:
-      max-total-time: 300
+    name: fuzz / ${{ matrix.target }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Message, JSON document, ciphertext, NIP-27, and session targets use
+          # 64 KiB inputs: linear parsers finish in milliseconds even under
+          # ASan, while the quadratic shapes this workflow hunts take over a
+          # second at that size.
+          - target: event_json
+            max_len: 65536
+          - target: client_message
+            max_len: 65536
+          - target: relay_message
+            max_len: 65536
+          - target: filter_json
+            max_len: 65536
+          - target: nip27_tokenize
+            max_len: 65536
+          - target: nip44_decrypt
+            max_len: 65536
+          - target: neg_msg
+            max_len: 65536
+          - target: nip47_payloads
+            max_len: 65536
+          - target: nip57_zap
+            max_len: 65536
+          - target: nip59_unwrap
+            max_len: 65536
+          - target: nip05_document
+            max_len: 65536
+          - target: nip11_document
+            max_len: 65536
+          - target: nip46_messages
+            max_len: 65536
+          - target: relay_session
+            max_len: 65536
+          # Short-string targets — bech32 entities, URLs, encrypted-key
+          # strings, and authorization tokens — do not need large inputs to
+          # cover their grammars and stay at 4 KiB.
+          - target: nip19_decode
+            max_len: 4096
+          - target: relay_url
+            max_len: 4096
+          - target: nip49_decrypt
+            max_len: 4096
+          - target: nip98_token
+            max_len: 4096
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust nightly
+        run: rustup toolchain install nightly-2026-09-03 --profile minimal
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: fuzz
+
+      - name: Install cargo-fuzz
+        run: cargo install cargo-fuzz --locked --version 0.13.1
+
+      - name: Fuzz target
+        working-directory: fuzz
+        env:
+          TARGET: ${{ matrix.target }}
+          MAX_LEN: ${{ matrix.max_len }}
+        # A linear parse of 64 KiB takes milliseconds even under ASan; the
+        # audit's quadratic cases took over one second at that size, so a
+        # two-second per-unit timeout makes slow units actionable failures.
+        run: |
+          mkdir -p "corpus/$TARGET"
+          cargo +nightly-2026-09-03 fuzz run "$TARGET" "corpus/$TARGET" "seeds/$TARGET" -- -max_total_time=300 -max_len="$MAX_LEN" -timeout=2 -rss_limit_mb=2048
+
+      - name: Upload crash artifacts
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-artifacts-${{ matrix.target }}
+          path: fuzz/artifacts/${{ matrix.target }}/
+          if-no-files-found: ignore
