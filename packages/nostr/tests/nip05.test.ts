@@ -198,6 +198,30 @@ describe("nip05 query", () => {
     };
   }
 
+  test("buffered adapter without a stream resolves with truthful content-length", async () => {
+    const bytes = new TextEncoder().encode(JSON.stringify({ names: { alice: PK } }));
+    const fetchImpl: Nip05Fetch = async () => {
+      await Promise.resolve();
+      return {
+        ok: true,
+        status: 200,
+        headers: {
+          get: (name: string) =>
+            name.toLowerCase() === "content-length" ? String(bytes.length) : null,
+        },
+        arrayBuffer: async () => {
+          await Promise.resolve();
+          const buffer = new ArrayBuffer(bytes.length);
+          new Uint8Array(buffer).set(bytes);
+          return buffer;
+        },
+      };
+    };
+
+    const found = await queryNip05Document("alice@example.com", { fetch: fetchImpl });
+    expect(found?.doc.names["alice"]).toBe(PK);
+  });
+
   test("private domains fail before any fetch unless explicitly allowed", async () => {
     let calls = 0;
     const fetchImpl: Nip05Fetch = async () => {

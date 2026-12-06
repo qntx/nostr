@@ -125,6 +125,11 @@ A `vX.Y.Z` tag runs `publish-npm.yml` (publishing `packages/nostr`, `packages/no
 - **BREAKING (TS):** `Gossip.route` takes a filter array and returns `GossipRouting`
   (`perRelay`, `remainder`, `skipped`); `RoutedFilter` is removed, and publish results can report
   `{ status: "skipped" }` relays ([migration](MIGRATION.md#typescript-gossip-routing))
+- **BREAKING (TS):** relay URLs admitted by gossip/routing are branded `AdmittedRelayUrl`:
+  `PubkeyRoutes.write`/`read`/`dm`, `Gossip.outboxRelays`/`inboxRelays`/`dmRelays`,
+  `GossipRouting.perRelay` keys, `groupAuthorsByOutboxRelay` discovery/prefer inputs and returned
+  map keys, `Pool.connectedUrls()`, and `Nip46Transport.subscribe`/`publish` relay parameters
+  ([migration](MIGRATION.md#typescript-admitted-relay-urls))
 - **BREAKING (nk):** `Gossip::publish_relays` returns `PublishRouting` and `Routing` gains
   `skipped` so callers can account for relays excluded by the operation cap
   ([migration](MIGRATION.md#rust-gossip-routing))

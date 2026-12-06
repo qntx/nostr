@@ -6,6 +6,7 @@ This guide is for applications upgrading either `@qntx/nostr` or the Rust crates
 
 - [TypeScript event verification](#typescript-event-verification)
 - [TypeScript gossip routing](#typescript-gossip-routing)
+- [TypeScript admitted relay URLs](#typescript-admitted-relay-urls)
 - [Rust gossip routing](#rust-gossip-routing)
 - [Expiration outcomes](#expiration-outcomes)
 - [Error variants stop echoing inputs](#error-variants-stop-echoing-inputs)
@@ -127,6 +128,65 @@ for (const [relay, filters] of routing.perRelay) {
 void routing.remainder;
 void routing.skipped;
 ```
+
+## TypeScript admitted relay URLs
+
+Relay URLs that can reach a socket are now branded `AdmittedRelayUrl`: the type means the URL was either configured by the application itself or admitted through the relay-admission policy. This affects `PubkeyRoutes.write`/`read`/`dm`, `Gossip.outboxRelays`/`inboxRelays`/`dmRelays`, `GossipRouting.perRelay` keys, the `discoveryRelays`/`prefer` inputs and returned map keys of `groupAuthorsByOutboxRelay`, `Pool.connectedUrls()`, and the relay parameters of `Nip46Transport.subscribe`/`publish`.
+
+Use `configuredRelayUrls(urls)` for URLs the application itself configured, such as bootstrap, indexer, or development relays; caller-configured URLs are normalized but never filtered. Use `pool.admit(urls)` or `admitRelayUrls(urls, policy)` for URLs learned from events, pointers, documents, or other untrusted data.
+
+Before (TypeScript, 0.18.0)
+
+```ts before
+import { Gossip, groupAuthorsByOutboxRelay } from "@qntx/nostr";
+
+const gossip = new Gossip();
+const bootstrap = ["wss://relay.example"];
+const grouped = groupAuthorsByOutboxRelay(["aa"], gossip, bootstrap);
+void grouped;
+```
+
+After (TypeScript)
+
+```ts after
+import { configuredRelayUrls, Gossip, groupAuthorsByOutboxRelay } from "@qntx/nostr";
+
+const gossip = new Gossip();
+const bootstrap = configuredRelayUrls(["wss://relay.example"]);
+const grouped = groupAuthorsByOutboxRelay(["aa"], gossip, bootstrap);
+void grouped;
+```
+
+Before (TypeScript, 0.18.0)
+
+```ts before
+import type { Gossip } from "@qntx/nostr";
+
+type GossipReader = Pick<Gossip, "outboxRelays" | "inboxRelays" | "dmRelays">;
+const reader: GossipReader = {
+  outboxRelays: () => ["wss://outbox.example"],
+  inboxRelays: () => ["wss://inbox.example"],
+  dmRelays: () => ["wss://dm.example"],
+};
+void reader;
+```
+
+After (TypeScript)
+
+```ts after
+import { configuredRelayUrls } from "@qntx/nostr";
+import type { Gossip } from "@qntx/nostr";
+
+type GossipReader = Pick<Gossip, "outboxRelays" | "inboxRelays" | "dmRelays">;
+const reader: GossipReader = {
+  outboxRelays: () => configuredRelayUrls(["wss://outbox.example"]),
+  inboxRelays: () => configuredRelayUrls(["wss://inbox.example"]),
+  dmRelays: () => configuredRelayUrls(["wss://dm.example"]),
+};
+void reader;
+```
+
+Loader `hints` (`loaders.follows(pk, { hints })` and the other loader hint options) are untrusted by definition: they are admitted, capped at three per source, and `ws://`/private hosts are dropped by default. Application-chosen relays belong in the client's configured relays or an explicit `relays` option of `Client.fetchEvents`/`subscribe`/`publish`, which are treated as caller-configured.
 
 ## Rust gossip routing
 
@@ -596,7 +656,7 @@ void transport;
 
 ## HTTP exchange helpers
 
-Shared HTTP helpers now expose bounded exchanges and a minimal adapter contract. Adapter responses no longer provide `json()`; provide bounded bytes through `arrayBuffer()` or a structurally readable stream body. In nk, rename the blob cap field and pass the per-call blob limit.
+Shared HTTP helpers now expose bounded exchanges and a minimal adapter contract. Adapter responses no longer provide `json()`; provide bounded bytes through `arrayBuffer()` or a structurally readable stream body. An adapter without a readable stream body must report a truthful `content-length`, otherwise every exchange fails `too-large`. In nk, rename the blob cap field and pass the per-call blob limit.
 
 Before (TypeScript, 0.18.0)
 
@@ -618,11 +678,18 @@ After (TypeScript)
 ```ts after
 import type { Nip05Fetch } from "@qntx/nostr/nips/nip05";
 
+const bytes = new TextEncoder().encode('{"names":{}}');
 const fetchImpl: Nip05Fetch = async () => ({
   ok: true,
   status: 200,
-  headers: { get: () => null },
-  arrayBuffer: async () => new TextEncoder().encode('{"names":{}}').buffer,
+  headers: {
+    get: (name) => (name.toLowerCase() === "content-length" ? String(bytes.length) : null),
+  },
+  arrayBuffer: async () => {
+    const buffer = new ArrayBuffer(bytes.length);
+    new Uint8Array(buffer).set(bytes);
+    return buffer;
+  },
 });
 void fetchImpl;
 ```
