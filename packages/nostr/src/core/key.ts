@@ -3,7 +3,7 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import { randomBytes } from "@noble/hashes/utils.js";
 
 import { CryptoError, EventValidationError } from "./error.ts";
-import { markVerified, serializeValidatedEvent, validateEvent } from "./event.ts";
+import { serializeValidatedEvent, validateEvent } from "./event.ts";
 import type { Event, EventTemplate, UnsignedEvent } from "./event.ts";
 import {
   assertByteLength,
@@ -240,7 +240,5 @@ export function signEvent(
   if (sig.length !== 64) {
     throw new CryptoError("signing backend returned an invalid signature");
   }
-  const event: Event = { ...normalized, id, sig: bytesToHex(sig) };
-  markVerified(event);
-  return event;
+  return { ...normalized, id, sig: bytesToHex(sig) };
 }

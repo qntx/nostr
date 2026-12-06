@@ -70,10 +70,6 @@ export {
   type UnsignedEvent,
 } from "./event.ts";
 
-// Read-only verification cache introspection; the write side stays module-internal —
-// marking externally would bypass signature verification.
-export { isMarkedFailed } from "./event.ts";
-
 export {
   Keys,
   SecretKey,

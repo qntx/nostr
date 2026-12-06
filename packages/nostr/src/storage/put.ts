@@ -1,5 +1,5 @@
 import type { Event } from "../core/event.ts";
-import { isMarkedVerified, isReplaceableWinner, validateSignedEvent } from "../core/event.ts";
+import { isReplaceableWinner, validateSignedEvent } from "../core/event.ts";
 import { isEphemeralKind, Kind } from "../core/kind.ts";
 import { eventAddress } from "../core/tag.ts";
 import { coordinateRemovals, planDeletion } from "./deletion.ts";
@@ -101,9 +101,8 @@ function covers(event: Event, lookup: PutLookup): boolean {
 }
 
 export function decidePut(raw: Event, lookup: PutLookup, now: number): PutDecision {
-  // Canonical-input precondition: non-canonical events are never indexed. An
-  // already-verified event has necessarily passed validateSignedEvent.
-  if (!isMarkedVerified(raw) && !validateSignedEvent(raw)) {
+  // Canonical-input precondition: non-canonical events are never indexed.
+  if (!validateSignedEvent(raw)) {
     return { action: "skip", result: "invalid", event: raw };
   }
   const event = raw;

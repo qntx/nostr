@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "vite-plus/test";
 
-import { markVerified } from "../src/core/event.ts";
 import {
   Client,
   EventBuilder,
@@ -38,9 +37,8 @@ function note(sk: string, content: string, createdAt: number) {
 }
 
 /**
- * A structurally valid event whose id/pubkey/sig are fabricated hex, marked verified so the fake
- * relay's store accepts it without running the signature check. Bulk sync fixtures use this instead
- * of hundreds of real signatures, which made the test exceed its timeout under suite load.
+ * A structurally valid event whose id/pubkey/sig are fabricated hex. Bulk sync fixtures use this
+ * instead of hundreds of real signatures, which made the test exceed its timeout under suite load.
  */
 function markedFakeNote(seq: number, createdAt: number): Event {
   const event: Event = {
@@ -52,7 +50,6 @@ function markedFakeNote(seq: number, createdAt: number): Event {
     content: `batch-${seq}`,
     sig: "cd".repeat(64),
   };
-  markVerified(event);
   return event;
 }
 

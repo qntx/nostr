@@ -137,6 +137,12 @@ A `vX.Y.Z` tag runs `publish-npm.yml` (publishing `packages/nostr`, `packages/no
   credentials in the URL; invalid and repeated challenges can no longer feed applications arbitrary
   URLs or re-arm the request deadline indefinitely.
 
+- Event verifier caches are now owned by each `createEventVerifier` instance: a custom backend can
+  no longer mark an event verified for the default `verifyEvent` (or vice versa), only an exact
+  `true` backend result counts as verified, backend throws verify as `false`, and signing no longer
+  pre-marks its output as verified. A poisoned `@qntx/nostr-wasm` instance therefore verifies
+  `false` while other wasm calls keep throwing the sticky `WasmPoisonedError`.
+
 ### Added
 
 - `admitRelayUrls`, `configuredRelayUrls`, `isPrivateRelayHost`, `AdmittedRelayUrl`,
@@ -157,6 +163,10 @@ A `vX.Y.Z` tag runs `publish-npm.yml` (publishing `packages/nostr`, `packages/no
 
 ### Changed
 
+- **BREAKING:** `isMarkedFailed` is removed and event-verification caches are no longer global
+  or externally markable. `finalizeEvent`/`signEvent` output is not pre-marked verified, so every
+  verifier checks it through its own backend once. Consumer action: call the verifier that should
+  own the verdict; there is no supported way to seed or inspect another verifier's cache.
 - **BREAKING:** an aborted or closed `NwcClient` request rejects with `NwcCancelledError` instead
   of the bare `signal.reason` / `NwcError("client closed")`. `code` is `"not-sent"` (safe to
   retry) or `"outcome-unknown"` (the request was handed to the relays — do not retry a payment

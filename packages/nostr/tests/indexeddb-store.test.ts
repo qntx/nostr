@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "vite-plus/test";
 
-import { markVerified } from "../src/core/event.ts";
 import { itemCompare } from "../src/core/index.ts";
 import {
   CryptoError,
@@ -1294,9 +1293,9 @@ describe("scanFilter merge cursor cap (issue #134)", () => {
   });
 
   test("over-cap authors × 1 kind falls back to wide cursors with identical results", async () => {
-    // The query path does not care about signatures, so the fixture uses
-    // markVerified fabricated events: real key generation and signing for
-    // hundreds of events made this test exceed the timeout under suite load.
+    // The query path does not care about signatures, so the fixture uses fabricated
+    // events: real key generation and signing for hundreds of events made this test
+    // exceed the timeout under suite load.
     const authors = Array.from({ length: MAX_MERGE_CURSORS + 6 }, (_, i) =>
       (0x100 + i).toString(16).padStart(64, "0"),
     );
@@ -1311,7 +1310,6 @@ describe("scanFilter merge cursor cap (issue #134)", () => {
           content: `a${i}-${j}`,
           sig: "ab".repeat(64),
         };
-        markVerified(event);
         return event;
       }),
     );

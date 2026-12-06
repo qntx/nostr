@@ -1,9 +1,8 @@
-import { schnorr } from "@noble/curves/secp256k1.js";
-
 import { CryptoError, EventValidationError } from "../core/error.ts";
 import type { Event, UnsignedEvent } from "../core/event.ts";
-import { getEventHash, markVerified, validateEvent } from "../core/event.ts";
+import { getEventHash, validateEvent } from "../core/event.ts";
 import { assertHex32, bytesToHex, hexToBytes, isHex32 } from "../core/util.ts";
+import { verifyEvent } from "../core/verifier.ts";
 import * as nip04 from "../nips/nip04.ts";
 import * as nip44 from "../nips/nip44.ts";
 import type { Nip44DecryptOptions } from "../nips/nip44.ts";
@@ -81,11 +80,10 @@ export class DelegatedSigner implements NostrSigner {
     if (sig.length !== 64) {
       throw new CryptoError("key holder returned an invalid signature length");
     }
-    if (!schnorr.verify(sig, hexToBytes(id), hexToBytes(pubkey))) {
+    const event: Event = { ...unsigned, id, sig: bytesToHex(sig) };
+    if (!verifyEvent(event)) {
       throw new CryptoError("key holder returned a signature that fails verification");
     }
-    const event: Event = { ...unsigned, id, sig: bytesToHex(sig) };
-    markVerified(event);
     return event;
   }
 
