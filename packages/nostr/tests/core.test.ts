@@ -3,7 +3,12 @@ import { hexToBytes } from "@noble/hashes/utils.js";
 import { expect, test, describe } from "vite-plus/test";
 
 import { onAbort } from "../src/core/abort.ts";
-import { containsLoneSurrogate, hasLoneSurrogate, normalizeRelayUrls } from "../src/core/util.ts";
+import {
+  constantTimeEqual,
+  containsLoneSurrogate,
+  hasLoneSurrogate,
+  normalizeRelayUrls,
+} from "../src/core/util.ts";
 import {
   Kind,
   Keys,
@@ -863,6 +868,22 @@ describe("containsLoneSurrogate", () => {
     expect(containsLoneSurrogate({})).toBe(false);
     expect(containsLoneSurrogate(null)).toBe(false);
     expect(containsLoneSurrogate(42)).toBe(false);
+  });
+});
+
+describe("constantTimeEqual", () => {
+  test("compares UTF-8 bytes exactly", () => {
+    expect(constantTimeEqual("hunter2", "hunter2")).toBe(true);
+    expect(constantTimeEqual("hunter2", "hunter3")).toBe(false);
+    expect(constantTimeEqual("sé𝄞", "sé𝄞")).toBe(true);
+    expect(constantTimeEqual("sé𝄞", "sé𝄟")).toBe(false);
+  });
+
+  test("rejects different lengths and handles empty strings", () => {
+    expect(constantTimeEqual("secret", "secretx")).toBe(false);
+    expect(constantTimeEqual("secretx", "secret")).toBe(false);
+    expect(constantTimeEqual("", "")).toBe(true);
+    expect(constantTimeEqual("", "x")).toBe(false);
   });
 });
 

@@ -28,7 +28,6 @@ use nk_core::{
     Event, EventBuilder, Filter, Keys, Kind, PublicKey, RelayUrl, SignerBackendError, SignerError,
     SysRng, Tag, UnsignedEvent,
 };
-use subtle::ConstantTimeEq;
 use tokio::sync::OnceCell;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
@@ -225,11 +224,6 @@ pub struct RemoteSigner {
     inner: Arc<Inner>,
 }
 
-/// Constant-time secret equality; a length mismatch is false.
-fn secret_eq(left: &str, right: &str) -> bool {
-    bool::from(left.as_bytes().ct_eq(right.as_bytes()))
-}
-
 /// Keeps at most the first [`MAX_PEER_MESSAGE_CHARS`] Unicode scalar values
 /// of a remote-signer error string.
 fn peer_message(mut message: String) -> String {
@@ -422,11 +416,7 @@ impl RemoteSigner {
                     })
                     .await?,
             );
-            let secret_ok = signer
-                .inner
-                .secret
-                .as_deref()
-                .is_some_and(|s| !s.is_empty() && secret_eq(&result, s));
+            let secret_ok = bunker.secret_matches(&result);
             if result.as_str() != "ack" && !secret_ok {
                 return Err(Error::UnexpectedResult(Method::Connect));
             }
@@ -494,7 +484,7 @@ impl RemoteSigner {
                             && response
                                 .result
                                 .as_deref()
-                                .is_some_and(|result| secret_eq(result, uri.secret()))
+                                .is_some_and(|result| uri.secret_matches(result))
                         {
                             break Ok(event.pubkey());
                         }

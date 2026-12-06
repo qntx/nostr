@@ -8,7 +8,7 @@ import { parseJson } from "../core/json.ts";
 import { Kind } from "../core/kind.ts";
 import { invokeSafely } from "../core/report.ts";
 import { Tag } from "../core/tag.ts";
-import { bytesToHex, isHex32, nowSeconds } from "../core/util.ts";
+import { bytesToHex, constantTimeEqual, isHex32, nowSeconds } from "../core/util.ts";
 import { verifyEvent } from "../core/verifier.ts";
 import type { Nip44DecryptOptions } from "../nips/nip44.ts";
 import {
@@ -426,7 +426,7 @@ export class Nip46Signer implements NostrSigner {
                 }
                 const payload = await clientSigner.nip44Decrypt(event.pubkey, event.content);
                 const response = decodeNip46Response(payload);
-                if (response.result !== params.secret) {
+                if (!constantTimeEqual(response.result ?? "", params.secret)) {
                   return;
                 }
                 // A duplicate connect response must not spin up a second signer.
@@ -568,7 +568,7 @@ export class Nip46Signer implements NostrSigner {
       return;
     }
     const { secret } = this.#pointer;
-    if (secret !== undefined && secret !== "" && result === secret) {
+    if (secret !== undefined && secret !== "" && constantTimeEqual(result, secret)) {
       return;
     }
     throw new Nip46Error("connect result is not ack or the connection secret");

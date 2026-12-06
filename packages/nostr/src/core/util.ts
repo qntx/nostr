@@ -81,6 +81,23 @@ export function assertSecretKeyBytes(bytes: Uint8Array): void {
   assertByteLength(bytes, SECRET_KEY_BYTES, "secret key");
 }
 
+/**
+ * Constant-time equality over the UTF-8 bytes of two strings. On a length mismatch the first input
+ * is compared against itself, so the work depends only on that input's length.
+ */
+export function constantTimeEqual(a: string, b: string): boolean {
+  const aBytes = utf8Encoder.encode(a);
+  const bBytes = utf8Encoder.encode(b);
+  const other = aBytes.length === bBytes.length ? bBytes : aBytes;
+  let acc = 0;
+  /* oxlint-disable eslint/no-bitwise -- constant-time equality is byte arithmetic */
+  for (let i = 0; i < aBytes.length; i += 1) {
+    acc |= (aBytes[i] ?? 0) ^ (other[i] ?? 0);
+  }
+  /* oxlint-enable eslint/no-bitwise */
+  return aBytes.length === bBytes.length && acc === 0;
+}
+
 /** Current unix time in whole seconds (NIP-01 `created_at`). */
 export function nowSeconds(): number {
   return Math.floor(Date.now() / 1000);

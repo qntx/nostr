@@ -2,7 +2,7 @@ import { Keys, finalizeEvent } from "../core/index.ts";
 import { parseJson } from "../core/json.ts";
 import { Kind } from "../core/kind.ts";
 import { isTag } from "../core/tag.ts";
-import { isRecord, nowSeconds } from "../core/util.ts";
+import { constantTimeEqual, isRecord, nowSeconds } from "../core/util.ts";
 import {
   getConversationKey,
   decrypt as nip44Decrypt,
@@ -146,7 +146,7 @@ export function createFakeNip46Signer(opts: FakeNip46SignerOptions): FakeNip46Si
         case "connect": {
           const offered = req.params.at(1) ?? "";
           const expected = opts.secret ?? "";
-          if (offered === expected) {
+          if (constantTimeEqual(offered, expected)) {
             result = opts.connectResult ?? "ack";
           } else {
             result = undefined;

@@ -16,6 +16,9 @@ A `vX.Y.Z` tag runs `publish-npm.yml` (publishing `packages/nostr`, `packages/no
   tokens — through one lone-surrogate-checking entry point; the document exception list is empty.
   `Tags::from_json` exposes the same strict parse for stored tag arrays, and clippy now rejects
   direct serde JSON text entry points outside `nk-core::json`.
+- NIP-46 connection-secret echoes are compared in constant time in both SDKs. nk exposes the
+  comparison only as `BunkerUri::secret_matches`/`NostrConnectUri::secret_matches` and no longer
+  depends directly on `subtle`; TS keeps the comparison internal to `@qntx/nostr/core`.
 - Relay `OK`/`CLOSED`/`NOTICE` reasons and NIP-46 remote-signer error strings are capped to
   `MAX_PEER_MESSAGE_CHARS` (512 Unicode scalar values) at the session boundary, so a peer cannot
   make the client retain unbounded protocol text. Truncation never splits a surrogate pair in TS
