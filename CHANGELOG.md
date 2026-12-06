@@ -186,6 +186,10 @@ A `vX.Y.Z` tag runs `publish-npm.yml` (publishing `packages/nostr`, `packages/no
 - `SYNC_MAX_NEED_PER_RELAY`, `SyncSummary.deferred`; store limit constants
   `MAX_PENDING_DELETIONS`, `MAX_TOMBSTONES`, and `MAX_FILTER_PLANS`; signer limit constant
   `CONVERSATION_KEY_CACHE_SIZE`.
+- `MemoryEventStoreOptions`, `SqliteEventStoreOptions`, and `StorageErrorCode` are exported
+  from `@qntx/nostr/storage`; the root facade also re-exports the public store, gossip, and
+  loader configuration types including `MemoryIndex`, `MemoryIndexOptions`, `GossipOptions`,
+  and `CreateLoadersOptions`.
 - Testing: `createFakeNip46Signer` options `secret`, `authUrlRepeat`, `silentMethods`;
   `FakeRelayOptions.unscopedNegentropy`; `AUTH_CREATED_AT_WINDOW_SECONDS`.
 
@@ -261,8 +265,6 @@ A `vX.Y.Z` tag runs `publish-npm.yml` (publishing `packages/nostr`, `packages/no
 - **BREAKING (ts):** the NIP-98 `payload` option of `getToken`/`validateAuthEvent` is now typed `string | Uint8Array`; callers convert `ArrayBuffer`/`Blob`/objects explicitly (`new Uint8Array(await req.arrayBuffer())`, `JSON.stringify(obj)`).
 - **BREAKING (both):** `getFilterLimit` (TS) and `Filter::limit_bound` (nk-core) no longer treat an addressable kind without `#d` as one event per author: an author can publish any number of addressable events of one kind (one per `d` value), so such a filter is unbounded. The kind bound is now |authors| × (R + A × |#d|) over distinct replaceable (R) and addressable (A) kinds, applies only when `kinds` and `authors` are both present, every kind is replaceable or addressable, and `#d` is present whenever a kind is addressable; with only replaceable kinds `#d` no longer multiplies the bound.
 - **BREAKING (both):** `isRegularKind` (TS) and `Kind::is_regular` (nk-core) now return `true` for kinds 40000–65535. `classifyKind`/`Kind::class()` is the single decision point — replaceable 0, 3, 10000–19999; ephemeral 20000–29999; addressable 30000–39999; everything else is stored like a regular event — and every `is_*` predicate derives from it. Previously the predicates disagreed with the classification for kinds 40000+.
-
-> > > > > > > origin/main
 
 - **BREAKING:** TS `PutResult` gains `"expired"`. `MemoryEventStore`, `IndexedDbEventStore`,
   `SqliteEventStore.open`, `MemoryIndex` and `ReactiveEventStore` accept a `now?: () => number`
