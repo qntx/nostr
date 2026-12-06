@@ -214,3 +214,159 @@ async fn demo() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 ```
+
+## Migrating from 0.18
+
+Compact examples for the breaking API changes in 0.19.0.
+
+### Rust gossip routing
+
+```rust,no_run
+# async fn demo() -> Result<(), Box<dyn std::error::Error>> {
+use nk::gossip::{Gossip, PublishRouting, Routing};
+use nk_core::{Event, Filter};
+
+fn inspect(gossip: &mut Gossip, filters: &[Filter], event: &Event) {
+    let routing = gossip.route(filters);
+    for (relay, filters) in &routing.per_relay {
+        println!("{relay}: {}", filters.len());
+    }
+    let publish: PublishRouting = gossip.publish_relays(event);
+    println!(
+        "{} remainder, {} publish relays, {} skipped",
+        routing.remainder.len(),
+        publish.relays.len(),
+        publish.skipped.len()
+    );
+}
+# Ok(())
+# }
+# #[tokio::main(flavor = "current_thread")]
+# async fn main() { demo().await.unwrap() }
+```
+
+### Expiration outcomes
+
+```rust,no_run
+# async fn demo() -> Result<(), Box<dyn std::error::Error>> {
+use nk::client::SyncReport;
+
+fn report(report: &SyncReport) {
+    println!(
+        "sent {} received {} expired {} deferred {}",
+        report.sent.len(),
+        report.received.len(),
+        report.expired.len(),
+        report.deferred
+    );
+}
+# Ok(())
+# }
+# #[tokio::main(flavor = "current_thread")]
+# async fn main() { demo().await.unwrap() }
+```
+
+### Error variants stop echoing inputs
+
+```rust,no_run
+# async fn demo() -> Result<(), Box<dyn std::error::Error>> {
+use nk::relay::Error;
+use nk_core::{JsonError, JsonErrorKind};
+
+fn handle(error: Error) {
+    match error {
+        Error::Refused { reason } => eprintln!("refused with capped reason: {reason}"),
+        _ => {}
+    }
+}
+
+fn handle_json(error: JsonError) {
+    if error.kind() == JsonErrorKind::LoneSurrogate {
+        eprintln!("lone surrogate at {}:{}", error.line(), error.column());
+    }
+}
+# Ok(())
+# }
+# #[tokio::main(flavor = "current_thread")]
+# async fn main() { demo().await.unwrap() }
+```
+
+### Rust relay pool options
+
+```rust,no_run
+# async fn demo() -> Result<(), Box<dyn std::error::Error>> {
+use nk::client::ClientOptions;
+use nk::pool::{PoolOptions, RelayPool};
+
+let mut pool_options = PoolOptions::default();
+pool_options.idle_timeout = core::time::Duration::from_secs(300);
+let pool = RelayPool::new(pool_options.clone());
+
+let mut client_options = ClientOptions::default();
+client_options.pool = pool_options;
+drop(pool);
+println!("client persistence: {}", client_options.persist);
+# Ok(())
+# }
+# #[tokio::main(flavor = "current_thread")]
+# async fn main() { demo().await.unwrap() }
+```
+
+### HTTP exchange helpers
+
+```rust,no_run
+# async fn demo() -> Result<(), Box<dyn std::error::Error>> {
+use nk::http::{Error, HttpClient, HttpOptions};
+use nk_core::nips::blossom::{BlobHash, Server};
+
+async fn fetch_blob(server: &Server, hash: &BlobHash) -> Result<Vec<u8>, Error> {
+    let mut options = HttpOptions::default();
+    options.max_blob_size = 32 * 1024 * 1024;
+    let http = HttpClient::new(options)?;
+    http.get_blob(server, hash, Some(32 * 1024 * 1024)).await
+}
+# Ok(())
+# }
+# #[tokio::main(flavor = "current_thread")]
+# async fn main() { demo().await.unwrap() }
+```
+
+### Rust fetch stream limit
+
+```rust,no_run
+# async fn demo() -> Result<(), Box<dyn std::error::Error>> {
+use nk::relay::FetchEnd;
+
+fn inspect(end: FetchEnd) {
+    match end {
+        FetchEnd::Limit => println!("the configured fetch cap stopped the stream"),
+        _ => {}
+    }
+}
+# Ok(())
+# }
+# #[tokio::main(flavor = "current_thread")]
+# async fn main() { demo().await.unwrap() }
+```
+
+### Rust relay and gossip types
+
+```rust,no_run
+# async fn demo() -> Result<(), Box<dyn std::error::Error>> {
+use nk::gossip::Routes;
+use nk::pool::RelayPool;
+use nk::relay::Relay;
+use nk_core::RelayUrl;
+
+fn inspect(pool: &RelayPool, url: &RelayUrl, routes: &Routes) {
+    let relay: nk::relay::Result<Relay> = pool.relay(url);
+    println!("{relay:?}");
+    for admitted in routes.write() {
+        println!("write relay: {}", admitted.as_url());
+    }
+}
+# Ok(())
+# }
+# #[tokio::main(flavor = "current_thread")]
+# async fn main() { demo().await.unwrap() }
+```

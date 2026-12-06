@@ -80,3 +80,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 | feature  | default | effect                                         |
 | -------- | ------- | ---------------------------------------------- |
 | `sqlite` | no      | `SqliteStore` over `rusqlite` (bundled SQLite) |
+
+## Migrating from 0.18
+
+Compact examples for the breaking API changes in 0.19.0.
+
+### Schema versions
+
+```rust
+# fn demo() -> Result<(), Box<dyn std::error::Error>> {
+use nk_store::SqliteStore;
+
+fn open() -> Result<SqliteStore, nk_store::Error> {
+    // Export important local data before upgrading; an old cache is recreated.
+    SqliteStore::open("cache.db")
+}
+# Ok(())
+# }
+# fn main() { demo().unwrap() }
+```

@@ -68,3 +68,78 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 | `nip04`  | no      | legacy encrypted DMs (aes, cbc)                                                                         |
 | `nip44`  | no      | v2 payload encryption (chacha20, hkdf, hmac); also enables `nips::nip17`, `nips::nip59`, nip51 privates |
 | `nip49`  | no      | `ncryptsec` secret-key encryption (scrypt, chacha20poly1305)                                            |
+
+## Migrating from 0.18
+
+Compact examples for the breaking API changes in 0.19.0.
+
+### Filter limit inference
+
+```rust
+# fn demo() -> Result<(), Box<dyn std::error::Error>> {
+use nk_core::{Filter, PublicKey};
+
+fn inspect() -> Result<(), Box<dyn std::error::Error>> {
+    let author = PublicKey::from_wire_hex(
+        "f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9",
+    )?;
+    let filter = Filter::new().kinds([30023.into()])?.authors([author])?;
+    if filter.limit_bound().is_some() {
+        return Err("addressable kinds without #d are unbounded".into());
+    }
+    Ok(())
+}
+# Ok(())
+# }
+# fn main() { demo().unwrap() }
+```
+
+### Bunker URI secret encoding
+
+```rust
+# fn demo() -> Result<(), Box<dyn std::error::Error>> {
+use nk_core::nips::nip46::{BunkerUri, NostrConnectUri};
+
+fn print_uri(uri: &BunkerUri, connect: &NostrConnectUri) {
+    let wire = uri.to_uri();
+    if uri.secret_matches("the-handshake-secret") {
+        println!("verified signer URI: {wire}");
+    } else {
+        println!("signer URI: {wire}");
+    }
+    println!("connect URI: {}", connect.to_uri());
+    println!("connect secret length: {}", connect.secret().len());
+}
+# Ok(())
+# }
+# fn main() { demo().unwrap() }
+```
+
+### Kind classification
+
+```rust
+# fn demo() -> Result<(), Box<dyn std::error::Error>> {
+use nk_core::Kind;
+
+if !Kind::from(40_000).is_regular() {
+    return Err("kinds 40000 and above are regular".into());
+}
+# Ok(())
+# }
+# fn main() { demo().unwrap() }
+```
+
+### NWC metadata values
+
+```rust
+# fn demo() -> Result<(), Box<dyn std::error::Error>> {
+use nk_core::nips::nip47::{Metadata, PayInvoiceParams};
+
+fn attach(params: &mut PayInvoiceParams) -> Result<(), nk_core::nips::nip47::Error> {
+    params.metadata = Some(Metadata::parse(r#"{"comment":"coffee"}"#)?);
+    Ok(())
+}
+# Ok(())
+# }
+# fn main() { demo().unwrap() }
+```
