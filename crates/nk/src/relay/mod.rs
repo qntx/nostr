@@ -3,9 +3,9 @@
 mod connection;
 mod driver;
 mod error;
-mod neg;
+pub(crate) mod neg;
 mod options;
-mod session;
+pub(crate) mod session;
 mod subscription;
 mod transport;
 

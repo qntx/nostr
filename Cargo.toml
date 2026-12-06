@@ -102,6 +102,7 @@ macro_use_extern_crate        = "warn"
 meta_variable_misuse          = "warn"
 rust_2018_idioms              = { level = "deny", priority = -1 }
 rust_2024_compatibility       = { level = "warn", priority = -1 }
+unexpected_cfgs               = { level = "warn", check-cfg = ["cfg(fuzzing)"] }
 
 [workspace.lints.rustdoc]
 all                          = { level = "warn", priority = -1 }

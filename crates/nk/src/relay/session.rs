@@ -896,6 +896,16 @@ impl Session {
             _ => {}
         }
     }
+
+    #[cfg(fuzzing)]
+    pub(crate) fn fuzz_counts(&self) -> (usize, usize, usize) {
+        let one_shots = self
+            .requests
+            .values()
+            .filter(|request| !matches!(request.kind, Kind::Sub { .. }))
+            .count();
+        (self.requests.len(), one_shots, self.publishes.len())
+    }
 }
 
 #[cfg(test)]

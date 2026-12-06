@@ -35,6 +35,9 @@ macro_rules! erased_error {
 }
 
 pub mod client;
+#[cfg(fuzzing)]
+#[doc(hidden)]
+pub mod fuzz;
 pub mod gossip;
 #[cfg(feature = "http")]
 #[cfg_attr(docsrs, doc(cfg(feature = "http")))]

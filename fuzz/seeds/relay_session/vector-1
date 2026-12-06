@@ -1,0 +1,10 @@
+["AUTH","challenge-string"]
+["CLOSED","1","auth-required: we only allow authd"]
+["NOTICE","filler"]
+["NOTICE","filler"]
+ ["AUTH","challenge-string"]
+
+["EOSE","1"]
+["COUNT","3",{"count":7}]
+["NEG-MSG","4","deadbeef"]
+["NEG-ERR","4","error: something"]
