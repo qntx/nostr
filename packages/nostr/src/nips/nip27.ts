@@ -4,11 +4,8 @@
  *
  * The tokenizer is a hand-written scanner — one left-to-right walk over Unicode scalar values. At
  * position `i` the first rule whose shape matches decides; a candidate that fails validation makes
- * the candidate text (no later rule is tried at `i`). URL and relay candidates resume the scan at
- * the raw run end — a URL-shaped run never yields tokens from inside it — every other kind resumes
- * one scalar after the candidate start. Keywords compare ASCII case-insensitively; there is no
- * Unicode case folding and no regex backtracking. Helpers index into the input string instead of
- * slicing per position, so scanning is linear even on runtimes where `slice` copies (Hermes).
+ * `i` text and the scan resumes at the next scalar (no later rule is tried at `i`). Keywords
+ * compare ASCII case-insensitively; there is no Unicode case folding and no regex backtracking.
  * `crates/nk-core/src/nips/nip27.rs` implements the same rules line for line.
  *
  * @see https://github.com/nostr-protocol/nips/blob/master/27.md
@@ -164,8 +161,18 @@ function nostrAt(text: string, pos: number): [number, number] | undefined {
   return end === undefined ? undefined : [codeStart, end];
 }
 
-/** `http(s)://` / `ws(s)://` + URL run at `pos`. Returns the absolute raw match end. */
-function urlAt(text: string, pos: number, ws: boolean): number | undefined {
+/**
+ * `http(s)://` / `ws(s)://` + URL run at `pos`. Returns `[sepEnd, end]` — the index after `://` and
+ * the absolute raw match end. `memoEnd` is a previously scanned run end: every candidate whose
+ * `://` ends inside the same run shares its end, so a memo past `sepEnd` is reused instead of
+ * rescanning the run.
+ */
+function urlAt(
+  text: string,
+  pos: number,
+  ws: boolean,
+  memoEnd: number,
+): [number, number] | undefined {
   const base = ws ? "ws" : "http";
   let at = litEnd(text, pos, base);
   if (at === undefined) {
@@ -181,14 +188,18 @@ function urlAt(text: string, pos: number, ws: boolean): number | undefined {
     return undefined;
   }
   let end = sepEnd;
-  while (end < text.length) {
-    const c = scalarAt(text, end);
-    if (c === undefined || isUrlStop(c)) {
-      break;
+  if (memoEnd > sepEnd) {
+    end = memoEnd;
+  } else {
+    while (end < text.length) {
+      const c = scalarAt(text, end);
+      if (c === undefined || isUrlStop(c)) {
+        break;
+      }
+      end += c.length;
     }
-    end += c.length;
   }
-  return end > sepEnd ? end : undefined;
+  return end > sepEnd ? [sepEnd, end] : undefined;
 }
 
 const INVOICE_CURRENCIES = ["bcrt", "tbs", "bc", "tb"] as const;
@@ -306,22 +317,31 @@ function bareAt(text: string, pos: number): number | undefined {
 type Token =
   | { kind: "nostr"; codeStart: number }
   | { kind: "hashtag"; count: number }
-  | { kind: "url" | "relay" | "emoji" | "bare" }
+  | { kind: "url" | "relay"; sepEnd: number }
+  | { kind: "emoji" | "bare" }
   | { kind: "invoice"; prefixLen: number };
 
-/** First shape match at `pos`, in rule order. Returns the token and the absolute raw match end. */
-function candidateAt(text: string, pos: number, legacy: boolean): [Token, number] | undefined {
+/**
+ * First shape match at `pos`, in rule order. Returns the token and the absolute raw match end.
+ * `memoEnd` is the run-end memo for the URL rules (see `urlAt`).
+ */
+function candidateAt(
+  text: string,
+  pos: number,
+  legacy: boolean,
+  memoEnd: number,
+): [Token, number] | undefined {
   const nostr = nostrAt(text, pos);
   if (nostr !== undefined) {
     return [{ kind: "nostr", codeStart: nostr[0] }, nostr[1]];
   }
-  const url = urlAt(text, pos, false);
+  const url = urlAt(text, pos, false, memoEnd);
   if (url !== undefined) {
-    return [{ kind: "url" }, url];
+    return [{ kind: "url", sepEnd: url[0] }, url[1]];
   }
-  const relay = urlAt(text, pos, true);
+  const relay = urlAt(text, pos, true, memoEnd);
   if (relay !== undefined) {
-    return [{ kind: "relay" }, relay];
+    return [{ kind: "relay", sepEnd: relay[0] }, relay[1]];
   }
   const invoice = invoiceAt(text, pos);
   if (invoice !== undefined) {
@@ -350,12 +370,13 @@ const TRAILING_URL_CHARS = new Set([".", ",", ";", ":", "!", "?", "'"]);
  * Drop trailing sentence punctuation and closers that have no opener inside the URL. One pass: the
  * bracket counts are computed once up front and adjusted as closers drop.
  */
-function trimUrlTail(raw: string): string {
+function trimUrlTail(text: string, start: number, end: number): string {
   let openParens = 0;
   let closeParens = 0;
   let openBrackets = 0;
   let closeBrackets = 0;
-  for (const c of raw) {
+  for (let i = start; i < end; i++) {
+    const c = text[i];
     if (c === "(") {
       openParens++;
     } else if (c === ")") {
@@ -366,25 +387,25 @@ function trimUrlTail(raw: string): string {
       closeBrackets++;
     }
   }
-  let end = raw.length;
+  let trimmed = end;
   for (;;) {
     // Droppable characters are all ASCII, so UTF-16-unit indexing is exact.
-    const last = raw[end - 1];
+    const last = text[trimmed - 1];
     if (last !== undefined && TRAILING_URL_CHARS.has(last)) {
-      end -= last.length;
+      trimmed -= last.length;
       continue;
     }
     if (last === ")" && closeParens > openParens) {
       closeParens--;
-      end -= 1;
+      trimmed -= 1;
       continue;
     }
     if (last === "]" && closeBrackets > openBrackets) {
       closeBrackets--;
-      end -= 1;
+      trimmed -= 1;
       continue;
     }
-    return raw.slice(0, end);
+    return text.slice(start, trimmed);
   }
 }
 
@@ -422,12 +443,73 @@ type UrlBlock =
   | { readonly type: "url" | "relay"; readonly url: string }
   | { readonly type: "image" | "video" | "audio"; readonly url: string };
 
+/**
+ * `hardEnd`: 1 + index of the last scalar in `text[start, end)` that is neither a trailing
+ * punctuation char nor a closer. Every candidate's trim walk stops at or after it, so a delimiter
+ * before it is inside every possible trimmed URL. Computed once per run — the walk-back depends
+ * only on the run end.
+ */
+function hardEnd(text: string, end: number): number {
+  let hard = end;
+  while (hard > 0) {
+    const c = text[hard - 1];
+    if (c === undefined || (!TRAILING_URL_CHARS.has(c) && c !== ")" && c !== "]")) {
+      break;
+    }
+    hard -= 1;
+  }
+  return hard;
+}
+
+/**
+ * Validity is decided by the scheme and authority alone — the WHATWG parser never fails on the
+ * path, query or fragment of a special scheme, and the authority determines the host. When the
+ * authority ends at a delimiter inside the run, parsing just the candidate up to and including that
+ * delimiter decides validity and the host-contains-`.` rule (the delimiter is kept so trailing
+ * C0-control stripping cannot hide a control that ends the authority); the authority scan skips
+ * extra `/`/`\` after the scheme like the WHATWG special-authority-ignore-slashes state. Only the
+ * last candidate of a run can lack a delimiter — it trims and parses the whole run as before. On
+ * success the trimmed run is parsed once more for the pathname used in media classification.
+ */
 function urlBlock(
-  raw: string,
+  text: string,
+  pos: number,
+  end: number,
+  sepEnd: number,
+  hard: number,
   relay: boolean,
   imeta: ReadonlyMap<string, string> | undefined,
 ): UrlBlock | undefined {
-  const url = trimUrlTail(raw);
+  let auth = sepEnd;
+  while (text[auth] === "/" || text[auth] === "\\") {
+    auth += 1;
+  }
+  let delim: number | undefined;
+  for (let i = auth; i < end; i++) {
+    const c = text[i];
+    if (c === "/" || c === "\\" || c === "?" || c === "#") {
+      delim = i;
+      break;
+    }
+  }
+  // The probe is exact only when the delimiter lies before the hard end — strictly inside
+  // every possible trimmed URL. Otherwise (`?` in the trimmable suffix, or no delimiter) fall
+  // back to trim + full parse. That path is taken by at most one failed candidate per run: any
+  // later candidate's `//` contains `/` — neither trailing punctuation nor a closer — so it lies
+  // before the hard end and gives every earlier candidate a delimiter below it. Failed candidates
+  // therefore cost O(authority) and disjoint authorities keep the scan linear.
+  if (delim !== undefined && delim < hard) {
+    let probe: URL;
+    try {
+      probe = new URL(text.slice(pos, delim + 1));
+    } catch {
+      return undefined;
+    }
+    if (!probe.hostname.includes(".")) {
+      return undefined;
+    }
+  }
+  const url = trimUrlTail(text, pos, end);
   let parsed: URL;
   try {
     parsed = new URL(url);
@@ -520,14 +602,22 @@ export function parseContent(
   };
 
   let pos = 0;
+  // End of the most recently scanned URL run and its hard end. Candidates
+  // whose `://` ends inside the same run reuse both instead of rescanning.
+  let urlRunEnd = 0;
+  let urlHardEnd = 0;
   while (pos < text.length) {
-    const candidate = candidateAt(text, pos, legacy);
+    const candidate = candidateAt(text, pos, legacy, urlRunEnd);
     if (candidate === undefined) {
       const c = scalarAt(text, pos);
       pos += c === undefined ? 1 : c.length;
       continue;
     }
     const [token, end] = candidate;
+    if ((token.kind === "url" || token.kind === "relay") && urlRunEnd !== end) {
+      urlRunEnd = end;
+      urlHardEnd = hardEnd(text, end);
+    }
     const prevScalar = scalarBefore(text, pos);
     const next = scalarAt(text, end);
 
@@ -539,12 +629,12 @@ export function parseContent(
         break;
       }
       case "url": {
-        const block = urlBlock(text.slice(pos, end), false, opts?.imeta);
+        const block = urlBlock(text, pos, end, token.sepEnd, urlHardEnd, false, opts?.imeta);
         outcome = block === undefined ? undefined : [block, pos + block.url.length];
         break;
       }
       case "relay": {
-        const block = urlBlock(text.slice(pos, end), true, undefined);
+        const block = urlBlock(text, pos, end, token.sepEnd, urlHardEnd, true, undefined);
         outcome = block === undefined ? undefined : [block, pos + block.url.length];
         break;
       }
@@ -582,12 +672,6 @@ export function parseContent(
     }
 
     if (outcome === undefined) {
-      if (token.kind === "url" || token.kind === "relay") {
-        // A URL-shaped run that fails validation stays text as a whole — the
-        // scan resumes at the raw run end, never inside the run.
-        pos = end;
-        continue;
-      }
       // Shape matched but validation failed — `pos` is text, resume at the next scalar.
       const c = scalarAt(text, pos);
       pos += c === undefined ? 1 : c.length;

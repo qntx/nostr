@@ -347,6 +347,14 @@ describe("nip27 parseContent scaling", () => {
       name: "repeated http scheme",
       build: (n: number) => "http://".repeat(n),
     },
+    {
+      name: "repeated http query",
+      build: (n: number) => "http://a?".repeat(n),
+    },
+    {
+      name: "repeated http query with closer tail",
+      build: (n: number) => `${"http://a?".repeat(n)};?)`,
+    },
   ])(
     "$name grows linearly",
     ({ build }) => {

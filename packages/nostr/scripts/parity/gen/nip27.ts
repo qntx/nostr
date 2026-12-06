@@ -256,11 +256,27 @@ tokenize(
 tokenize("bare glued inside nostr scheme", `nostr:${NPUB}`, { legacy: true });
 
 // ── mixed / resume behaviour ─────────────────────────────────────────
-// A URL-shaped run that fails validation stays text as a whole — the scan
-// never resumes inside it (the pre-fix output had `wss://a.b` as a relay).
-tokenize("failed url run stays whole text", "see https://x/wss://a.b now");
-tokenize("failed run with inner url stays text", "http://localhost/http://a.com");
-tokenize("failed run with inner hashtag stays text", "http://localhost/#tag x");
+tokenize("failed candidate resumes inside its span", "see https://x/wss://a.b now");
+tokenize("failed run yields inner url", "http://localhost/http://a.com");
+tokenize("failed run yields inner hashtag", "http://localhost/#tag x");
+// Authority-probe edge pins: validity is decided by scheme + authority.
+tokenize("authority c0 control before slash", "http://a.com/x");
+tokenize("authority userinfo", "http://user@a.com/x");
+tokenize("authority double userinfo", "http://a@b@c.com/x");
+tokenize("authority port", "http://a.com:80/x");
+tokenize("authority bad port", "http://a.com:8x/");
+tokenize("authority ipv6 no dot", "http://[::1]/x");
+tokenize("authority backslash delimiter", String.raw`https://a.com\x`);
+tokenize("authority slashes ignored", "http:///a.com/x");
+tokenize("authority query delimiter", "http://a.com?q");
+tokenize("authority fragment delimiter", "http://a.com#f");
+tokenize("authority is next scheme", "http://http://a.com");
+// Divergence pins: `?` as delimiter inside the trimmable suffix falls back to
+// trim + full parse (numeric host normalizes to dotted IPv4; trailing C0 is
+// stripped by the parser only at the string end).
+tokenize("trimmed suffix question ipv4 host", "wss://0;?)");
+tokenize("trimmed suffix question c0 stripped", "wss://.com1;b\u0001?");
+tokenize("trimmed suffix question bad host", "http://)%41.\u0001?");
 // Hostile quadratic shapes (regression pins: linear output, single text block).
 tokenize("hostile closer tail", `https://a.com/${")".repeat(2000)}`);
 tokenize("hostile bracket tail", `https://a.com/${"]".repeat(2000)}`);

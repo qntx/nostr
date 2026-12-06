@@ -4,11 +4,10 @@
 //!
 //! At position `i` the first rule whose shape matches decides — nostr,
 //! http(s), ws(s), invoice, hashtag, emoji, then (with `legacy_bech32`) bare
-//! bech32; a candidate that fails validation becomes text (no later rule is
-//! tried at `i`). URL and relay candidates resume the scan at the raw run
-//! end — a URL-shaped run never yields tokens from inside it — every other
-//! kind resumes one scalar after the candidate start. Keywords compare ASCII
-//! case-insensitively; there is no Unicode case folding and no backtracking.
+//! bech32; a candidate that fails validation makes `i` text and the scan
+//! resumes at the next scalar (no later rule is tried at `i`). Keywords
+//! compare ASCII case-insensitively; there is no Unicode case folding and no
+//! backtracking.
 //!
 //! `\p{L}`/`\p{M}`/`\p{N}` come from `unicode-properties`; `STOP` is Unicode
 //! `White_Space` (`char::is_whitespace`).
@@ -179,8 +178,11 @@ fn nostr_at(rest: &str) -> Option<(usize, usize)> {
     Some((code_start, end))
 }
 
-/// `https?://` / `wss?://` + URL run. Returns the raw match end.
-fn url_at(rest: &str, ws: bool) -> Option<usize> {
+/// `https?://` / `wss?://` + URL run. Returns `(sep_end, end)` — the offset
+/// after `://` and the raw match end. `memo_end` is a previously scanned run
+/// end: every candidate whose `://` ends inside the same run shares its end,
+/// so a memo past `sep_end` is reused instead of rescanning the run.
+fn url_at(rest: &str, ws: bool, memo_end: usize) -> Option<(usize, usize)> {
     let base = if ws { "ws" } else { "http" };
     let mut at = lit_at(rest, base)?;
     // `s?` — optional second s, ASCII-only folding.
@@ -188,12 +190,17 @@ fn url_at(rest: &str, ws: bool) -> Option<usize> {
         at += c.len_utf8();
     }
     at += lit_at(&rest[at..], "://")?;
-    let run = rest[at..]
-        .chars()
-        .take_while(|c| !is_url_stop(*c))
-        .map(char::len_utf8)
-        .sum::<usize>();
-    (run > 0).then_some(at + run)
+    let end = if memo_end > at {
+        memo_end
+    } else {
+        let run = rest[at..]
+            .chars()
+            .take_while(|c| !is_url_stop(*c))
+            .map(char::len_utf8)
+            .sum::<usize>();
+        at + run
+    };
+    (end > at).then_some((at, end))
 }
 
 /// `(lightning:)?ln(bcrt|tbs|bc|tb)` + a maximal `BECH32 ∪ {1}` run, then
@@ -282,8 +289,8 @@ fn bare_at(rest: &str) -> Option<usize> {
 /// Which rule matched at a position, in alternation order.
 enum Token {
     Nostr { code_start: usize },
-    Url,
-    Relay,
+    Url { sep_end: usize },
+    Relay { sep_end: usize },
     Invoice { prefix_len: usize },
     Hashtag { count: usize },
     Emoji,
@@ -292,16 +299,17 @@ enum Token {
 
 /// First textual match at `pos` — the leftmost-first alternation order of
 /// the tokenizer. Returns the token kind and the raw match end
-/// (byte offset relative to `rest`).
-fn candidate_at(rest: &str, legacy: bool) -> Option<(Token, usize)> {
+/// (byte offset relative to `rest`). `memo_end` is the run-end memo for
+/// the URL rules (see [`url_at`]).
+fn candidate_at(rest: &str, legacy: bool, memo_end: usize) -> Option<(Token, usize)> {
     if let Some((code_start, end)) = nostr_at(rest) {
         return Some((Token::Nostr { code_start }, end));
     }
-    if let Some(end) = url_at(rest, false) {
-        return Some((Token::Url, end));
+    if let Some((sep_end, end)) = url_at(rest, false, memo_end) {
+        return Some((Token::Url { sep_end }, end));
     }
-    if let Some(end) = url_at(rest, true) {
-        return Some((Token::Relay, end));
+    if let Some((sep_end, end)) = url_at(rest, true, memo_end) {
+        return Some((Token::Relay { sep_end }, end));
     }
     if let Some((prefix_len, end)) = invoice_at(rest) {
         return Some((Token::Invoice { prefix_len }, end));
@@ -417,14 +425,59 @@ fn ext_media(pathname: &str) -> Option<Media> {
     }
 }
 
-/// `urlBlock`: trim, `new URL` validity (host must contain `.`), then
-/// relay/media/plain classification. Returns the block and the trimmed
-/// length so the caller can set the text cursor like TS does.
+/// `hardEnd`: 1 + index of the last scalar in `raw` that is neither a
+/// trailing punctuation char nor a closer. Every candidate's trim walk stops
+/// at or after it, so a delimiter before it is inside every possible trimmed
+/// URL. Computed once per run — the walk-back depends only on the run end.
+fn hard_end(raw: &str) -> usize {
+    // Trailing punctuation and closers are all ASCII, and an ASCII byte never
+    // continues a multi-byte scalar, so byte indexing is exact.
+    for (i, &b) in raw.as_bytes().iter().enumerate().rev() {
+        if !TRAILING_URL_CHARS.contains(&(b as char)) && b != b')' && b != b']' {
+            return i + 1;
+        }
+    }
+    0
+}
+
+/// `urlBlock`: validity is decided by the scheme and authority alone — the
+/// WHATWG parser never fails on the path, query or fragment of a special
+/// scheme, and the authority determines the host. When the authority ends
+/// at a delimiter inside the run, parsing just `raw` up to and including
+/// that delimiter decides validity and the host-contains-`.` rule (the
+/// delimiter is kept so trailing C0-control stripping cannot hide a control
+/// that ends the authority); the authority scan skips extra `/`/`\\` after
+/// the scheme like the WHATWG special-authority-ignore-slashes state. Only
+/// the last candidate of a run can lack a delimiter — it trims and parses
+/// the whole run as before. On success the trimmed run is parsed once more
+/// for the pathname used in media classification. Returns the block and the
+/// trimmed length so the caller can set the text cursor like TS does.
 fn url_block<'a>(
     raw: &'a str,
+    sep_end: usize,
+    hard_end: usize,
     relay: bool,
     imeta: Option<&BTreeMap<String, String>>,
 ) -> Option<(ContentBlock<'a>, usize)> {
+    let mut auth = sep_end;
+    while raw[auth..].starts_with(['/', '\\']) {
+        auth += 1;
+    }
+    let delim = raw[auth..].find(['/', '\\', '?', '#']).map(|i| auth + i);
+    // The probe is exact only when the delimiter lies before `hard_end` —
+    // strictly inside every possible trimmed URL. Otherwise (`?` in the
+    // trimmable suffix, or no delimiter) fall back to trim + full parse.
+    // That path is taken by at most one failed candidate per run: any later
+    // candidate's `//` contains `/` — neither trailing punctuation nor a
+    // closer — so it lies before `hard_end` and gives every earlier
+    // candidate a delimiter below it. Failed candidates therefore cost
+    // O(authority) and disjoint authorities keep the scan linear.
+    if let Some(delim) = delim.filter(|d| *d < hard_end) {
+        let probe = Url::parse(&raw[..=delim]).ok()?;
+        if !probe.host_str().is_some_and(|host| host.contains('.')) {
+            return None;
+        }
+    }
     let url = trim_url_tail(raw);
     let parsed = Url::parse(url).ok()?;
     if !parsed.host_str().is_some_and(|host| host.contains('.')) {
@@ -477,15 +530,26 @@ pub fn parse_content<'a>(
     let mut blocks = Vec::new();
     let mut text_start = 0usize;
     let mut pos = 0usize;
+    // End of the most recently scanned URL run, absolute, and its hard end
+    // relative to the run start… Candidates whose `://` ends inside the
+    // same run reuse both instead of rescanning.
+    let mut url_run_end = 0usize;
+    let mut url_hard_end = 0usize;
 
     while pos < content.len() {
         let rest = &content[pos..];
-        let Some((token, end_rel)) = candidate_at(rest, options.legacy_bech32) else {
+        let Some((token, end_rel)) =
+            candidate_at(rest, options.legacy_bech32, url_run_end.saturating_sub(pos))
+        else {
             // `u` flag advances one code point per position.
             pos += rest.chars().next().map_or(1, char::len_utf8);
             continue;
         };
         let end = pos + end_rel;
+        if matches!(token, Token::Url { .. } | Token::Relay { .. }) && url_run_end != end {
+            url_run_end = end;
+            url_hard_end = pos + hard_end(&rest[..end_rel]);
+        }
         let prev = content[..pos].chars().next_back();
         let next = content[end..].chars().next();
 
@@ -493,10 +557,22 @@ pub fn parse_content<'a>(
             Token::Nostr { code_start } => {
                 reference_block(&rest[code_start..end_rel], false).map(|b| (b, end))
             }
-            Token::Url => {
-                url_block(&rest[..end_rel], false, options.imeta).map(|(b, n)| (b, pos + n))
-            }
-            Token::Relay => url_block(&rest[..end_rel], true, None).map(|(b, n)| (b, pos + n)),
+            Token::Url { sep_end } => url_block(
+                &rest[..end_rel],
+                sep_end,
+                url_hard_end.saturating_sub(pos),
+                false,
+                options.imeta,
+            )
+            .map(|(b, n)| (b, pos + n)),
+            Token::Relay { sep_end } => url_block(
+                &rest[..end_rel],
+                sep_end,
+                url_hard_end.saturating_sub(pos),
+                true,
+                None,
+            )
+            .map(|(b, n)| (b, pos + n)),
             Token::Invoice { prefix_len } => {
                 if prev.is_some_and(is_word_char) || next.is_some_and(is_word_char) {
                     None
@@ -530,13 +606,6 @@ pub fn parse_content<'a>(
         };
 
         let Some((block, next_text_start)) = outcome else {
-            if matches!(token, Token::Url | Token::Relay) {
-                // A URL-shaped run that fails validation stays text as a
-                // whole — the scan resumes at the raw run end, never inside
-                // the run.
-                pos = end;
-                continue;
-            }
             // Failed candidate → resume one char after its start (the first
             // char is ASCII for every rule).
             pos += 1;

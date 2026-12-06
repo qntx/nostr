@@ -124,3 +124,25 @@ fn repeated_http_scheme_scaling_is_linear() {
         "8x the schemes took {large:?} vs {small:?}"
     );
 }
+
+#[test]
+fn repeated_http_query_scaling_is_linear() {
+    let build = |n: usize| "http://a?".repeat(n);
+    let small = best_of_3(&build(8000));
+    let large = best_of_3(&build(64_000));
+    assert!(
+        large.as_secs_f64() / small.as_secs_f64() < 24.0,
+        "8x the queries took {large:?} vs {small:?}"
+    );
+}
+
+#[test]
+fn repeated_http_query_closer_tail_scaling_is_linear() {
+    let build = |n: usize| format!("{};?)", "http://a?".repeat(n));
+    let small = best_of_3(&build(8000));
+    let large = best_of_3(&build(64_000));
+    assert!(
+        large.as_secs_f64() / small.as_secs_f64() < 24.0,
+        "8x the queries took {large:?} vs {small:?}"
+    );
+}

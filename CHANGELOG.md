@@ -14,7 +14,7 @@ A `vX.Y.Z` tag runs `publish-npm.yml` (publishing `packages/nostr`, `packages/no
 - `parseContent`/`parse_content` (NIP-27) no longer scan quadratic input: trailing closers were
   re-counted over the whole URL run for every dropped `)`/`]` and every failed `http(s)://`/`ws(s)://`
   candidate resumed the scan one scalar later, so `"https://a.com/" + ")" * n` and `"http://" * n`
-  cost O(n²) time in both languages; the tokenizer is linear now. (ts F1 / rs F-04)
+  cost O(n²) time in both languages. The tokenizer is linear now — same output on every input. (ts F1 / rs F-04)
 
 - `getToken`/`validateAuthEvent` (TS NIP-98) no longer accept arbitrary objects as the `payload`:
   anything that was not a string or `Uint8Array` — notably an `ArrayBuffer` or `Blob` — was hashed
@@ -33,10 +33,6 @@ A `vX.Y.Z` tag runs `publish-npm.yml` (publishing `packages/nostr`, `packages/no
   linear-log (`BTreeSet`), and the duplicate-key error no longer echoes the key text.
 
 ### Changed
-
-- `parseContent`/`parse_content` (NIP-27): a URL-shaped run that fails validation now stays text
-  as a whole instead of yielding tokens from inside it — e.g. `http://localhost/http://a.com` no
-  longer surfaces `http://a.com` as a URL. Valid URLs and relays are unaffected.
 
 - **BREAKING (nk-core):** `nips::nip47::PayInvoiceParams::metadata` and
   `MakeInvoiceParams::metadata` are now `Option<Metadata>` instead of `Option<String>`;
