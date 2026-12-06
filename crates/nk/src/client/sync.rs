@@ -2,7 +2,7 @@
 //! against one relay, then uploads/downloads the diff; `sync` fans out
 //! to every default relay.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use futures_util::StreamExt;
@@ -11,6 +11,12 @@ use nk_store::PutOutcome;
 
 use super::{Client, Error, Result};
 use crate::relay::PublishOutcome;
+
+/// One sync run downloads at most 10 000 events: 100 sequential
+/// 100-id fetches, each ending early at its `ids` bound. A relay
+/// claiming an unbounded need list cannot drive unbounded work; the
+/// next run picks up the rest.
+const MAX_SYNC_DOWNLOAD: usize = 10_000;
 
 /// Which way `sync_with` moves events.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -56,6 +62,19 @@ pub struct SyncReport {
     pub received: Vec<EventId>,
     /// Uploads that failed — `OK(false)` messages or transport errors.
     pub send_failures: BTreeMap<EventId, String>,
+    /// Need ids not attempted in this run because the download cap was
+    /// reached; zero when the cap was not hit, and for uploads or dry runs.
+    pub deferred: usize,
+}
+
+/// A downloaded event is retained only when it was requested in this
+/// chunk and matches the caller's sync filter.
+fn retain_download(event: &Event, sync_filter: &Filter, requested: &BTreeSet<EventId>) -> bool {
+    let keep = requested.contains(&event.id()) && sync_filter.matches(event);
+    if !keep {
+        tracing::debug!("dropping out-of-sync event {}", event.id().to_hex());
+    }
+    keep
 }
 
 impl Client {
@@ -64,7 +83,9 @@ impl Client {
     ///
     /// Uploads run with bounded concurrency (8) and never abort on a
     /// per-event failure — each lands in `send_failures`. Downloads are
-    /// batched 100 ids at a time and written with an awaited `put_many`
+    /// batched 100 ids at a time, capped at 10 000 attempted ids per run
+    /// (`deferred` counts the rest), filtered by the caller's sync filter
+    /// and requested-id chunk, then written with an awaited `put_many`
     /// (not through the persister, so a failure is reported).
     ///
     /// Events still queued in the persister are not yet in the store's
@@ -83,6 +104,17 @@ impl Client {
         filter: Filter,
         options: SyncOptions,
     ) -> Result<SyncReport> {
+        self.sync_with_cap(url, filter, options, MAX_SYNC_DOWNLOAD)
+            .await
+    }
+
+    async fn sync_with_cap(
+        &self,
+        url: &RelayUrl,
+        filter: Filter,
+        options: SyncOptions,
+        cap: usize,
+    ) -> Result<SyncReport> {
         self.check_open()?;
         let store = Arc::clone(self.store());
         let neg_filter = filter.clone();
@@ -93,6 +125,7 @@ impl Client {
             .into_iter()
             .map(|i| (i.created_at, i.id))
             .collect();
+        let sync_filter = filter.clone();
         let relay = self.pool().relay(url).map_err(Error::Relay)?;
         let rec = relay.reconcile(filter, items).await.map_err(Error::Relay)?;
         let mut report = SyncReport {
@@ -111,7 +144,9 @@ impl Client {
         if matches!(options.direction, SyncDirection::Down | SyncDirection::Both)
             && !report.need.is_empty()
         {
-            self.download(&relay, &mut report).await?;
+            report.deferred = report.need.len().saturating_sub(cap);
+            self.download(&relay, &mut report, &sync_filter, cap)
+                .await?;
         }
         Ok(report)
     }
@@ -182,11 +217,19 @@ impl Client {
         Ok(())
     }
 
-    /// Download `report.need` in serial 100-id chunks; gossip ingests,
-    /// then (when persist is on) an awaited `put_many` — `Rejected`
+    /// Download the first capped part of `report.need` in serial 100-id
+    /// chunks; only events both requested and matching the caller's sync
+    /// filter are gossip-ingested, stored, and reported — `Rejected`
     /// outcomes don't count as received.
-    async fn download(&self, relay: &crate::relay::Relay, report: &mut SyncReport) -> Result<()> {
-        for chunk in report.need.chunks(100) {
+    async fn download(
+        &self,
+        relay: &crate::relay::Relay,
+        report: &mut SyncReport,
+        sync_filter: &Filter,
+        cap: usize,
+    ) -> Result<()> {
+        let end = report.need.len().min(cap);
+        for chunk in report.need.get(..end).unwrap_or(&[]).chunks(100) {
             let out = relay
                 .fetch(
                     vec![
@@ -199,13 +242,18 @@ impl Client {
                 )
                 .await
                 .map_err(Error::Relay)?;
-            self.ingest_gossip(&out.events);
+            let requested: BTreeSet<EventId> = chunk.iter().copied().collect();
+            let events: Vec<Event> = out
+                .events
+                .into_iter()
+                .filter(|event| retain_download(event, sync_filter, &requested))
+                .collect();
+            self.ingest_gossip(&events);
             if !self.persist_on() {
-                report.received.extend(out.events.iter().map(Event::id));
+                report.received.extend(events.iter().map(Event::id));
                 continue;
             }
             let store = Arc::clone(self.store());
-            let events = out.events;
             // The batch moves into the blocking task and comes back with
             // its outcomes — no copy of the events.
             let (events, outcomes) = tokio::task::spawn_blocking(move || {
@@ -223,5 +271,69 @@ impl Client {
             );
         }
         Ok(())
+    }
+}
+
+#[cfg(all(test, feature = "test-util"))]
+#[allow(
+    clippy::panic,
+    clippy::tests_outside_test_module,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "unit-test fixtures panic loudly"
+)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use nk_core::{EventBuilder, Keys, Kind, SecretKey, SysRng, Timestamp, rand_core::UnwrapErr};
+    use nk_store::EventStore;
+
+    use super::*;
+    use crate::client::ClientOptions;
+    use crate::testing::MockRelay;
+
+    fn keyed_event(seed: u8, content: &str, kind: u16) -> Event {
+        let keys = Keys::new(SecretKey::from_bytes([seed; 32]).expect("key"));
+        keys.sign_event(
+            EventBuilder::new(Kind::new(kind), content)
+                .build_at(keys.public_key(), Timestamp::from_secs(1_700_000_000)),
+            &mut UnwrapErr(SysRng),
+        )
+        .expect("sign")
+    }
+
+    #[test]
+    fn downloaded_events_must_match_filter_and_requested_chunk() {
+        let wanted = keyed_event(1, "wanted", 1);
+        let wrong_kind = keyed_event(2, "wrong", 2);
+        let unrequested = keyed_event(3, "extra", 1);
+        let filter = Filter::new().kinds([Kind::new(1)]).expect("filter");
+        let requested: BTreeSet<_> = [wanted.id(), wrong_kind.id()].into_iter().collect();
+        assert!(retain_download(&wanted, &filter, &requested));
+        assert!(!retain_download(&wrong_kind, &filter, &requested));
+        assert!(!retain_download(&unrequested, &filter, &requested));
+    }
+
+    #[tokio::test]
+    async fn download_cap_defers_the_rest_of_need() {
+        let mock = MockRelay::start().await.expect("mock");
+        let events: Vec<_> = (1..=3)
+            .map(|n| keyed_event(n, &format!("event {n}"), 1))
+            .collect();
+        for event in &events {
+            mock.store().put(event).expect("seed");
+        }
+        let client = Client::new(ClientOptions {
+            persist: false,
+            ..ClientOptions::default()
+        });
+        let filter = Filter::new().kinds([Kind::new(1)]).expect("filter");
+        let report = client
+            .sync_with_cap(&mock.url(), filter, SyncOptions::default(), 2)
+            .await
+            .expect("sync");
+        assert_eq!(report.need.len(), 3);
+        assert_eq!(report.received.len(), 2);
+        assert_eq!(report.deferred, 1);
     }
 }
