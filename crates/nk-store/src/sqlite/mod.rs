@@ -36,6 +36,7 @@ fn ts_from_i64(value: i64) -> Timestamp {
 /// For a kind-5 event: `e` values join `id_list`, well-formed `a` values join
 /// `address_list` — the same keys `plan_deletion` inspects.
 fn collect_deletion_refs(event: &Event, id_list: &mut Vec<String>, address_list: &mut Vec<String>) {
+    let mut seen_addresses: HashSet<String> = address_list.iter().cloned().collect();
     for tag in event.tags() {
         let Some(value) = tag.value() else {
             continue;
@@ -45,13 +46,13 @@ fn collect_deletion_refs(event: &Event, id_list: &mut Vec<String>, address_list:
         }
         if tag.name() == "e" {
             id_list.push(value.to_owned());
-        } else if tag.name() == "a"
-            && value.splitn(3, ':').count() == 3
-            && !address_list.iter().any(|a| a == value)
-        {
+        } else if tag.name() == "a" && value.splitn(3, ':').count() == 3 {
             // The plan validates the `a` coordinate's shape; the lookup only
             // needs the literal key.
-            address_list.push(value.to_owned());
+            let owned = value.to_owned();
+            if seen_addresses.insert(owned.clone()) {
+                address_list.push(owned);
+            }
         }
     }
 }

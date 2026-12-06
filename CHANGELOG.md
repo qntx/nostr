@@ -17,6 +17,11 @@ A `vX.Y.Z` tag runs `publish-npm.yml` (publishing `packages/nostr`, `packages/no
   panicked on `since > until`; TS `IndexedDbEventStore` previously threw an IndexedDB `DataError`
   for a `since` beyond `Number.MAX_SAFE_INTEGER` with no `until`.
 
+- nk-store `MemoryStore::put` now resolves NIP-09 `a`-tag deletion targets through the
+  replaceable-address index instead of scanning every stored event once per tag, and the Rust/TS
+  SQLite deletion lookups deduplicate `a` tags in linear time. Deletion cost no longer grows with
+  the number of unrelated stored events.
+
 ## [0.18.0] - 2026-11-28
 
 ### Added

@@ -334,9 +334,11 @@ export class SqliteEventStore implements EventStore {
 
     const byAddress = new Map<string, { id: string; created_at: number }>();
     const addressList: string[] = [];
+    const seenAddresses = new Set<string>();
     const ownAddress = eventAddress(event);
     if (ownAddress !== undefined) {
       addressList.push(ownAddress);
+      seenAddresses.add(ownAddress);
     }
     if (event.kind === Kind.EventDeletion) {
       for (const tag of event.tags) {
@@ -348,7 +350,8 @@ export class SqliteEventStore implements EventStore {
           continue;
         }
         const key = formatEventAddress(coord.kind, coord.pubkey, coord.identifier);
-        if (!addressList.includes(key)) {
+        if (!seenAddresses.has(key)) {
+          seenAddresses.add(key);
           addressList.push(key);
         }
       }

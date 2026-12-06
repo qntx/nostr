@@ -36,7 +36,7 @@
 
 mod common;
 
-use nk_core::{Event, EventId, Filter, Kind, SingleLetterTag, Tag, Timestamp};
+use nk_core::{Coordinate, Event, EventId, Filter, Kind, SingleLetterTag, Tag, Timestamp};
 #[cfg(feature = "sqlite")]
 use nk_store::SqliteStore;
 use nk_store::{EventStore, MemoryStore, PutOutcome};
@@ -601,7 +601,7 @@ fn a_tag_empty_identifier_tombstones() {
         PutOutcome::Accepted
     );
     // `a` tag "10002:<pk>:" — parseEventAddress accepts an empty identifier.
-    let coord: nk_core::Coordinate = format!("10002:{}:", target.pubkey().to_hex())
+    let coord: Coordinate = format!("10002:{}:", target.pubkey().to_hex())
         .parse()
         .unwrap_or_else(|e| panic!("{e:?}"));
     let del = deletion(&alice(), vec![DeletionTarget::Address(coord)], 2);
@@ -715,6 +715,44 @@ fn collect_interop(
             })
             .collect::<Vec<_>>(),
     })
+}
+
+/// A kind-5 carrying thousands of `a` tags must resolve each coordinate
+/// through the address index, not scan every stored event per tag.
+#[test]
+fn memory_coordinate_deletion_is_independent_of_store_size() {
+    let author = alice();
+    let filler: Vec<Event> = (0..40_000u64)
+        .map(|i| note(&author, &format!("n{i}"), 1_000 + i, vec![]))
+        .collect();
+    let tags: Vec<Tag> = (0..4_000u32)
+        .map(|i| {
+            Tag::address(
+                &Coordinate::new(Kind::new(30_023), author.public_key(), format!("d{i}")),
+                None,
+            )
+        })
+        .collect();
+    let deletion = sign(
+        &author,
+        EventBuilder::new(Kind::EVENT_DELETION, "").tags(tags),
+        50_000,
+    );
+    let measure = |stored: usize| {
+        let store = MemoryStore::new();
+        store
+            .put_many(&filler[..stored])
+            .unwrap_or_else(|e| panic!("{e}"));
+        let start = std::time::Instant::now();
+        store.put(&deletion).unwrap_or_else(|e| panic!("{e}"));
+        start.elapsed()
+    };
+    let small = measure(5_000);
+    let large = measure(40_000);
+    assert!(
+        large.as_secs_f64() < small.as_secs_f64() * 3.0,
+        "coordinate deletion cost grew superlinearly: n={small:?}, 8n={large:?}",
+    );
 }
 
 /// Cross-language SQLite round trip (plan §4.3): reads `<dir>/ts.db` —

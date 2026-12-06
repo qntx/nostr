@@ -286,9 +286,9 @@ impl MemoryStore {
                 // Tombstone-covered stored events die with the deletion; their
                 // ids join the direct tombstones so a re-put is duplicate.
                 let doomed = policy::coordinate_removals(&plan.coordinates, &|key| {
-                    body.events
-                        .values()
-                        .find(|e| policy::coordinate_of(e).is_some_and(|c| c == *key))
+                    body.replaceable
+                        .get(key)
+                        .and_then(|id| body.events.get(id))
                         .map(|e| (e.created_at(), e.id()))
                 });
                 for id in doomed {
