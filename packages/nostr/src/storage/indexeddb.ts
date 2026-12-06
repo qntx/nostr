@@ -12,8 +12,9 @@ import { StorageError, toStorageError } from "./error.ts";
 import {
   applyPutIndexedDb,
   deleteStoredEvent,
+  pendingTombstoneKey,
   reqOf,
-  tombstonesToPlan,
+  loadTombstones,
   txDone,
   walkCursor,
 } from "./idb-helpers.ts";
@@ -135,7 +136,7 @@ export class IndexedDbEventStore implements EventStore {
     this.#deletion.clear();
     this.#replaceable.clear();
     const tombs = await reqOf<unknown[]>(tx.objectStore(TOMBSTONES).getAll());
-    this.#deletion.absorb(tombstonesToPlan(tombs ?? []));
+    loadTombstones(tombs ?? [], this.#deletion);
     await walkCursor(tx.objectStore(ADDRESSES), undefined, "next", (cursor) => {
       // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- address cursor values are the stored AddressRow rows
       const row = cursor.value as AddressRow;
@@ -268,7 +269,9 @@ export class IndexedDbEventStore implements EventStore {
         }
       }
       const d = decidePut(event, {
-        deletion: this.#deletion,
+        isDeleted: (id) => this.#deletion.ids.has(id),
+        isPending: (id, pubkey) => this.#deletion.pending.has(id, pubkey),
+        coordinateUntil: (address) => this.#deletion.coordinates.get(address),
         getById: (id) => byId.get(id),
         getReplaceable: (address) => addrRows.get(address),
       });
@@ -299,13 +302,13 @@ export class IndexedDbEventStore implements EventStore {
   #snapshotCaches(): {
     replaceable: Map<string, string>;
     ids: Set<string>;
-    pending: Map<string, string>;
+    pending: Array<{ id: string; pubkey: string; seq: number }>;
     coordinates: Map<string, number>;
   } {
     return {
       replaceable: new Map(this.#replaceable),
       ids: new Set(this.#deletion.ids),
-      pending: new Map(this.#deletion.pending),
+      pending: this.#deletion.pending.entries(),
       coordinates: new Map(this.#deletion.coordinates),
     };
   }
@@ -313,7 +316,7 @@ export class IndexedDbEventStore implements EventStore {
   #restoreCaches(snap: {
     replaceable: Map<string, string>;
     ids: Set<string>;
-    pending: Map<string, string>;
+    pending: Array<{ id: string; pubkey: string; seq: number }>;
     coordinates: Map<string, number>;
   }): void {
     this.#replaceable = snap.replaceable;
@@ -322,8 +325,8 @@ export class IndexedDbEventStore implements EventStore {
       this.#deletion.ids.add(id);
     }
     this.#deletion.pending.clear();
-    for (const [k, v] of snap.pending) {
-      this.#deletion.pending.set(k, v);
+    for (const row of [...snap.pending].sort((a, b) => a.seq - b.seq)) {
+      this.#deletion.pending.restore(row.id, row.pubkey, row.seq);
     }
     this.#deletion.coordinates.clear();
     for (const [k, v] of snap.coordinates) {
@@ -493,9 +496,10 @@ export class IndexedDbEventStore implements EventStore {
           n += 1;
         }
         tombstones.put({ key: `id:${id}`, type: "id" } satisfies Tombstone);
-        tombstones.delete(`pending:${id}`);
+        for (const pubkey of this.#deletion.consumePending(id)) {
+          tombstones.delete(pendingTombstoneKey(id, pubkey));
+        }
         this.#deletion.ids.add(id);
-        this.#deletion.pending.delete(id);
       }
       return n;
     });

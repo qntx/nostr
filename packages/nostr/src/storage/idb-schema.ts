@@ -3,7 +3,7 @@ import { StorageError } from "./error.ts";
 import { ADDRESSES, EVENTS, FIRST_SEEN, OUTBOX_BOUNDS, TAG_REFS, TOMBSTONES } from "./idb-types.ts";
 import type { IDBDatabaseLike, IDBFactoryLike } from "./idb-types.ts";
 
-export const IDB_VERSION = 6;
+export const IDB_VERSION = 7;
 
 const ALL_STORES = [EVENTS, TAG_REFS, ADDRESSES, TOMBSTONES, OUTBOX_BOUNDS, FIRST_SEEN];
 

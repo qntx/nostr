@@ -13,9 +13,9 @@ use std::sync::Mutex;
 
 use nk_core::{Coordinate, Event, EventId, Filter, PublicKey, Signature, Tags, Timestamp};
 use rusqlite::types::Value;
-use rusqlite::{Connection, Transaction, params_from_iter};
+use rusqlite::{Connection, OptionalExtension, Transaction, params_from_iter};
 
-use crate::policy::{self, DeletionPlan, DeletionState};
+use crate::policy::{self, DeletionPlan};
 use crate::{BackendError, Error, EventStore, NegentropyItem, PutOutcome, Result};
 use schema::{DROP_SQL, SCHEMA_SQL, SCHEMA_VERSION};
 
@@ -207,15 +207,26 @@ fn compile_filter(filter: &Filter) -> Vec<Plan> {
 
 /// The put-decision lookup over transaction state.
 struct SqlLookup {
-    deletion: DeletionState,
+    deleted_ids: HashSet<EventId>,
+    pending: HashSet<(EventId, PublicKey)>,
+    coordinates: HashMap<Coordinate, Timestamp>,
     by_id: HashMap<EventId, Event>,
     by_address: HashMap<String, Event>,
 }
 
 impl policy::Lookup for SqlLookup {
-    fn deletion(&self) -> &DeletionState {
-        &self.deletion
+    fn is_deleted(&self, id: &EventId) -> bool {
+        self.deleted_ids.contains(id)
     }
+
+    fn is_pending(&self, id: &EventId, pubkey: &PublicKey) -> bool {
+        self.pending.contains(&(*id, *pubkey))
+    }
+
+    fn coordinate_until(&self, coordinate: &Coordinate) -> Option<Timestamp> {
+        self.coordinates.get(coordinate).copied()
+    }
+
     fn stored(&self, id: &EventId) -> Option<policy::Stored> {
         self.by_id.get(id).map(policy::Stored::of)
     }
@@ -224,6 +235,50 @@ impl policy::Lookup for SqlLookup {
             .get(&coordinate.to_string())
             .map(|e| (e.created_at(), e.id()))
     }
+}
+
+/// Admit one pending deletion row and apply the fair-share cap. Returns the evicted pair.
+pub(crate) fn admit_pending_deletion(
+    tx: &Transaction<'_>,
+    id: &str,
+    pubkey: &str,
+    cap: usize,
+) -> Result<Option<(String, String)>> {
+    let inserted = tx
+        .prepare_cached("INSERT OR IGNORE INTO pending_deletions (id, pubkey) VALUES (?, ?)")
+        .map_err(backend)?
+        .execute(rusqlite::params![id, pubkey])
+        .map_err(backend)?;
+    if inserted == 0 {
+        return Ok(None);
+    }
+    let total: i64 = tx
+        .prepare_cached("SELECT total FROM pending_total")
+        .map_err(backend)?
+        .query_row([], |row| row.get(0))
+        .map_err(backend)?;
+    if usize::try_from(total).unwrap_or(usize::MAX) <= cap {
+        return Ok(None);
+    }
+    let victim: String = tx
+        .prepare_cached(
+            "SELECT pubkey FROM pending_deleters ORDER BY count DESC, oldest_seq DESC LIMIT 1",
+        )
+        .map_err(backend)?
+        .query_row([], |row| row.get(0))
+        .map_err(backend)?;
+    let (oldest_id, seq): (String, i64) = tx
+        .prepare_cached(
+            "SELECT id, seq FROM pending_deletions WHERE pubkey = ? ORDER BY seq LIMIT 1",
+        )
+        .map_err(backend)?
+        .query_row([&victim], |row| Ok((row.get(0)?, row.get(1)?)))
+        .map_err(backend)?;
+    tx.prepare_cached("DELETE FROM pending_deletions WHERE seq = ?")
+        .map_err(backend)?
+        .execute([seq])
+        .map_err(backend)?;
+    Ok(Some((oldest_id, victim)))
 }
 
 /// A persistent [`EventStore`]. One `Mutex<Connection>`; `put_many` is a
@@ -335,61 +390,41 @@ impl SqliteStore {
                 );
             }
         }
-        let mut deletion = DeletionState::default();
-        let own_address = policy::coordinate_of(event);
-        let (sql, params): (String, Vec<Value>) = own_address.map_or_else(
-            || {
-                (
-                    "SELECT kind, key, pubkey, until FROM tombstones \
-                     WHERE kind IN ('id', 'pending') AND key = ?"
-                        .to_owned(),
-                    vec![Value::from(event.id().to_hex())],
-                )
-            },
-            |address| {
-                (
-                    "SELECT kind, key, pubkey, until FROM tombstones \
-                     WHERE (kind IN ('id', 'pending') AND key = ?) \
-                        OR (kind = 'coord' AND key = ?)"
-                        .to_owned(),
-                    vec![
-                        Value::from(event.id().to_hex()),
-                        Value::from(address.to_string()),
-                    ],
-                )
-            },
-        );
-        let mut stmt = tx.prepare_cached(&sql).map_err(backend)?;
-        let rows = stmt
-            .query_map(params_from_iter(params), |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, Option<String>>(2)?,
-                    row.get::<_, Option<i64>>(3)?,
-                ))
-            })
+        let mut deleted_ids = HashSet::new();
+        let id_hex = event.id().to_hex();
+        let id_covered: bool = tx
+            .prepare_cached("SELECT 1 AS found FROM tombstones WHERE kind = 'id' AND key = ?")
+            .map_err(backend)?
+            .exists([&id_hex])
             .map_err(backend)?;
-        for row in rows {
-            let (kind, key, pubkey, until) = row.map_err(backend)?;
-            match kind.as_str() {
-                "id" if let Ok(id) = EventId::from_hex(&key) => {
-                    deletion.ids.insert(id);
-                }
-                "pending"
-                    if let (Some(pk), Ok(id)) = (pubkey, EventId::from_hex(&key))
-                        && let Ok(pk) = PublicKey::from_hex(&pk) =>
-                {
-                    deletion.pending.insert(id, pk);
-                }
-                "coord" if let (Some(until), Ok(coord)) = (until, key.parse::<Coordinate>()) => {
-                    deletion.coordinates.insert(coord, ts_from_i64(until));
-                }
-                _ => return Err(Error::Corrupt("tombstone.kind")),
+        if id_covered {
+            deleted_ids.insert(event.id());
+        }
+        let mut pending = HashSet::new();
+        let is_pending: bool = tx
+            .prepare_cached("SELECT 1 AS found FROM pending_deletions WHERE id = ? AND pubkey = ?")
+            .map_err(backend)?
+            .exists(rusqlite::params![id_hex, event.pubkey().to_hex()])
+            .map_err(backend)?;
+        if is_pending {
+            pending.insert((event.id(), event.pubkey()));
+        }
+        let mut coordinates = HashMap::new();
+        if let Some(coordinate) = policy::coordinate_of(event) {
+            let until: Option<i64> = tx
+                .prepare_cached("SELECT until FROM tombstones WHERE kind = 'coord' AND key = ?")
+                .map_err(backend)?
+                .query_row([coordinate.to_string()], |row| row.get(0))
+                .optional()
+                .map_err(backend)?;
+            if let Some(until) = until {
+                coordinates.insert(coordinate, ts_from_i64(until));
             }
         }
         Ok(SqlLookup {
-            deletion,
+            deleted_ids,
+            pending,
+            coordinates,
             by_id,
             by_address,
         })
@@ -426,7 +461,7 @@ impl SqliteStore {
             policy::PutDecision::Skip(_) => Ok(()),
             policy::PutDecision::Tombstone(_) => {
                 Self::put_tombstone(tx, "id", &event.id().to_hex())?;
-                Self::delete_tombstone(tx, "pending", &event.id().to_hex())
+                Self::consume_pending(tx, &event.id().to_hex())
             }
             policy::PutDecision::Delete { plan } => {
                 let mut coords = HashMap::new();
@@ -438,7 +473,8 @@ impl SqliteStore {
                 let coord_ids = policy::coordinate_removals(&plan.coordinates, &|key| {
                     coords.get(key).map(|e| (e.created_at(), e.id()))
                 });
-                Self::persist_plan(tx, &event.id().to_hex(), &plan, &coord_ids)?;
+                Self::consume_pending(tx, &event.id().to_hex())?;
+                Self::persist_plan(tx, &plan, &coord_ids)?;
                 for id in plan.remove_ids.iter().chain(coord_ids.iter()) {
                     Self::delete_event(tx, &id.to_hex())?;
                 }
@@ -448,6 +484,7 @@ impl SqliteStore {
                 if let Some(id) = replace_id {
                     Self::delete_event(tx, &id.to_hex())?;
                 }
+                Self::consume_pending(tx, &event.id().to_hex())?;
                 Self::insert_event(tx, event)
             }
         }
@@ -473,17 +510,15 @@ impl SqliteStore {
         )
     }
 
-    /// Persists a deletion plan's tombstones, mirroring `DeletionState.absorb`.
+    /// Persists a deletion plan's tombstones and bounded pending entries.
     fn persist_plan(
         tx: &Transaction<'_>,
-        deletion_id: &str,
         plan: &DeletionPlan,
         coord_ids: &[EventId],
     ) -> Result<()> {
-        Self::delete_tombstone(tx, "pending", deletion_id)?;
         for id in plan.remove_ids.iter().chain(coord_ids.iter()) {
             Self::put_tombstone(tx, "id", &id.to_hex())?;
-            Self::delete_tombstone(tx, "pending", &id.to_hex())?;
+            Self::consume_pending(tx, &id.to_hex())?;
         }
         for (id, pubkey) in &plan.pending_ids {
             let covered: bool = tx
@@ -492,23 +527,17 @@ impl SqliteStore {
                 .exists([id.to_hex()])
                 .map_err(backend)?;
             if !covered {
-                tx.prepare_cached(
-                    "INSERT OR REPLACE INTO tombstones (kind, key, pubkey) \
-                     VALUES ('pending', ?, ?)",
-                )
-                .map_err(backend)?
-                .execute(params_from_iter([
-                    Value::from(id.to_hex()),
-                    Value::from(pubkey.to_hex()),
-                ]))
-                .map_err(backend)?;
+                admit_pending_deletion(
+                    tx,
+                    &id.to_hex(),
+                    &pubkey.to_hex(),
+                    policy::MAX_PENDING_DELETIONS,
+                )?;
             }
         }
         for (key, until) in &plan.coordinates {
             tx.prepare_cached(
-                "INSERT INTO tombstones (kind, key, until) VALUES ('coord', ?, ?) \
-                 ON CONFLICT(kind, key) \
-                 DO UPDATE SET until = MAX(tombstones.until, excluded.until)",
+                "INSERT INTO tombstones (kind, key, until) VALUES ('coord', ?, ?)                  ON CONFLICT(kind, key)                  DO UPDATE SET until = MAX(tombstones.until, excluded.until)",
             )
             .map_err(backend)?
             .execute(params_from_iter([
@@ -520,16 +549,16 @@ impl SqliteStore {
         Ok(())
     }
 
-    fn put_tombstone(tx: &Transaction<'_>, kind: &str, key: &str) -> Result<()> {
-        tx.prepare_cached("INSERT OR REPLACE INTO tombstones (kind, key) VALUES (?, ?)")
+    fn consume_pending(tx: &Transaction<'_>, id: &str) -> Result<()> {
+        tx.prepare_cached("DELETE FROM pending_deletions WHERE id = ?")
             .map_err(backend)?
-            .execute(rusqlite::params![kind, key])
+            .execute([id])
             .map_err(backend)?;
         Ok(())
     }
 
-    fn delete_tombstone(tx: &Transaction<'_>, kind: &str, key: &str) -> Result<()> {
-        tx.prepare_cached("DELETE FROM tombstones WHERE kind = ? AND key = ?")
+    fn put_tombstone(tx: &Transaction<'_>, kind: &str, key: &str) -> Result<()> {
+        tx.prepare_cached("INSERT OR REPLACE INTO tombstones (kind, key) VALUES (?, ?)")
             .map_err(backend)?
             .execute(rusqlite::params![kind, key])
             .map_err(backend)?;
@@ -830,7 +859,7 @@ impl EventStore for SqliteStore {
         for id in ids {
             removed += Self::delete_event(&tx, &id.to_hex())?;
             Self::put_tombstone(&tx, "id", &id.to_hex())?;
-            Self::delete_tombstone(&tx, "pending", &id.to_hex())?;
+            Self::consume_pending(&tx, &id.to_hex())?;
         }
         tx.commit().map_err(backend)?;
         Ok(removed)
@@ -843,8 +872,106 @@ impl EventStore for SqliteStore {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         conn.execute_batch(
             "DELETE FROM tags; DELETE FROM events; DELETE FROM tombstones; \
-             DELETE FROM outbox_bounds;",
+             DELETE FROM pending_deletions; DELETE FROM outbox_bounds;",
         )
         .map_err(backend)
+    }
+}
+
+#[cfg(test)]
+#[allow(
+    clippy::panic,
+    clippy::unwrap_used,
+    clippy::cast_possible_truncation,
+    clippy::missing_assert_message,
+    clippy::excessive_nesting,
+    clippy::indexing_slicing,
+    reason = "vector assertions build synthetic rows directly"
+)]
+mod tests {
+    use super::{SCHEMA_SQL, admit_pending_deletion};
+    use rusqlite::Connection;
+
+    #[test]
+    fn sqlite_pending_deletion_admission_vectors() {
+        let vector: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../vectors/store/pending-deletions.json"
+        ))
+        .unwrap();
+        for case in vector["cases"].as_array().unwrap() {
+            let name = case["name"].as_str().unwrap();
+            let conn = Connection::open_in_memory().unwrap();
+            conn.execute_batch(SCHEMA_SQL).unwrap();
+            for op in case["ops"].as_array().unwrap() {
+                match op["op"].as_str().unwrap() {
+                    "insert" => {
+                        let tx = conn.unchecked_transaction().unwrap();
+                        let got = admit_pending_deletion(
+                            &tx,
+                            op["id"].as_str().unwrap(),
+                            op["pubkey"].as_str().unwrap(),
+                            case["cap"].as_u64().unwrap() as usize,
+                        )
+                        .unwrap();
+                        tx.commit().unwrap();
+                        let want = if op["evicted"].is_null() {
+                            None
+                        } else {
+                            Some((
+                                op["evicted"]["id"].as_str().unwrap().to_owned(),
+                                op["evicted"]["pubkey"].as_str().unwrap().to_owned(),
+                            ))
+                        };
+                        assert_eq!(got, want, "{name} insert");
+                    }
+                    "removeId" => {
+                        let mut stmt = conn
+                            .prepare(
+                                "SELECT pubkey FROM pending_deletions WHERE id = ? ORDER BY pubkey",
+                            )
+                            .unwrap();
+                        let got: Vec<String> = stmt
+                            .query_map([op["id"].as_str().unwrap()], |row| row.get(0))
+                            .unwrap()
+                            .map(Result::unwrap)
+                            .collect();
+                        drop(stmt);
+                        conn.execute(
+                            "DELETE FROM pending_deletions WHERE id = ?",
+                            [op["id"].as_str().unwrap()],
+                        )
+                        .unwrap();
+                        let want: Vec<String> = op["removed"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .map(|value| value.as_str().unwrap().to_owned())
+                            .collect();
+                        assert_eq!(got, want, "{name} removeId");
+                    }
+                    other => panic!("unknown op {other}"),
+                }
+            }
+            let mut stmt = conn
+                .prepare("SELECT id, pubkey FROM pending_deletions ORDER BY id, pubkey")
+                .unwrap();
+            let got: Vec<(String, String)> = stmt
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect();
+            let want: Vec<(String, String)> = case["final"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|entry| {
+                    (
+                        entry["id"].as_str().unwrap().to_owned(),
+                        entry["pubkey"].as_str().unwrap().to_owned(),
+                    )
+                })
+                .collect();
+            assert_eq!(got, want, "{name} final");
+        }
     }
 }

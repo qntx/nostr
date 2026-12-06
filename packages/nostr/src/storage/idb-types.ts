@@ -99,7 +99,13 @@ export type AddressRow = {
 
 export type Tombstone =
   | { readonly key: `id:${string}`; readonly type: "id" }
-  | { readonly key: `pending:${string}`; readonly type: "pending"; readonly pubkey: string }
+  | {
+      readonly key: `pending:${string}:${string}`;
+      readonly type: "pending";
+      readonly id: string;
+      readonly pubkey: string;
+      readonly seq: number;
+    }
   | { readonly key: `coord:${string}`; readonly type: "coord"; readonly until: number };
 
 export type OutboxBoundRow = {

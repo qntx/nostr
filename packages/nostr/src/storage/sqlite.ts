@@ -7,7 +7,7 @@ import { Kind } from "../core/kind.ts";
 import { SerialQueue } from "../core/serial.ts";
 import { eventAddress, formatEventAddress, parseEventAddress } from "../core/tag.ts";
 import { nowSeconds } from "../core/util.ts";
-import { DeletionState } from "./deletion.ts";
+import { MAX_PENDING_DELETIONS } from "./deletion.ts";
 import type { DeletionPlan } from "./deletion.ts";
 import { toStorageError } from "./error.ts";
 import { decidePut } from "./put.ts";
@@ -68,7 +68,7 @@ export type SqlDriver = {
 
 // Bump on any schema change: a database whose user_version does not match is
 // dropped and recreated, not migrated (the stores are caches of relay data).
-const SCHEMA_VERSION = 3;
+const SCHEMA_VERSION = 4;
 
 const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS events (
@@ -99,12 +99,51 @@ CREATE INDEX IF NOT EXISTS tags_name_value_created
   ON tags(name, value, created_at DESC);
 CREATE INDEX IF NOT EXISTS tags_event_id ON tags(event_id);
 CREATE TABLE IF NOT EXISTS tombstones (
-  kind TEXT NOT NULL CHECK(kind IN ('id', 'pending', 'coord')),
+  kind TEXT NOT NULL CHECK(kind IN ('id', 'coord')),
   key TEXT NOT NULL,
-  pubkey TEXT,
   until INTEGER,
   PRIMARY KEY(kind, key)
 );
+CREATE TABLE IF NOT EXISTS pending_deletions (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  id TEXT NOT NULL,
+  pubkey TEXT NOT NULL,
+  UNIQUE(id, pubkey)
+);
+CREATE INDEX IF NOT EXISTS pending_deletions_pubkey_seq
+  ON pending_deletions(pubkey, seq);
+CREATE TABLE IF NOT EXISTS pending_deleters (
+  pubkey TEXT PRIMARY KEY,
+  count INTEGER NOT NULL,
+  oldest_seq INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS pending_deleters_rank
+  ON pending_deleters(count, oldest_seq);
+CREATE TABLE IF NOT EXISTS pending_total (
+  total INTEGER NOT NULL
+);
+INSERT INTO pending_total (total)
+  SELECT 0 WHERE NOT EXISTS (SELECT 1 FROM pending_total);
+CREATE TRIGGER IF NOT EXISTS pending_deletions_insert
+  AFTER INSERT ON pending_deletions
+BEGIN
+  INSERT INTO pending_deleters (pubkey, count, oldest_seq)
+    VALUES (NEW.pubkey, 1, NEW.seq)
+    ON CONFLICT(pubkey) DO UPDATE SET count = count + 1;
+  UPDATE pending_total SET total = total + 1;
+END;
+CREATE TRIGGER IF NOT EXISTS pending_deletions_delete
+  AFTER DELETE ON pending_deletions
+BEGIN
+  UPDATE pending_deleters
+    SET count = count - 1,
+        oldest_seq = COALESCE(
+          (SELECT MIN(seq) FROM pending_deletions WHERE pubkey = OLD.pubkey),
+          oldest_seq)
+    WHERE pubkey = OLD.pubkey;
+  DELETE FROM pending_deleters WHERE pubkey = OLD.pubkey AND count = 0;
+  UPDATE pending_total SET total = total - 1;
+END;
 CREATE TABLE IF NOT EXISTS outbox_bounds (
   pubkey TEXT NOT NULL,
   kind INTEGER NOT NULL,
@@ -119,6 +158,9 @@ CREATE TABLE IF NOT EXISTS outbox_bounds (
 const DROP_SQL = `
 DROP TABLE IF EXISTS tags;
 DROP TABLE IF EXISTS tombstones;
+DROP TABLE IF EXISTS pending_deletions;
+DROP TABLE IF EXISTS pending_deleters;
+DROP TABLE IF EXISTS pending_total;
 DROP TABLE IF EXISTS outbox_bounds;
 DROP TABLE IF EXISTS events;
 `;
@@ -133,16 +175,7 @@ type EventRow = {
   sig: string;
 };
 
-type TombstoneKind = "id" | "pending" | "coord";
-
-type TombstoneRow = {
-  kind: TombstoneKind;
-  key: string;
-  // oxlint-disable-next-line typescript/no-restricted-types -- nullable SQL column
-  pubkey: string | null;
-  // oxlint-disable-next-line typescript/no-restricted-types -- nullable SQL column
-  until: number | null;
-};
+type TombstoneKind = "id" | "coord";
 
 function rowToEvent(row: EventRow): Event {
   // Key order mirrors finalizeEvent's canonical construction so a round-trip
@@ -169,6 +202,43 @@ function chunkValues<T>(values: ReadonlyArray<T>): T[][] {
 
 function inClause(column: string, count: number): string {
   return `${column} IN (${Array.from({ length: count }, () => "?").join(",")})`;
+}
+
+/** Test-only export: admit one pending deletion row and apply the fair-share cap. */
+export async function admitPendingDeletion(
+  tx: SqlDriver,
+  id: string,
+  pubkey: string,
+  cap: number,
+): Promise<{ inserted: boolean; evicted: { id: string; pubkey: string } | undefined }> {
+  const inserted = await tx.run(
+    `INSERT OR IGNORE INTO pending_deletions (id, pubkey) VALUES (?, ?)`,
+    [id, pubkey],
+  );
+  if (inserted.changes === 0) {
+    return { inserted: false, evicted: undefined };
+  }
+  const totals = await tx.all<{ total: number }>(`SELECT total FROM pending_total`);
+  if ((totals[0]?.total ?? 0) <= cap) {
+    return { inserted: true, evicted: undefined };
+  }
+  const victims = await tx.all<{ pubkey: string }>(
+    `SELECT pubkey FROM pending_deleters ORDER BY count DESC, oldest_seq DESC LIMIT 1`,
+  );
+  const victim = victims[0]?.pubkey;
+  if (victim === undefined) {
+    return { inserted: true, evicted: undefined };
+  }
+  const rows = await tx.all<{ id: string; seq: number }>(
+    `SELECT id, seq FROM pending_deletions WHERE pubkey = ? ORDER BY seq LIMIT 1`,
+    [victim],
+  );
+  const [oldest] = rows;
+  if (oldest === undefined) {
+    return { inserted: true, evicted: undefined };
+  }
+  await tx.run(`DELETE FROM pending_deletions WHERE seq = ?`, [oldest.seq]);
+  return { inserted: true, evicted: { id: oldest.id, pubkey: victim } };
 }
 
 /** One query variant of a filter: WHERE terms and bound params. */
@@ -368,28 +438,26 @@ export class SqliteEventStore implements EventStore {
       byAddress.set(row.address, { id: row.id, created_at: row.created_at });
     }
 
-    const deletion = new DeletionState();
-    const tombstoneRows = await tx.all<TombstoneRow>(
-      ownAddress === undefined
-        ? `SELECT kind, key, pubkey, until FROM tombstones
-           WHERE kind IN ('id', 'pending') AND key = ?`
-        : `SELECT kind, key, pubkey, until FROM tombstones
-           WHERE (kind IN ('id', 'pending') AND key = ?)
-              OR (kind = 'coord' AND key = ?)`,
-      ownAddress === undefined ? [event.id] : [event.id, ownAddress],
+    const idTombstones = await tx.all<{ found: number }>(
+      `SELECT 1 AS found FROM tombstones WHERE kind = 'id' AND key = ?`,
+      [event.id],
     );
-    for (const row of tombstoneRows) {
-      if (row.kind === "id") {
-        deletion.ids.add(row.key);
-      } else if (row.kind === "pending" && row.pubkey !== null) {
-        deletion.pending.set(row.key, row.pubkey);
-      } else if (row.kind === "coord" && row.until !== null) {
-        deletion.coordinates.set(row.key, row.until);
-      }
-    }
+    const pendingRows = await tx.all<{ found: number }>(
+      `SELECT 1 AS found FROM pending_deletions WHERE id = ? AND pubkey = ?`,
+      [event.id, event.pubkey],
+    );
+    const coordinateRows =
+      ownAddress === undefined
+        ? []
+        : await tx.all<{ until: number }>(
+            `SELECT until FROM tombstones WHERE kind = 'coord' AND key = ?`,
+            [ownAddress],
+          );
 
     return {
-      deletion,
+      isDeleted: () => idTombstones.length > 0,
+      isPending: () => pendingRows.length > 0,
+      coordinateUntil: () => coordinateRows[0]?.until,
       getById: (id) => byId.get(id),
       getReplaceable: (address) => byAddress.get(address),
     };
@@ -416,10 +484,11 @@ export class SqliteEventStore implements EventStore {
         return;
       case "tombstone":
         await this.#putTombstone(tx, "id", d.event.id);
-        await this.#deleteTombstone(tx, "pending", d.event.id);
+        await this.#consumePending(tx, d.event.id);
         return;
       case "delete":
-        await this.#persistPlan(tx, d.event.id, d.plan, d.coordIds);
+        await this.#consumePending(tx, d.event.id);
+        await this.#persistPlan(tx, d.plan, d.coordIds);
         for (const id of [...d.plan.removeIds, ...d.coordIds]) {
           await this.#deleteEvent(tx, id);
         }
@@ -429,21 +498,20 @@ export class SqliteEventStore implements EventStore {
         if (d.replaceId !== undefined) {
           await this.#deleteEvent(tx, d.replaceId);
         }
+        await this.#consumePending(tx, d.event.id);
         await this.#insertEvent(tx, d.event);
     }
   }
 
-  /** Persist a deletion plan's tombstones, mirroring `DeletionState.absorb`. */
+  /** Persist a deletion plan's tombstones and bounded pending entries. */
   async #persistPlan(
     tx: SqlDriver,
-    deletionId: string,
     plan: DeletionPlan,
     coordIds: ReadonlyArray<string>,
   ): Promise<void> {
-    await this.#deleteTombstone(tx, "pending", deletionId);
     for (const id of [...plan.removeIds, ...coordIds]) {
       await this.#putTombstone(tx, "id", id);
-      await this.#deleteTombstone(tx, "pending", id);
+      await this.#consumePending(tx, id);
     }
     for (const p of plan.pendingIds) {
       const covered = await tx.all<{ found: number }>(
@@ -451,10 +519,7 @@ export class SqliteEventStore implements EventStore {
         [p.id],
       );
       if (covered.length === 0) {
-        await tx.run(
-          `INSERT OR REPLACE INTO tombstones (kind, key, pubkey) VALUES ('pending', ?, ?)`,
-          [p.id, p.pubkey],
-        );
+        await admitPendingDeletion(tx, p.id, p.pubkey, MAX_PENDING_DELETIONS);
       }
     }
     for (const c of plan.coordinates) {
@@ -467,12 +532,12 @@ export class SqliteEventStore implements EventStore {
     }
   }
 
-  async #putTombstone(tx: SqlDriver, kind: TombstoneKind, key: string): Promise<void> {
-    await tx.run(`INSERT OR REPLACE INTO tombstones (kind, key) VALUES (?, ?)`, [kind, key]);
+  async #consumePending(tx: SqlDriver, id: string): Promise<void> {
+    await tx.run(`DELETE FROM pending_deletions WHERE id = ?`, [id]);
   }
 
-  async #deleteTombstone(tx: SqlDriver, kind: TombstoneKind, key: string): Promise<void> {
-    await tx.run(`DELETE FROM tombstones WHERE kind = ? AND key = ?`, [kind, key]);
+  async #putTombstone(tx: SqlDriver, kind: TombstoneKind, key: string): Promise<void> {
+    await tx.run(`INSERT OR REPLACE INTO tombstones (kind, key) VALUES (?, ?)`, [kind, key]);
   }
 
   async #insertEvent(tx: SqlDriver, event: Event): Promise<void> {
@@ -703,7 +768,7 @@ export class SqliteEventStore implements EventStore {
           for (const id of lowered) {
             removed += await this.#deleteEvent(tx, id);
             await this.#putTombstone(tx, "id", id);
-            await this.#deleteTombstone(tx, "pending", id);
+            await this.#consumePending(tx, id);
           }
           return removed;
         });
@@ -720,6 +785,7 @@ export class SqliteEventStore implements EventStore {
           await tx.run("DELETE FROM tags");
           await tx.run("DELETE FROM events");
           await tx.run("DELETE FROM tombstones");
+          await tx.run("DELETE FROM pending_deletions");
           await tx.run("DELETE FROM outbox_bounds");
         });
       } catch (error) {

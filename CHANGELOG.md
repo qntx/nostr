@@ -9,6 +9,16 @@ A `vX.Y.Z` tag runs `publish-npm.yml` (publishing `packages/nostr`, `packages/no
 
 ## [Unreleased]
 
+### Security
+
+- NIP-09 pending deletion entries are now keyed by `(target id, deleter pubkey)` and bounded at
+  `MAX_PENDING_DELETIONS` (100,000) with fair-share victim selection in every TS and nk-store
+  backend. A third party's deletion of an unseen id no longer covers the target author's later
+  event, and a flooding deleter evicts its own oldest entries before small accounts. SQLite stores
+  move to schema version 4 with a persistent `pending_deletions` table; IndexedDB stores move to
+  version 7 and replay pending entries in insertion order. `MemoryIndexOptions.maxTombstones` and
+  `ReactiveEventStoreOptions.maxTombstones` now trim id and coordinate tombstones only.
+
 ### Changed
 
 - **BREAKING:** `EventStore.query`, `count` and `negentropyItems` in the TS `MemoryEventStore`,

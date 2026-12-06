@@ -15,6 +15,13 @@ insertion/deletion policy so put semantics cannot drift.
 Both implement the same NIP-09 deletion semantics (author-scoped `e` and
 `a` targets, pending tombstones for unknown ids, coordinate coverage up
 to the deletion's `created_at`) through the shared `policy` module.
+Pending id tombstones are keyed by `(target id, deleter pubkey)` and are
+capped at 100,000 entries per store. When the cap is exceeded the account
+with the most entries — ties going to the account whose oldest entry is
+newest — loses its oldest entry, so a flooding deleter displaces itself
+first; cutting another deleter down to `k` retained entries costs the
+flood roughly `100,000 / (k + 1)` insertions in the worst case. SQLite
+persists the same ledger in schema version 4.
 
 ```
 use nk_core::Event;

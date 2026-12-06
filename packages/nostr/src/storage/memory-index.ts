@@ -20,9 +20,10 @@ const SINGLE_ASCII_LETTER = /^[a-zA-Z]$/;
 
 export type MemoryIndexOptions = {
   /**
-   * FIFO cap applied independently to each deletion-state collection: tombstoned event ids, pending
-   * e-tag ids, and coordinate tombstones. Default unbounded. Trade-off: once an entry is trimmed, a
-   * re-arriving old deleted event or replaceable version can be accepted again.
+   * FIFO cap applied independently to direct id tombstones and coordinate tombstones. Pending
+   * deletions are instead governed by the shared fair-share ledger bound. Default unbounded.
+   * Trade-off: once an entry is trimmed, a re-arriving old deleted event or replaceable version can
+   * be accepted again.
    */
   maxTombstones?: number | undefined;
   /**
@@ -72,7 +73,9 @@ export class MemoryIndex {
 
   put(raw: Event): PutResult {
     const lookup: PutLookup = {
-      deletion: this.#deletion,
+      isDeleted: (id) => this.#deletion.ids.has(id),
+      isPending: (id, pubkey) => this.#deletion.pending.has(id, pubkey),
+      coordinateUntil: (address) => this.#deletion.coordinates.get(address),
       getById: (id) => this.#byId.get(id),
       getReplaceable: (addr) => {
         const id = this.#replaceable.get(addr);
@@ -224,7 +227,7 @@ export class MemoryIndex {
         n += 1;
       }
       this.#deletion.ids.add(id);
-      this.#deletion.pending.delete(id);
+      this.#deletion.consumePending(id);
     }
     this.#trimTombstones();
     return n;
@@ -528,9 +531,8 @@ export class MemoryIndex {
       return;
     }
     trimOldest(this.#deletion.ids, cap, (id) => {
-      this.#deletion.pending.delete(id);
+      this.#deletion.consumePending(id);
     });
-    trimOldest(this.#deletion.pending, cap);
     trimOldest(this.#deletion.coordinates, cap);
   }
 }

@@ -187,6 +187,75 @@ fn conformance(store: &impl EventStore) {
     assert_eq!(store.put(&mine).ok(), Some(PutOutcome::Duplicate));
     store.clear().unwrap_or_else(|e| panic!("{e}"));
 
+    // "pending e-tag deletions are keyed by deleter"
+    for reverse in [false, true] {
+        let target = note(&alice(), "pending scoped target", 1, vec![]);
+        let alice_del = deletion(
+            &alice(),
+            vec![DeletionTarget::Event {
+                id: target.id(),
+                kind: None,
+            }],
+            2,
+        );
+        let mallory_del = deletion(
+            &bob(),
+            vec![DeletionTarget::Event {
+                id: target.id(),
+                kind: None,
+            }],
+            3,
+        );
+        let ordered = if reverse {
+            [mallory_del, alice_del]
+        } else {
+            [alice_del, mallory_del]
+        };
+        for deletion in &ordered {
+            assert_eq!(store.put(deletion).ok(), Some(PutOutcome::Deleted));
+        }
+        assert_eq!(
+            store.put(&target).ok(),
+            Some(PutOutcome::Duplicate),
+            "covered by Alice's pending deletion reverse={reverse}",
+        );
+        assert_eq!(store.get(&target.id()).ok(), Some(None));
+        assert_eq!(
+            store
+                .query(&[Filter::new().ids([target.id()]).expect("filter")])
+                .ok(),
+            Some(vec![]),
+        );
+        store.clear().unwrap_or_else(|e| panic!("{e}"));
+    }
+    let free = note(&alice(), "mallory cannot cover", 4, vec![]);
+    let mallory_only = deletion(
+        &bob(),
+        vec![DeletionTarget::Event {
+            id: free.id(),
+            kind: None,
+        }],
+        5,
+    );
+    assert_eq!(store.put(&mallory_only).ok(), Some(PutOutcome::Deleted));
+    assert_eq!(store.put(&free).ok(), Some(PutOutcome::Accepted));
+    assert_eq!(store.get(&free.id()).ok(), Some(Some(free.clone())));
+    store.clear().unwrap_or_else(|e| panic!("{e}"));
+
+    // "foreign a-tag deletions do not tombstone coordinates"
+    let target = addressable(&alice(), 30001, "foreign-coordinate", "target", 1);
+    let coord: Coordinate = format!("30001:{}:foreign-coordinate", alice().public_key().to_hex())
+        .parse()
+        .unwrap_or_else(|_| panic!("coordinate"));
+    let foreign = deletion(&bob(), vec![DeletionTarget::Address(coord.clone())], 2);
+    assert_eq!(store.put(&foreign).ok(), Some(PutOutcome::Deleted));
+    assert_eq!(store.put(&target).ok(), Some(PutOutcome::Accepted));
+    assert_eq!(store.get(&target.id()).ok(), Some(Some(target.clone())));
+    let own = deletion(&alice(), vec![DeletionTarget::Address(coord)], 3);
+    assert_eq!(store.put(&own).ok(), Some(PutOutcome::Deleted));
+    assert_eq!(store.get(&target.id()).ok(), Some(None));
+    store.clear().unwrap_or_else(|e| panic!("{e}"));
+
     // "deletion removes addressable via a tag and tombstones re-put"
     let target = addressable(&alice(), 30001, "z", "target", 1);
     store.put(&target).unwrap_or_else(|e| panic!("{e}"));
@@ -912,4 +981,54 @@ fn sqlite_interop() {
         serde_json::to_string(&rust_results).unwrap_or_else(|e| panic!("{e}")),
     )
     .unwrap_or_else(|e| panic!("{e}"));
+}
+
+fn assert_pending_cap(store: &impl EventStore) {
+    let target = note(&alice(), "protected pending target", 1, vec![]);
+    let alice_delete = deletion(
+        &alice(),
+        vec![DeletionTarget::Event {
+            id: target.id(),
+            kind: None,
+        }],
+        2,
+    );
+    assert_eq!(store.put(&alice_delete).ok(), Some(PutOutcome::Deleted));
+    let attackers = 100_usize;
+    let tags_each = 1000_usize;
+    let mut rng = common::TestRng::new();
+    let _ = SecretKey::from_rng(&mut rng);
+    let mut synthetic = 0x10_0000_u64;
+    for attacker in 0..attackers {
+        let secret = SecretKey::from_rng(&mut rng).unwrap_or_else(|_| panic!("key"));
+        let keys = Keys::new(secret);
+        let targets = (0..tags_each)
+            .map(|_| {
+                synthetic += 1;
+                DeletionTarget::Event {
+                    id: EventId::from_hex(&format!("{synthetic:064x}"))
+                        .unwrap_or_else(|e| panic!("{e}")),
+                    kind: None,
+                }
+            })
+            .collect();
+        let event = deletion(&keys, targets, attacker as u64 + 3);
+        assert_eq!(store.put(&event).ok(), Some(PutOutcome::Deleted));
+    }
+    assert_eq!(store.put(&target).ok(), Some(PutOutcome::Duplicate));
+    assert_eq!(store.get(&target.id()).ok(), Some(None));
+}
+
+/// The fair-share cap keeps a one-entry account alive through a 100-account
+/// flood at the real 100,000-entry bound.
+#[test]
+fn memory_pending_cap_protects_small_accounts() {
+    assert_pending_cap(&MemoryStore::new());
+}
+
+/// SQLite admission applies the same fair-share cap at the real bound.
+#[cfg(feature = "sqlite")]
+#[test]
+fn sqlite_pending_cap_protects_small_accounts() {
+    assert_pending_cap(&SqliteStore::open_in_memory().unwrap_or_else(|e| panic!("{e}")));
 }

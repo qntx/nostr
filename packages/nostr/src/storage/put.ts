@@ -33,7 +33,12 @@ export type PutDecision =
     };
 
 export type PutLookup = {
-  deletion: DeletionState;
+  /** True when an id tombstone already covers this id. */
+  isDeleted: (id: string) => boolean;
+  /** True when this exact `(target id, deleter pubkey)` pending entry exists. */
+  isPending: (id: string, pubkey: string) => boolean;
+  /** Maximum coordinate tombstone timestamp for a canonical event address. */
+  coordinateUntil: (address: string) => number | undefined;
   getById: (
     id: string,
   ) => Pick<Event, "id" | "pubkey" | "kind" | "created_at" | "tags"> | undefined;
@@ -47,6 +52,24 @@ export type PutLookup = {
   ) => (Pick<Event, "id" | "created_at"> & { evicted?: boolean }) | undefined;
 };
 
+function covers(event: Event, lookup: PutLookup): boolean {
+  if (lookup.isDeleted(event.id)) {
+    return true;
+  }
+  if (event.kind === Kind.EventDeletion) {
+    return false;
+  }
+  if (lookup.isPending(event.id, event.pubkey)) {
+    return true;
+  }
+  const address = eventAddress(event);
+  if (address === undefined) {
+    return false;
+  }
+  const until = lookup.coordinateUntil(address);
+  return until !== undefined && event.created_at <= until;
+}
+
 export function decidePut(raw: Event, lookup: PutLookup): PutDecision {
   // Canonical-input precondition: non-canonical events are never indexed. An
   // already-verified event has necessarily passed validateSignedEvent.
@@ -54,7 +77,7 @@ export function decidePut(raw: Event, lookup: PutLookup): PutDecision {
     return { action: "skip", result: "invalid", event: raw };
   }
   const event = raw;
-  if (lookup.deletion.ids.has(event.id) || lookup.getById(event.id)) {
+  if (lookup.isDeleted(event.id) || lookup.getById(event.id)) {
     return { action: "skip", result: "duplicate", event };
   }
   if (event.kind === Kind.EventDeletion) {
@@ -62,7 +85,7 @@ export function decidePut(raw: Event, lookup: PutLookup): PutDecision {
     const coordIds = coordinateRemovals(plan.coordinates, lookup.getReplaceable);
     return { action: "delete", result: "deleted", event, plan, coordIds };
   }
-  if (lookup.deletion.covers(event)) {
+  if (covers(event, lookup)) {
     return { action: "tombstone", result: "duplicate", event };
   }
   if (isEphemeralKind(event.kind)) {
@@ -97,17 +120,18 @@ export function applyPutMemory(
   }
   if (d.action === "tombstone") {
     s.deletion.ids.add(d.event.id);
-    s.deletion.pending.delete(d.event.id);
+    s.deletion.consumePending(d.event.id);
     return "duplicate";
   }
   if (d.action === "delete") {
-    s.deletion.pending.delete(d.event.id);
+    s.deletion.consumePending(d.event.id);
     s.deletion.absorb(d.plan);
     for (const id of d.plan.removeIds) {
       s.indexRemove(id);
     }
     for (const id of d.coordIds) {
       s.deletion.ids.add(id);
+      s.deletion.consumePending(id);
       s.indexRemove(id);
     }
     s.indexInsert(d.event);
@@ -116,6 +140,7 @@ export function applyPutMemory(
   if (d.replaceId !== undefined) {
     s.indexRemove(d.replaceId);
   }
+  s.deletion.consumePending(d.event.id);
   s.indexInsert(d.event);
   return d.result;
 }

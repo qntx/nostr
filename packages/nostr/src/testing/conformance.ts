@@ -151,6 +151,48 @@ export const eventStoreConformanceCases: ReadonlyArray<EventStoreConformanceCase
     },
   },
   {
+    name: "pending e-tag deletions are keyed by deleter",
+    async run(store) {
+      const assertCovered = async (label: string, reverse: boolean): Promise<void> => {
+        const target = note(alice(), `target ${label}`, 1);
+        const aliceDel = EventBuilder.deletion([target.id]).createdAt(2).signWithKeys(alice());
+        const malloryDel = EventBuilder.deletion([target.id]).createdAt(3).signWithKeys(bob());
+        const [first, second] = reverse ? [malloryDel, aliceDel] : [aliceDel, malloryDel];
+        eq(await store.put(first), "deleted", `${label} first deletion stored`);
+        eq(await store.put(second), "deleted", `${label} second deletion stored`);
+        eq(await store.put(target), "duplicate", `${label} covered by Alice's pending deletion`);
+        eq(await store.get(target.id), undefined, `${label} not retrievable`);
+        eq(await store.query([{ ids: [target.id] }]), [], `${label} not queryable`);
+      };
+      await assertCovered("alice first", false);
+      await assertCovered("mallory first", true);
+
+      const free = note(alice(), "mallory cannot cover", 4);
+      const malloryOnly = EventBuilder.deletion([free.id]).createdAt(5).signWithKeys(bob());
+      eq(await store.put(malloryOnly), "deleted", "mallory deletion stored");
+      eq(await store.put(free), "accepted", "mallory's pending entry does not cover Alice");
+      eq(await store.get(free.id), free, "event queryable by id");
+    },
+  },
+  {
+    name: "foreign a-tag deletions do not tombstone coordinates",
+    async run(store) {
+      const target = addressable(alice(), 30001, "foreign-coordinate", "target", 1);
+      const coord = `30001:${alice().publicKey}:foreign-coordinate`;
+      const foreign = EventBuilder.deletion([{ address: coord }], "")
+        .createdAt(2)
+        .signWithKeys(bob());
+      eq(await store.put(foreign), "deleted", "foreign deletion stored");
+      eq(await store.put(target), "accepted", "foreign coordinate deletion has no effect");
+      eq(await store.get(target.id), target, "target remains stored");
+      const own = EventBuilder.deletion([{ address: coord }], "")
+        .createdAt(3)
+        .signWithKeys(alice());
+      eq(await store.put(own), "deleted", "own coordinate deletion stored");
+      eq(await store.get(target.id), undefined, "own coordinate deletion works");
+    },
+  },
+  {
     name: "deletion removes addressable via a tag and tombstones re-put",
     async run(store) {
       const target = addressable(alice(), 30001, "z", "target", 1);

@@ -133,9 +133,18 @@ struct MemLookup<'a> {
 }
 
 impl policy::Lookup for MemLookup<'_> {
-    fn deletion(&self) -> &DeletionState {
-        &self.body.deletion
+    fn is_deleted(&self, id: &EventId) -> bool {
+        self.body.deletion.ids.contains(id)
     }
+
+    fn is_pending(&self, id: &EventId, pubkey: &PublicKey) -> bool {
+        self.body.deletion.pending.has(id, pubkey)
+    }
+
+    fn coordinate_until(&self, coordinate: &Coordinate) -> Option<Timestamp> {
+        self.body.deletion.coordinates.get(coordinate).copied()
+    }
+
     fn stored(&self, id: &EventId) -> Option<policy::Stored> {
         self.body.events.get(id).map(|e| policy::Stored::of(e))
     }
@@ -273,11 +282,11 @@ impl MemoryStore {
             policy::PutDecision::Skip(outcome) => outcome,
             policy::PutDecision::Tombstone(outcome) => {
                 body.deletion.ids.insert(event.id());
-                body.deletion.pending.remove(&event.id());
+                body.deletion.pending.remove_id(&event.id());
                 outcome
             }
             policy::PutDecision::Delete { plan } => {
-                body.deletion.pending.remove(&event.id());
+                body.deletion.pending.remove_id(&event.id());
                 let removed_ids = plan.remove_ids.clone();
                 body.deletion.absorb(&plan);
                 for id in removed_ids {
@@ -293,6 +302,7 @@ impl MemoryStore {
                 });
                 for id in doomed {
                     body.deletion.ids.insert(id);
+                    body.deletion.pending.remove_id(&id);
                     body.index_remove(&id);
                 }
                 body.index_insert(event);
@@ -305,6 +315,7 @@ impl MemoryStore {
                 if let Some(id) = replace_id {
                     body.index_remove(&id);
                 }
+                body.deletion.pending.remove_id(&event.id());
                 body.index_insert(event);
                 outcome
             }
@@ -388,6 +399,7 @@ impl EventStore for MemoryStore {
         let mut removed = 0;
         for id in ids {
             body.deletion.ids.insert(*id);
+            body.deletion.pending.remove_id(id);
             if body.index_remove(id) {
                 removed += 1;
             }

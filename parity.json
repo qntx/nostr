@@ -537,5 +537,16 @@
     "rust": {
       "tests": ["crates/nk-store/src/policy.rs"]
     }
+  },
+  {
+    "id": "store.pending-deletions",
+    "ts": {
+      "module": "packages/nostr/src/storage/deletion.ts",
+      "tests": ["packages/nostr/tests/store-pending.test.ts"]
+    },
+    "vectors": ["vectors/store/pending-deletions.json"],
+    "rust": {
+      "tests": ["crates/nk-store/src/policy.rs", "crates/nk-store/src/sqlite/mod.rs"]
+    }
   }
 ]
