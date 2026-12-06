@@ -6,6 +6,36 @@ import { coordinateRemovals, planDeletion } from "./deletion.ts";
 import type { DeletionPlan, DeletionState } from "./deletion.ts";
 import type { PutResult } from "./types.ts";
 
+const MAX_EXPIRATION = 9_007_199_254_740_991;
+
+/**
+ * NIP-40 expiration from the first `expiration` tag that has a value. The value must be ASCII
+ * digits and at most 2^53-1; malformed or out-of-range values mean no expiration.
+ */
+export function eventExpiration(event: Event): number | undefined {
+  for (const tag of event.tags) {
+    if (tag[0] !== "expiration") {
+      continue;
+    }
+    const { 1: value } = tag;
+    if (value === undefined) {
+      continue;
+    }
+    if (!/^[0-9]+$/.test(value)) {
+      return undefined;
+    }
+    const parsed = Number(value);
+    return parsed <= MAX_EXPIRATION ? parsed : undefined;
+  }
+  return undefined;
+}
+
+/** Expiry is inclusive: an event is expired when its expiration is `<= now` unix seconds. */
+export function isExpired(event: Event, now: number): boolean {
+  const expiration = eventExpiration(event);
+  return expiration !== undefined && expiration <= now;
+}
+
 export function outboxBoundKey(pubkey: string, kind: number): string {
   return `${pubkey.toLowerCase()}:${kind}`;
 }
@@ -13,7 +43,7 @@ export function outboxBoundKey(pubkey: string, kind: number): string {
 export type PutDecision =
   | {
       readonly action: "skip";
-      readonly result: "duplicate" | "ephemeral" | "rejected" | "invalid";
+      readonly result: "duplicate" | "ephemeral" | "rejected" | "invalid" | "expired";
       readonly event: Event;
     }
   | { readonly action: "tombstone"; readonly result: "duplicate"; readonly event: Event }
@@ -70,13 +100,16 @@ function covers(event: Event, lookup: PutLookup): boolean {
   return until !== undefined && event.created_at <= until;
 }
 
-export function decidePut(raw: Event, lookup: PutLookup): PutDecision {
+export function decidePut(raw: Event, lookup: PutLookup, now: number): PutDecision {
   // Canonical-input precondition: non-canonical events are never indexed. An
   // already-verified event has necessarily passed validateSignedEvent.
   if (!isMarkedVerified(raw) && !validateSignedEvent(raw)) {
     return { action: "skip", result: "invalid", event: raw };
   }
   const event = raw;
+  if (isExpired(event, now)) {
+    return { action: "skip", result: "expired", event };
+  }
   if (lookup.isDeleted(event.id) || lookup.getById(event.id)) {
     return { action: "skip", result: "duplicate", event };
   }

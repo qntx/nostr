@@ -23,6 +23,10 @@ export class IndexedHeap<K, P> {
     return this.#keys[0];
   }
 
+  peekPriority(): P | undefined {
+    return this.#priorities[0];
+  }
+
   set(key: K, priority: P): void {
     const existing = this.#positions.get(key);
     if (existing === undefined) {

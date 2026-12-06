@@ -548,5 +548,16 @@
     "rust": {
       "tests": ["crates/nk-store/src/policy.rs", "crates/nk-store/src/sqlite/mod.rs"]
     }
+  },
+  {
+    "id": "store.expiration",
+    "ts": {
+      "module": "packages/nostr/src/storage/put.ts",
+      "tests": ["packages/nostr/tests/store-expiration.test.ts"]
+    },
+    "vectors": ["vectors/store/expiration.json"],
+    "rust": {
+      "tests": ["crates/nk-store/src/policy.rs"]
+    }
   }
 ]

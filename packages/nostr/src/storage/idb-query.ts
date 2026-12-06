@@ -39,9 +39,14 @@ function idbKeyRange(): {
     lowerOpen?: boolean,
     upperOpen?: boolean,
   ) => IDBKeyRangeLike;
+  upperBound: (upper: unknown, upperOpen?: boolean) => IDBKeyRangeLike;
 } {
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- globalThis lookup of the platform IDBKeyRange
   return (globalThis as unknown as { IDBKeyRange: ReturnType<typeof idbKeyRange> }).IDBKeyRange;
+}
+
+export function upperBoundRange(upper: unknown): IDBKeyRangeLike {
+  return idbKeyRange().upperBound(upper);
 }
 
 export function epTagPrefixes(filter: Filter): Array<{ name: "e" | "p"; value: string }> {

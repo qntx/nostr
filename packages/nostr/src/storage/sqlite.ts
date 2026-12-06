@@ -10,7 +10,7 @@ import { nowSeconds } from "../core/util.ts";
 import { MAX_PENDING_DELETIONS } from "./deletion.ts";
 import type { DeletionPlan } from "./deletion.ts";
 import { StorageError, toStorageError } from "./error.ts";
-import { decidePut } from "./put.ts";
+import { decidePut, eventExpiration } from "./put.ts";
 import type { PutDecision, PutLookup } from "./put.ts";
 import { IN_CHUNK, admitFilter, matchesNothing } from "./query.ts";
 import type { EventStore, NegentropyItem, OutboxBound, PutResult } from "./types.ts";
@@ -313,6 +313,23 @@ function compileFilter(filter: Filter): FilterPlan[] {
   return plans;
 }
 
+/** Physically delete rows whose inclusive NIP-40 expiration has passed. */
+async function purgeExpiredEvents(tx: SqlDriver, now: number): Promise<void> {
+  await tx.run(
+    `DELETE FROM tags WHERE event_id IN (
+       SELECT id FROM events WHERE expiration IS NOT NULL AND expiration <= ?
+     )`,
+    [now],
+  );
+  await tx.run(`DELETE FROM events WHERE expiration IS NOT NULL AND expiration <= ?`, [now]);
+}
+
+/** Options for {@link SqliteEventStore}. */
+export type SqliteEventStoreOptions = {
+  /** Store clock in unix seconds, used for NIP-40 expiry and `firstSeenAt`. Default wall clock. */
+  now?: (() => number) | undefined;
+};
+
 /**
  * SQLite-backed {@link EventStore} for React Native (`expo-sqlite`, `op-sqlite`) and desktop
  * runtimes. Same semantics as {@link MemoryEventStore} and {@link IndexedDbEventStore}: identical
@@ -325,9 +342,11 @@ function compileFilter(filter: Filter): FilterPlan[] {
 export class SqliteEventStore implements EventStore {
   readonly #driver: SqlDriver;
   readonly #writeQueue = new SerialQueue();
+  readonly #now: () => number;
 
-  private constructor(driver: SqlDriver) {
+  private constructor(driver: SqlDriver, now: () => number) {
     this.#driver = driver;
+    this.#now = now;
   }
 
   /**
@@ -335,8 +354,8 @@ export class SqliteEventStore implements EventStore {
    * `StorageError` code `"unsupported-schema"` before any write; an older cache schema is dropped
    * and recreated.
    */
-  static async open(driver: SqlDriver): Promise<SqliteEventStore> {
-    const store = new SqliteEventStore(driver);
+  static async open(driver: SqlDriver, opts?: SqliteEventStoreOptions): Promise<SqliteEventStore> {
+    const store = new SqliteEventStore(driver, opts?.now ?? nowSeconds);
     await store.#migrate();
     return store;
   }
@@ -389,10 +408,12 @@ export class SqliteEventStore implements EventStore {
   }
 
   async #putAllInTx(tx: SqlDriver, batch: ReadonlyArray<Event>): Promise<PutResult[]> {
+    const now = this.#now();
+    await purgeExpiredEvents(tx, now);
     const results: PutResult[] = [];
     for (const event of batch) {
       const lookup = await this.#buildLookup(tx, event);
-      const decision = decidePut(event, lookup);
+      const decision = decidePut(event, lookup, now);
       await this.#applyDecision(tx, decision);
       results.push(decision.result);
     }
@@ -566,8 +587,8 @@ export class SqliteEventStore implements EventStore {
         JSON.stringify(event.tags),
         event.sig,
         eventAddress(event) ?? null,
-        nowSeconds(),
-        null,
+        this.#now(),
+        eventExpiration(event) ?? null,
       ],
     );
     for (const tag of event.tags) {
@@ -595,8 +616,8 @@ export class SqliteEventStore implements EventStore {
     try {
       const rows = await this.#driver.all<EventRow>(
         `SELECT id, pubkey, kind, created_at, content, tags, sig FROM events
-         WHERE id = ?`,
-        [id.toLowerCase()],
+         WHERE id = ? AND (expiration IS NULL OR expiration > ?)`,
+        [id.toLowerCase(), this.#now()],
       );
       const row = rows.at(0);
       return row === undefined ? undefined : rowToEvent(row);
@@ -608,8 +629,8 @@ export class SqliteEventStore implements EventStore {
   async firstSeenAt(id: string): Promise<number | undefined> {
     try {
       const rows = await this.#driver.all<{ first_seen: number }>(
-        `SELECT first_seen FROM events WHERE id = ?`,
-        [id.toLowerCase()],
+        `SELECT first_seen FROM events WHERE id = ? AND (expiration IS NULL OR expiration > ?)`,
+        [id.toLowerCase(), this.#now()],
       );
       return rows.at(0)?.first_seen;
     } catch (error) {
@@ -622,9 +643,10 @@ export class SqliteEventStore implements EventStore {
       for (const filter of filters) {
         admitFilter(filter);
       }
+      const now = this.#now();
       const perFilter: Event[][] = [];
       for (const filter of filters) {
-        perFilter.push(await this.#filterRows(filter, "*"));
+        perFilter.push(await this.#filterRows(filter, "*", now));
       }
       const seen = new Set<string>();
       const events: Event[] = [];
@@ -648,9 +670,10 @@ export class SqliteEventStore implements EventStore {
       for (const filter of filters) {
         admitFilter(filter);
       }
+      const now = this.#now();
       const perFilter: NegentropyItem[][] = [];
       for (const filter of filters) {
-        perFilter.push(await this.#filterRows(filter, "id, created_at"));
+        perFilter.push(await this.#filterRows(filter, "id, created_at", now));
       }
       const seen = new Set<string>();
       for (const rows of perFilter) {
@@ -667,7 +690,7 @@ export class SqliteEventStore implements EventStore {
   async negentropyItems(filter: Filter): Promise<NegentropyItem[]> {
     try {
       admitFilter(filter);
-      const items = await this.#filterRows(filter, "id, created_at");
+      const items = await this.#filterRows(filter, "id, created_at", this.#now());
       return [...items].sort(itemCompare);
     } catch (error) {
       throw toStorageError(error);
@@ -678,11 +701,16 @@ export class SqliteEventStore implements EventStore {
    * Rows matching one filter, deduped, newest-first, with `limit` applied. `select` is a trusted
    * column list for the projection.
    */
-  async #filterRows(filter: Filter, select: "*"): Promise<Event[]>;
-  async #filterRows(filter: Filter, select: "id, created_at"): Promise<NegentropyItem[]>;
+  async #filterRows(filter: Filter, select: "*", now: number): Promise<Event[]>;
+  async #filterRows(
+    filter: Filter,
+    select: "id, created_at",
+    now: number,
+  ): Promise<NegentropyItem[]>;
   async #filterRows(
     filter: Filter,
     select: "*" | "id, created_at",
+    now: number,
   ): Promise<Event[] | NegentropyItem[]> {
     if (matchesNothing(filter)) {
       return [];
@@ -690,10 +718,10 @@ export class SqliteEventStore implements EventStore {
     const plans = compileFilter(filter);
 
     if (select === "*") {
-      const merged = await this.#planRows<EventRow>(plans, "*", filter.limit);
+      const merged = await this.#planRows<EventRow>(plans, "*", filter.limit, now);
       return merged.map(rowToEvent);
     }
-    return this.#planRows<NegentropyItem>(plans, "id, created_at", filter.limit);
+    return this.#planRows<NegentropyItem>(plans, "id, created_at", filter.limit, now);
   }
 
   /** Rows for the compiled plans of one filter, deduped newest-first, `limit` applied. */
@@ -701,12 +729,15 @@ export class SqliteEventStore implements EventStore {
     plans: ReadonlyArray<FilterPlan>,
     select: string,
     limit: number | undefined,
+    now: number,
   ): Promise<Row[]> {
     const tail = ` ORDER BY created_at DESC, id ASC${limit === undefined ? "" : " LIMIT ?"}`;
     const perPlan: Row[][] = [];
     for (const plan of plans) {
-      const where = plan.wheres.length > 0 ? ` WHERE ${plan.wheres.join(" AND ")}` : "";
-      const params = limit === undefined ? plan.params : [...plan.params, limit];
+      const wheres = [...plan.wheres, "(expiration IS NULL OR expiration > ?)"];
+      const where = ` WHERE ${wheres.join(" AND ")}`;
+      const baseParams = [...plan.params, now];
+      const params = limit === undefined ? baseParams : [...baseParams, limit];
       perPlan.push(
         await this.#driver.all<Row>(`SELECT ${select} FROM events${where}${tail}`, params),
       );
@@ -743,8 +774,9 @@ export class SqliteEventStore implements EventStore {
         newest: number | null;
       }>(
         `SELECT MIN(created_at) AS oldest, MAX(created_at) AS newest
-         FROM events WHERE pubkey = ? AND kind = ?`,
-        [pk, kind],
+         FROM events
+         WHERE pubkey = ? AND kind = ? AND (expiration IS NULL OR expiration > ?)`,
+        [pk, kind, this.#now()],
       );
       const d = derived.at(0);
       if (d === undefined || d.oldest === null || d.newest === null) {
@@ -778,6 +810,7 @@ export class SqliteEventStore implements EventStore {
     return this.#writeQueue.run(async () => {
       try {
         return await this.#driver.transaction(async (tx) => {
+          await purgeExpiredEvents(tx, this.#now());
           let removed = 0;
           for (const id of lowered) {
             removed += await this.#deleteEvent(tx, id);

@@ -235,6 +235,7 @@ describe("IndexedDbEventStore", () => {
       "addresses",
       "tombstones",
       "first_seen",
+      "expirations",
     ]);
     await expect(store.get(note.id)).resolves.toBeUndefined();
     await expect(store.query([{ "#e": [EID] }])).resolves.toStrictEqual([]);
@@ -249,6 +250,7 @@ describe("IndexedDbEventStore", () => {
       "addresses",
       "tombstones",
       "first_seen",
+      "expirations",
     ]);
     await expect(store.get(meta.id)).resolves.toBeUndefined();
     store.close();
@@ -831,6 +833,7 @@ describe("IndexedDbEventStore", () => {
       "addresses",
       "tombstones",
       "first_seen",
+      "expirations",
     ]);
     const got18 = await store.query([{ kinds: [1] }]);
     expect(got18.map((e) => e.created_at)).toStrictEqual([3, 2, 1]);

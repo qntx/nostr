@@ -1,5 +1,5 @@
 import type { Filter } from "../core/filter.ts";
-import { EventBuilder, Keys } from "../core/index.ts";
+import { EventBuilder, Keys, Kind } from "../core/index.ts";
 import type { Event } from "../core/index.ts";
 import { nowSeconds } from "../core/util.ts";
 import { StorageError } from "../storage/error.ts";
@@ -7,9 +7,11 @@ import type { EventStore } from "../storage/types.ts";
 
 export { type Filter } from "../core/filter.ts";
 
+type OpenConformanceStore = (options: { now: () => number }) => Promise<EventStore>;
+
 export type EventStoreConformanceCase = {
   name: string;
-  run: (store: EventStore) => Promise<void>;
+  run: (open: OpenConformanceStore) => Promise<void>;
 };
 
 const ALICE_SK = "0000000000000000000000000000000000000000000000000000000000000101";
@@ -77,7 +79,9 @@ async function assertFilterRefusal(op: () => Promise<unknown>, label: string): P
 export const eventStoreConformanceCases: ReadonlyArray<EventStoreConformanceCase> = [
   {
     name: "put accepted then duplicate",
-    async run(store) {
+    async run(open) {
+      const now = nowSeconds();
+      const store = await open({ now: () => now });
       const e = note(alice(), "hello", 1);
       eq(await store.put(e), "accepted", "first put");
       eq(await store.put(e), "duplicate", "second put");
@@ -91,7 +95,9 @@ export const eventStoreConformanceCases: ReadonlyArray<EventStoreConformanceCase
   },
   {
     name: "ephemeral event returns ephemeral and is not stored",
-    async run(store) {
+    async run(open) {
+      const now = nowSeconds();
+      const store = await open({ now: () => now });
       const e = replaceable(alice(), 20001, "ephemeral", 1);
       eq(await store.put(e), "ephemeral", "put ephemeral");
       eq(await store.get(e.id), undefined, "ephemeral not retrievable");
@@ -101,7 +107,9 @@ export const eventStoreConformanceCases: ReadonlyArray<EventStoreConformanceCase
   },
   {
     name: "replaceable event keeps newest and rejects stale",
-    async run(store) {
+    async run(open) {
+      const now = nowSeconds();
+      const store = await open({ now: () => now });
       const older = replaceable(alice(), 0, "old", 1);
       const newer = replaceable(alice(), 0, "new", 2);
       eq(await store.put(older), "accepted", "first replaceable");
@@ -117,7 +125,9 @@ export const eventStoreConformanceCases: ReadonlyArray<EventStoreConformanceCase
   },
   {
     name: "addressable event replaces by address",
-    async run(store) {
+    async run(open) {
+      const now = nowSeconds();
+      const store = await open({ now: () => now });
       const v1 = addressable(alice(), 30001, "x", "v1", 1);
       const v2 = addressable(alice(), 30001, "x", "v2", 2);
       const other = addressable(alice(), 30001, "y", "other", 3);
@@ -135,7 +145,9 @@ export const eventStoreConformanceCases: ReadonlyArray<EventStoreConformanceCase
   },
   {
     name: "deletion removes same-author e-tag targets only",
-    async run(store) {
+    async run(open) {
+      const now = nowSeconds();
+      const store = await open({ now: () => now });
       const mine = note(alice(), "mine", 1);
       const theirs = note(bob(), "theirs", 1);
       await store.put(mine);
@@ -152,7 +164,9 @@ export const eventStoreConformanceCases: ReadonlyArray<EventStoreConformanceCase
   },
   {
     name: "pending e-tag deletions are keyed by deleter",
-    async run(store) {
+    async run(open) {
+      const now = nowSeconds();
+      const store = await open({ now: () => now });
       const assertCovered = async (label: string, reverse: boolean): Promise<void> => {
         const target = note(alice(), `target ${label}`, 1);
         const aliceDel = EventBuilder.deletion([target.id]).createdAt(2).signWithKeys(alice());
@@ -176,7 +190,9 @@ export const eventStoreConformanceCases: ReadonlyArray<EventStoreConformanceCase
   },
   {
     name: "foreign a-tag deletions do not tombstone coordinates",
-    async run(store) {
+    async run(open) {
+      const now = nowSeconds();
+      const store = await open({ now: () => now });
       const target = addressable(alice(), 30001, "foreign-coordinate", "target", 1);
       const coord = `30001:${alice().publicKey}:foreign-coordinate`;
       const foreign = EventBuilder.deletion([{ address: coord }], "")
@@ -194,7 +210,9 @@ export const eventStoreConformanceCases: ReadonlyArray<EventStoreConformanceCase
   },
   {
     name: "deletion removes addressable via a tag and tombstones re-put",
-    async run(store) {
+    async run(open) {
+      const now = nowSeconds();
+      const store = await open({ now: () => now });
       const target = addressable(alice(), 30001, "z", "target", 1);
       await store.put(target);
       const coord = `30001:${alice().publicKey}:z`;
@@ -212,12 +230,14 @@ export const eventStoreConformanceCases: ReadonlyArray<EventStoreConformanceCase
   },
   {
     name: "firstSeenAt records the insert time and a duplicate keeps it",
-    async run(store) {
+    async run(open) {
+      const now = nowSeconds();
+      const store = await open({ now: () => now });
       const e = note(alice(), "hello", 1);
       eq(await store.firstSeenAt(e.id), undefined, "unknown id");
-      const before = nowSeconds();
+      const before = now;
       eq(await store.put(e), "accepted", "first put");
-      const after = nowSeconds();
+      const after = now;
       const seen = await store.firstSeenAt(e.id);
       if (seen === undefined || seen < before || seen > after) {
         fail(`firstSeenAt: expected a value in [${before}, ${after}], got ${String(seen)}`);
@@ -229,7 +249,9 @@ export const eventStoreConformanceCases: ReadonlyArray<EventStoreConformanceCase
   },
   {
     name: "firstSeenAt drops with the event on replace, deletion, remove and clear",
-    async run(store) {
+    async run(open) {
+      const now = nowSeconds();
+      const store = await open({ now: () => now });
       const older = replaceable(alice(), 0, "old", 1);
       const newer = replaceable(alice(), 0, "new", 2);
       await store.put(older);
@@ -260,7 +282,9 @@ export const eventStoreConformanceCases: ReadonlyArray<EventStoreConformanceCase
   },
   {
     name: "query orders newest first and applies limit",
-    async run(store) {
+    async run(open) {
+      const now = nowSeconds();
+      const store = await open({ now: () => now });
       const a = note(alice(), "a", 1);
       const b = note(alice(), "b", 3);
       const c = note(alice(), "c", 2);
@@ -279,7 +303,9 @@ export const eventStoreConformanceCases: ReadonlyArray<EventStoreConformanceCase
   },
   {
     name: "query filters by kinds, authors, #e, #p, since, until",
-    async run(store) {
+    async run(open) {
+      const now = nowSeconds();
+      const store = await open({ now: () => now });
       const target = note(bob(), "target", 1);
       const tagged = note(alice(), "tagged", 2, [
         ["e", target.id],
@@ -303,7 +329,9 @@ export const eventStoreConformanceCases: ReadonlyArray<EventStoreConformanceCase
   },
   {
     name: "#e/#p tag values compare verbatim, lowercasing only the filter side",
-    async run(store) {
+    async run(open) {
+      const now = nowSeconds();
+      const store = await open({ now: () => now });
       const target = note(bob(), "target", 1);
       const upper = note(alice(), "upper", 2, [
         ["e", target.id.toUpperCase()],
@@ -331,7 +359,9 @@ export const eventStoreConformanceCases: ReadonlyArray<EventStoreConformanceCase
   },
   {
     name: "multi-letter # keys are ignored (NIP-01 single-letter tag conditions only)",
-    async run(store) {
+    async run(open) {
+      const now = nowSeconds();
+      const store = await open({ now: () => now });
       const tagged = note(alice(), "tagged", 1, [["client", "test-app"]]);
       const plain = note(bob(), "plain", 2);
       await store.putMany([tagged, plain]);
@@ -346,7 +376,9 @@ export const eventStoreConformanceCases: ReadonlyArray<EventStoreConformanceCase
   },
   {
     name: "count matches query cardinality across overlapping filters",
-    async run(store) {
+    async run(open) {
+      const now = nowSeconds();
+      const store = await open({ now: () => now });
       const a = note(alice(), "a", 1);
       const b = note(bob(), "b", 2);
       await store.putMany([a, b]);
@@ -365,7 +397,9 @@ export const eventStoreConformanceCases: ReadonlyArray<EventStoreConformanceCase
   },
   {
     name: "negentropyItems sorted by created_at then id and respects limit",
-    async run(store) {
+    async run(open) {
+      const now = nowSeconds();
+      const store = await open({ now: () => now });
       const a = note(alice(), "a", 2);
       const b = note(alice(), "b", 1);
       const c = note(bob(), "c", 3);
@@ -389,7 +423,9 @@ export const eventStoreConformanceCases: ReadonlyArray<EventStoreConformanceCase
   },
   {
     name: "empty time windows and zero limits match nothing",
-    async run(store) {
+    async run(open) {
+      const now = nowSeconds();
+      const store = await open({ now: () => now });
       const at0 = note(alice(), "zero", 0);
       const at1 = note(alice(), "one", 1);
       const at2 = note(alice(), "two", 2);
@@ -412,7 +448,9 @@ export const eventStoreConformanceCases: ReadonlyArray<EventStoreConformanceCase
   },
   {
     name: "negentropy limit keeps the newest rows across chunked author plans",
-    async run(store) {
+    async run(open) {
+      const now = nowSeconds();
+      const store = await open({ now: () => now });
       const authorsKeys = Array.from({ length: 600 }, (_, i) =>
         Keys.fromSecretKey((i + 1).toString(16).padStart(64, "0")),
       ).sort((a, b) => a.publicKey.localeCompare(b.publicKey));
@@ -438,7 +476,9 @@ export const eventStoreConformanceCases: ReadonlyArray<EventStoreConformanceCase
   },
   {
     name: "filters compiling to too many statements are refused",
-    async run(store) {
+    async run(open) {
+      const now = nowSeconds();
+      const store = await open({ now: () => now });
       const hexes = Array.from({ length: 501 }, (_, i) => i.toString(16).padStart(64, "0"));
       const filter: Filter = {
         ids: hexes,
@@ -460,7 +500,9 @@ export const eventStoreConformanceCases: ReadonlyArray<EventStoreConformanceCase
   },
   {
     name: "outbox bounds roundtrip",
-    async run(store) {
+    async run(open) {
+      const now = nowSeconds();
+      const store = await open({ now: () => now });
       eq(await store.getOutboxBound(alice().publicKey, 1), undefined, "unset bound");
       await store.setOutboxBound(alice().publicKey, 1, { oldest: 10, newest: 20 });
       eq(
@@ -478,7 +520,9 @@ export const eventStoreConformanceCases: ReadonlyArray<EventStoreConformanceCase
   },
   {
     name: "remove deletes by id and tombstones",
-    async run(store) {
+    async run(open) {
+      const now = nowSeconds();
+      const store = await open({ now: () => now });
       const a = note(alice(), "a", 1);
       await store.put(a);
       eq(await store.remove([a.id]), 1, "remove count");
@@ -489,7 +533,9 @@ export const eventStoreConformanceCases: ReadonlyArray<EventStoreConformanceCase
   },
   {
     name: "clear wipes events and bounds",
-    async run(store) {
+    async run(open) {
+      const now = nowSeconds();
+      const store = await open({ now: () => now });
       const a = note(alice(), "a", 1);
       await store.put(a);
       await store.setOutboxBound(alice().publicKey, 1, { oldest: 1, newest: 1 });
@@ -498,6 +544,98 @@ export const eventStoreConformanceCases: ReadonlyArray<EventStoreConformanceCase
       eq(await store.query([{ kinds: [1] }]), [], "query empty");
       eq(await store.getOutboxBound(alice().publicKey, 1), undefined, "bound gone");
       eq(await store.put(a), "accepted", "store usable after clear");
+    },
+  },
+  {
+    name: "expired puts are refused without side effects",
+    async run(open) {
+      const now = 10;
+      const store = await open({ now: () => now });
+      const expired = note(alice(), "expired", 1, [["expiration", "10"]]);
+      eq(await store.put(expired), "expired", "inclusive expiry refuses the put");
+      eq(await store.get(expired.id), undefined, "expired get");
+      eq(await store.query([{ ids: [expired.id] }]), [], "expired query");
+      eq(await store.count([{ ids: [expired.id] }]), 0, "expired count");
+      eq(await store.negentropyItems({ ids: [expired.id] }), [], "expired negentropy");
+      eq(await store.firstSeenAt(expired.id), undefined, "expired firstSeenAt");
+
+      const target = note(alice(), "target", 1);
+      const deletion = new EventBuilder(Kind.EventDeletion, "")
+        .tags([
+          ["e", target.id],
+          ["expiration", "9"],
+        ])
+        .createdAt(8)
+        .signWithKeys(alice());
+      eq(await store.put(deletion), "expired", "expired deletion is not stored");
+      eq(await store.put(target), "accepted", "expired deletion creates no tombstone");
+
+      const older = new EventBuilder(0, "old").createdAt(1).signWithKeys(alice());
+      const newerExpired = new EventBuilder(0, "new")
+        .tags([["expiration", "9"]])
+        .createdAt(2)
+        .signWithKeys(alice());
+      eq(await store.put(older), "accepted", "older replaceable stored");
+      eq(await store.put(newerExpired), "expired", "expired replacement refused");
+      eq(await store.get(older.id), older, "stored older replaceable survives");
+    },
+  },
+  {
+    name: "future expiration is visible until the clock reaches it",
+    async run(open) {
+      let now = 1;
+      const store = await open({ now: () => now });
+      const event = note(alice(), "expires", 1, [["expiration", "3"]]);
+      eq(await store.put(event), "accepted", "future-expiring event stored");
+      eq(await store.get(event.id), event, "visible before expiry");
+      eq(await store.count([{ ids: [event.id] }]), 1, "counted before expiry");
+      now = 3;
+      eq(await store.get(event.id), undefined, "inclusive expiry hides get");
+      eq(await store.query([{ ids: [event.id] }]), [], "inclusive expiry hides query");
+      eq(await store.count([{ ids: [event.id] }]), 0, "inclusive expiry hides count");
+      eq(await store.negentropyItems({ ids: [event.id] }), [], "inclusive expiry hides negentropy");
+      eq(await store.firstSeenAt(event.id), undefined, "inclusive expiry hides firstSeenAt");
+      eq(
+        await store.getOutboxBound(alice().publicKey, 1),
+        undefined,
+        "inclusive expiry hides the derived outbox bound",
+      );
+    },
+  },
+  {
+    name: "expiration does not consume per-filter limits",
+    async run(open) {
+      let now = 1;
+      const store = await open({ now: () => now });
+      const older = note(alice(), "older live", 1);
+      const newer = note(alice(), "newer expiring", 3, [["expiration", "3"]]);
+      eq(await store.putMany([older, newer]), ["accepted", "accepted"], "both initially live");
+      now = 3;
+      const filter: Filter = { authors: [alice().publicKey], limit: 1 };
+      eq(ids(await store.query([filter])), [older.id], "query limit counts only live events");
+      eq(await store.count([filter]), 1, "count limit counts only live events");
+      const items = await store.negentropyItems(filter);
+      eq(
+        items.map((item) => item.id),
+        [older.id],
+        "negentropy limit counts only live events",
+      );
+    },
+  },
+  {
+    name: "malformed expiration values mean no expiration",
+    async run(open) {
+      const now = 9_007_199_254_740_991;
+      const store = await open({ now: () => now });
+      const malformed = ["1e9", "-5", "", "9007199254740992"];
+      const events = malformed.map((value, i) =>
+        note(alice(), `malformed ${i}`, i + 1, [["expiration", value]]),
+      );
+      eq(
+        await store.putMany(events),
+        events.map(() => "accepted"),
+        "malformed expirations are ignored",
+      );
     },
   },
 ];

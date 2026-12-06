@@ -5,30 +5,38 @@ import { MemoryIndex } from "./memory-index.ts";
 import { admitFilter } from "./query.ts";
 import type { EventStore, NegentropyItem, OutboxBound, PutResult } from "./types.ts";
 
+/** Options for {@link MemoryEventStore}. */
+export type MemoryEventStoreOptions = {
+  /** Store clock in unix seconds, used for NIP-40 expiry and `firstSeenAt`. Default wall clock. */
+  now?: (() => number) | undefined;
+};
+
 /** In-memory event store: async {@link EventStore} facade over the synchronous {@link MemoryIndex}. */
 export class MemoryEventStore implements EventStore {
   readonly #firstSeen = new Map<string, number>();
-  readonly #index = new MemoryIndex({
-    onInsert: (event) => {
-      this.#firstSeen.set(event.id, nowSeconds());
-    },
-    onRemove: (event) => {
-      this.#firstSeen.delete(event.id);
-    },
-  });
+  readonly #now: () => number;
+  readonly #index: MemoryIndex;
+
+  constructor(opts?: MemoryEventStoreOptions) {
+    this.#now = opts?.now ?? nowSeconds;
+    this.#index = new MemoryIndex({
+      now: this.#now,
+      onInsert: (event) => {
+        this.#firstSeen.set(event.id, this.#now());
+      },
+      onRemove: (event) => {
+        this.#firstSeen.delete(event.id);
+      },
+    });
+  }
 
   async put(raw: Event): Promise<PutResult> {
     return this.#index.put(raw);
   }
 
-  /** Sequential `put` in input order. No transaction: a throw leaves earlier events applied. */
+  /** Sequential `put` in input order with one expiry purge/clock sample for the batch. */
   async putMany(events: ReadonlyArray<Event>): Promise<PutResult[]> {
-    const results: PutResult[] = [];
-    for (const event of events) {
-      // oxlint-disable-next-line eslint/no-await-in-loop -- putMany applies puts sequentially in input order
-      results.push(await this.put(event));
-    }
-    return results;
+    return this.#index.putMany(events);
   }
 
   async get(id: string): Promise<Event | undefined> {
@@ -36,6 +44,9 @@ export class MemoryEventStore implements EventStore {
   }
 
   async firstSeenAt(id: string): Promise<number | undefined> {
+    if (this.#index.get(id) === undefined) {
+      return undefined;
+    }
     return this.#firstSeen.get(id.toLowerCase());
   }
 

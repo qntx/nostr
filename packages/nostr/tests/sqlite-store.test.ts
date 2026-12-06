@@ -24,9 +24,11 @@ function note(keys: Keys, content: string, createdAt: number, tags: string[][] =
   return new EventBuilder(1, content).tags(tags).createdAt(createdAt).signWithKeys(keys);
 }
 
-async function openStore(): Promise<{ driver: SqliteTestDriver; store: SqliteEventStore }> {
+async function openStore(
+  now?: () => number,
+): Promise<{ driver: SqliteTestDriver; store: SqliteEventStore }> {
   const driver = await SqliteTestDriver.open();
-  return { driver, store: await SqliteEventStore.open(driver) };
+  return { driver, store: await SqliteEventStore.open(driver, { now }) };
 }
 
 /**
@@ -62,11 +64,15 @@ function serializedDriver(inner: SqlDriver): SqlDriver & { overlapped: () => boo
 describe("SqliteEventStore conformance", () => {
   // oxlint-disable-next-line jest/expect-expect -- assertions live inside each case's run()
   test.each(eventStoreConformanceCases)("$name", async (c) => {
-    const { driver, store } = await openStore();
+    let driver: SqliteTestDriver | undefined;
     try {
-      await c.run(store);
+      await c.run(async ({ now }) => {
+        const { driver: openedDriver, store } = await openStore(now);
+        driver = openedDriver;
+        return store;
+      });
     } finally {
-      driver.close();
+      driver?.close();
     }
   });
 });

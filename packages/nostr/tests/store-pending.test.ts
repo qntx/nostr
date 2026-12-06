@@ -56,7 +56,7 @@ describe("pending deletion ledger vectors", () => {
       const rows = await driver.all<Entry>(
         `SELECT id, pubkey FROM pending_deletions ORDER BY id, pubkey`,
       );
-      expect(rows).toStrictEqual(vectorCase.final);
+      expect(rows.map(({ id, pubkey }) => ({ id, pubkey }))).toStrictEqual(vectorCase.final);
     } finally {
       driver.close();
     }

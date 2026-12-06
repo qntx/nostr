@@ -1,9 +1,9 @@
 // oxlint-disable unicorn/prefer-add-event-listener -- the *Like driver interfaces model only the `on*` handler surface
 import type { Event } from "../core/event.ts";
-import { isRecord, nowSeconds } from "../core/util.ts";
+import { isRecord } from "../core/util.ts";
 import type { DeletionPlan, DeletionState } from "./deletion.ts";
 import { StorageError } from "./error.ts";
-import { ADDRESSES, EVENTS, FIRST_SEEN, TAG_REFS, TOMBSTONES } from "./idb-types.ts";
+import { ADDRESSES, EVENTS, EXPIRATIONS, FIRST_SEEN, TAG_REFS, TOMBSTONES } from "./idb-types.ts";
 import type {
   AddressRow,
   FirstSeenRow,
@@ -13,9 +13,11 @@ import type {
   IDBObjectStoreLike,
   IDBRequestLike,
   IDBTransactionLike,
+  ExpirationRow,
   TagRef,
   Tombstone,
 } from "./idb-types.ts";
+import { eventExpiration } from "./put.ts";
 import type { PutDecision } from "./put.ts";
 import type { PutResult } from "./types.ts";
 
@@ -112,6 +114,7 @@ export function deleteStoredEvent(
   }
   tx.objectStore(EVENTS).delete(event.id);
   tx.objectStore(FIRST_SEEN).delete(event.id);
+  tx.objectStore(EXPIRATIONS).delete(event.id);
 }
 
 export function persistPlanTombstones(
@@ -189,10 +192,14 @@ export function loadTombstones(rows: unknown[], deletion: DeletionState): void {
   }
 }
 
-function insertStoredEvent(tx: IDBTransactionLike, event: Event): void {
+function insertStoredEvent(tx: IDBTransactionLike, event: Event, now: number): void {
   tx.objectStore(EVENTS).put(event);
   writeTagRefs(tx.objectStore(TAG_REFS), event);
-  tx.objectStore(FIRST_SEEN).put({ id: event.id, at: nowSeconds() } satisfies FirstSeenRow);
+  tx.objectStore(FIRST_SEEN).put({ id: event.id, at: now } satisfies FirstSeenRow);
+  const expiration = eventExpiration(event);
+  if (expiration !== undefined) {
+    tx.objectStore(EXPIRATIONS).put({ id: event.id, at: expiration } satisfies ExpirationRow);
+  }
 }
 
 export function applyPutIndexedDb(
@@ -202,6 +209,7 @@ export function applyPutIndexedDb(
     replaceable: Map<string, string>;
   },
   d: PutDecision,
+  now: number,
 ): PutResult {
   const addresses = tx.objectStore(ADDRESSES);
   const tombstones = tx.objectStore(TOMBSTONES);
@@ -220,11 +228,11 @@ export function applyPutIndexedDb(
     for (const id of d.coordIds) {
       s.deletion.ids.add(id);
     }
-    insertStoredEvent(tx, d.event);
+    insertStoredEvent(tx, d.event, now);
     return "deleted";
   }
   deletePendingRows(tombstones, d.event.id, s.deletion.consumePending(d.event.id));
-  insertStoredEvent(tx, d.event);
+  insertStoredEvent(tx, d.event, now);
   if (d.address !== undefined) {
     addresses.put({
       address: d.address,

@@ -11,6 +11,12 @@ A `vX.Y.Z` tag runs `publish-npm.yml` (publishing `packages/nostr`, `packages/no
 
 ### Security
 
+- Every TS event store and nk-store backend now honours NIP-40 expiration: expired events are
+  refused without deletion/replacement side effects, never surface in reads, and are physically
+  purged at the start of write batches. This is the store-layer privacy enforcement needed by
+  NIP-17 disappearing messages; relay-layer delivery remains outside store scope, and deletion
+  tombstones outlive an expired deletion event.
+
 - NIP-09 pending deletion entries are now keyed by `(target id, deleter pubkey)` and bounded at
   `MAX_PENDING_DELETIONS` (100,000) with fair-share victim selection in every TS and nk-store
   backend. A third party's deletion of an unseen id no longer covers the target author's later
@@ -20,6 +26,15 @@ A `vX.Y.Z` tag runs `publish-npm.yml` (publishing `packages/nostr`, `packages/no
   `ReactiveEventStoreOptions.maxTombstones` now trim id and coordinate tombstones only.
 
 ### Changed
+
+- **BREAKING:** TS `PutResult` gains `"expired"`. `MemoryEventStore`, `IndexedDbEventStore`,
+  `SqliteEventStore.open`, `MemoryIndex` and `ReactiveEventStore` accept a `now?: () => number`
+  store clock (defaulting to wall-clock seconds); the same clock governs expiry and stamps
+  `firstSeenAt`.
+
+- **BREAKING:** the TS store conformance harness case signature is now
+  `run(open: (options: { now: () => number }) => Promise<EventStore>)` so each case owns its
+  injected clock and backend lifetime.
 
 - **BREAKING (nk-store):** `PutOutcome` gains `Expired`; `MemoryStore` and `SqliteStore` honour NIP-40 expiration, expose `with_clock`, filter expired events from reads, and physically purge them at the start of write batches. The v4 SQLite DDL gains the nullable `events.expiration` column and partial index.
 

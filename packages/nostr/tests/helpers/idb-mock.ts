@@ -69,6 +69,10 @@ export function installIdbMock(): IdbMock {
       this.lowerOpen = lowerOpen;
       this.upperOpen = upperOpen;
     }
+    static upperBound(upper: unknown, upperOpen = false): MockKeyRange {
+      return new MockKeyRange(undefined, upper, false, upperOpen);
+    }
+
     static bound(
       lower: unknown,
       upper: unknown,
