@@ -275,7 +275,12 @@ impl MemoryStore {
     /// Candidate events for one filter: planned buckets walked in canonical
     /// order, clipped to `since`/`until`, matched, and deduplicated across
     /// buckets.
-    fn candidates(body: &Body, filter: &Filter, window: &policy::TimeWindow) -> Vec<Arc<Event>> {
+    fn candidates(
+        body: &Body,
+        filter: &Filter,
+        window: &policy::TimeWindow,
+        now: Timestamp,
+    ) -> Vec<Arc<Event>> {
         let mut seen: HashSet<EventId> = HashSet::new();
         let mut out: Vec<Arc<Event>> = Vec::new();
         for bucket in Self::plan(body, filter) {
@@ -286,7 +291,11 @@ impl MemoryStore {
             out.extend(
                 range
                     .map(|(_, e)| e)
-                    .filter(|event| filter.matches(event.as_ref()) && seen.insert(event.id()))
+                    .filter(|event| {
+                        body.live(event, now)
+                            && filter.matches(event.as_ref())
+                            && seen.insert(event.id())
+                    })
                     .take(limit)
                     .map(Arc::clone),
             );
@@ -299,24 +308,23 @@ impl MemoryStore {
         let Some(window) = policy::non_empty_window(filter) else {
             return Vec::new();
         };
+        let now = (self.clock)();
         let mut out = {
             let body = read(self.body.read());
             // The `ids` list consults the id index directly.
             filter.get_ids().map_or_else(
-                || Self::candidates(&body, filter, &window),
+                || Self::candidates(&body, filter, &window, now),
                 |ids| {
                     let mut found: Vec<Arc<Event>> = ids
                         .iter()
                         .filter_map(|id| body.events.get(id).map(Arc::clone))
-                        .filter(|e| filter.matches(e))
+                        .filter(|e| body.live(e, now) && filter.matches(e))
                         .collect();
                     found.sort_by(|a, b| Event::cmp_newest_first(a, b));
                     found
                 },
             )
         };
-        let now = (self.clock)();
-        out.retain(|event| read(self.body.read()).live(event, now));
         out.sort_by(|a, b| Event::cmp_newest_first(a, b));
         if let Some(limit) = filter.get_limit() {
             out.truncate(usize::try_from(limit).unwrap_or(usize::MAX));

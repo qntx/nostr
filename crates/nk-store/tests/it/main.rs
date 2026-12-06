@@ -349,7 +349,9 @@ fn conformance(store: &impl EventStore, clock: &Arc<AtomicU64>) {
     );
     let limited = authors_filter(&alice(), 1).limit(2);
     assert_eq!(
-        ids(&store.query(&[limited]).unwrap_or_else(|e| panic!("{e}"))),
+        ids(&store
+            .query(std::slice::from_ref(&limited))
+            .unwrap_or_else(|e| panic!("{e}"))),
         vec![b.id(), c.id()],
     );
     store.clear().unwrap_or_else(|e| panic!("{e}"));
@@ -675,17 +677,30 @@ fn conformance(store: &impl EventStore, clock: &Arc<AtomicU64>) {
     assert_eq!(store.negentropy_items(&Filter::new()).ok(), Some(vec![]));
 
     store.clear().unwrap();
-    clock.store(2, Ordering::Relaxed);
+    clock.store(1, Ordering::Relaxed);
     let older_live = note(&alice(), "older live", 1, vec![]);
-    let newer_expired = note(&alice(), "newer expired", 3, vec![expiry("2")]);
+    let newer_expiring = note(&alice(), "newer expiring", 3, vec![expiry("3")]);
     store
-        .put_many(&[older_live.clone(), newer_expired.clone()])
+        .put_many(&[older_live.clone(), newer_expiring.clone()])
         .unwrap();
+    // Advancing the clock without an intervening write must not let the
+    // expired newest row consume the per-filter limit.
+    clock.store(3, Ordering::Relaxed);
+    let limited = authors_filter(&alice(), 1).limit(1);
     assert_eq!(
-        ids(&store
-            .query(&[authors_filter(&alice(), 1).limit(1)])
-            .unwrap()),
-        vec![older_live.id()]
+        ids(&store.query(std::slice::from_ref(&limited)).unwrap()),
+        vec![older_live.id()],
+        "query limit counts only live events",
+    );
+    assert_eq!(store.count(std::slice::from_ref(&limited)).ok(), Some(1));
+    assert_eq!(
+        store
+            .negentropy_items(&limited)
+            .unwrap()
+            .iter()
+            .map(|item| item.id)
+            .collect::<Vec<_>>(),
+        vec![older_live.id()],
     );
     store.clear().unwrap();
 

@@ -57,7 +57,9 @@ pub(crate) fn expiration(event: &Event) -> Option<Timestamp> {
         if tag.name() != "expiration" {
             continue;
         }
-        let value = tag.value()?;
+        let Some(value) = tag.value() else {
+            continue;
+        };
         if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
             return None;
         }
