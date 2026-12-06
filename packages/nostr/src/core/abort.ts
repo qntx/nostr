@@ -13,11 +13,27 @@ export function throwIfAborted(signal: AbortSignal | undefined): void {
   }
 }
 
-/** Listen for `abort` once; the returned disposer removes the listener. No-op without a signal. */
+/**
+ * Listen for `abort` once; the returned disposer removes the listener. No-op without a signal. An
+ * already-aborted signal schedules the listener in a microtask instead, and the disposer cancels
+ * that microtask when it has not run yet. The asynchronous already-aborted path matches Node's
+ * `events.addAbortListener` and lets listeners reference their own disposer binding.
+ */
 export function onAbort(signal: AbortSignal | undefined, listener: () => void): () => void {
   if (!signal) {
     return () => {
       // no signal — nothing to remove
+    };
+  }
+  if (signal.aborted) {
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (!cancelled) {
+        listener();
+      }
+    });
+    return () => {
+      cancelled = true;
     };
   }
   signal.addEventListener("abort", listener, { once: true });

@@ -15,7 +15,7 @@ import {
   parseClientMessage,
   parseRelayMessage,
 } from "../src/index.ts";
-import type { Event, EventStore, Filter, Pool, PutResult } from "../src/index.ts";
+import type { ClientMessage, Event, EventStore, Filter, Pool, PutResult } from "../src/index.ts";
 import {
   MAX_NEG_ROUNDS,
   Negentropy,
@@ -25,6 +25,7 @@ import {
   runNegSession,
   storageFromEvents,
 } from "../src/nips/nip77.ts";
+import { createNegSession, pushNegMsg, runWiredNegSession } from "../src/relay/neg-session.ts";
 import type { WebSocketConstructor } from "../src/relay/websocket.ts";
 import { createFakeRelayNetwork } from "../src/testing/index.ts";
 import type { FakeRelayNetwork } from "../src/testing/index.ts";
@@ -1370,5 +1371,41 @@ describe("issue #125", () => {
     expect(summary.remote).toStrictEqual([notes[2]!.id]);
     expect(summary.received).toStrictEqual([notes[2]!.id]);
     await client.shutdown();
+  });
+});
+
+describe("runWiredNegSession abort registration", () => {
+  test("a signal aborted between negentropy waits rejects the next wait", async () => {
+    const shared = Array.from({ length: 40 }, (_, i) => markedFakeNote(i + 1, i + 1));
+    const localOnly = Array.from({ length: 40 }, (_, i) => markedFakeNote(1000 + i, 100 + i));
+    const remoteOnly = Array.from({ length: 40 }, (_, i) => markedFakeNote(2000 + i, 200 + i));
+    const local = storageFromEvents([...shared, ...localOnly]);
+    const responder = new Negentropy(storageFromEvents([...shared, ...remoteOnly]));
+    const session = createNegSession();
+    const controller = new AbortController();
+    const reason = new Error("caller aborted");
+    const promise = runWiredNegSession({
+      session,
+      storage: local,
+      filter: { kinds: [1] },
+      id: "abort-rounds",
+      timeoutMs: 80,
+      signal: controller.signal,
+      url: "wss://neg-abort.example/",
+      send: (message) => {
+        const open = (negOpen: ClientMessage): void => {
+          const { 3: hex } = negOpen as ["NEG-OPEN", string, Filter, string];
+          const response = responder.reconcile(hex).nextMessage;
+          expect(response).toBeDefined();
+          queueMicrotask(() => pushNegMsg(session, response!));
+        };
+        const handlers: Partial<Record<ClientMessage[0], (msg: ClientMessage) => void>> = {
+          "NEG-OPEN": open,
+          "NEG-MSG": () => controller.abort(reason),
+        };
+        handlers[message[0]]?.(message);
+      },
+    });
+    await expect(promise).rejects.toBe(reason);
   });
 });

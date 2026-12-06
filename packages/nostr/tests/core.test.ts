@@ -2,6 +2,7 @@ import { schnorr } from "@noble/curves/secp256k1.js";
 import { hexToBytes } from "@noble/hashes/utils.js";
 import { expect, test, describe } from "vite-plus/test";
 
+import { onAbort } from "../src/core/abort.ts";
 import { containsLoneSurrogate, hasLoneSurrogate, normalizeRelayUrls } from "../src/core/util.ts";
 import {
   Kind,
@@ -1004,5 +1005,57 @@ describe("lone surrogate JSON rejection (F-13)", () => {
     expect(
       hasLoneSurrogateJson(String.raw`["NOTICE","\\ud800"]`, ["NOTICE", String.raw`\ud800`]),
     ).toBe(false);
+  });
+});
+
+describe("onAbort", () => {
+  test("an already-aborted signal fires the listener once in a microtask", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    let calls = 0;
+    onAbort(controller.signal, () => {
+      calls += 1;
+    });
+    expect(calls).toBe(0);
+    await Promise.resolve();
+    expect(calls).toBe(1);
+    await Promise.resolve();
+    expect(calls).toBe(1);
+  });
+
+  test("disposing an already-aborted registration before the microtask prevents the listener", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    let calls = 0;
+    const dispose = onAbort(controller.signal, () => {
+      calls += 1;
+    });
+    dispose();
+    await Promise.resolve();
+    expect(calls).toBe(0);
+  });
+
+  test("a later abort fires synchronously once and a later disposer is a no-op", () => {
+    const controller = new AbortController();
+    let calls = 0;
+    const dispose = onAbort(controller.signal, () => {
+      calls += 1;
+    });
+    controller.abort();
+    expect(calls).toBe(1);
+    dispose();
+    dispose();
+    expect(calls).toBe(1);
+  });
+
+  test("disposing before a later abort removes the listener", () => {
+    const controller = new AbortController();
+    let calls = 0;
+    const dispose = onAbort(controller.signal, () => {
+      calls += 1;
+    });
+    dispose();
+    controller.abort();
+    expect(calls).toBe(0);
   });
 });

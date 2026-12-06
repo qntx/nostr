@@ -1162,7 +1162,7 @@ export class NwcClient {
         clearTimeout(timer);
         timer = undefined;
       }
-      disposeAbort();
+      disposeAbort?.();
       for (const sub of subs.splice(0)) {
         sub.close("nwc request complete");
       }
@@ -1197,13 +1197,11 @@ export class NwcClient {
     const onCallerAbort = (): void => {
       cancel(signal?.reason);
     };
-    const disposeAbort = (): void => {
-      signal?.removeEventListener("abort", onCallerAbort);
-    };
+    let disposeAbort: (() => void) | undefined;
     if (signal?.aborted === true) {
       cancel(signal.reason);
     } else {
-      signal?.addEventListener("abort", onCallerAbort, { once: true });
+      disposeAbort = onAbort(signal, onCallerAbort);
     }
     this.#inFlight.add(entry);
 

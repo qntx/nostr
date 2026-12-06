@@ -4,7 +4,7 @@
  * followed through redirects — and carries a whole-exchange deadline plus a response-size cap,
  * because these endpoints answer with attacker-controlled payloads.
  */
-import { abortReason, raceSignal } from "../core/abort.ts";
+import { abortReason, onAbort, raceSignal } from "../core/abort.ts";
 import { NostrError } from "../core/error.ts";
 import { utf8Decoder } from "../core/util.ts";
 
@@ -276,7 +276,7 @@ export async function httpRequest(
       controller.abort(abortReason(callerSignal));
     }
   };
-  callerSignal?.addEventListener("abort", onCallerAbort, { once: true });
+  const disposeCallerAbort = onAbort(callerSignal, onCallerAbort);
 
   const { timeoutMs: _timeout, maxBytes: _maxBytes, signal: _signal, ...fetchInit } = init;
   const work = (async (): Promise<HttpExchange> => {
@@ -323,6 +323,6 @@ export async function httpRequest(
     return await raceSignal(Promise.race([work, deadline]), callerSignal);
   } finally {
     clearTimeout(deadlineState.timer);
-    callerSignal?.removeEventListener("abort", onCallerAbort);
+    disposeCallerAbort();
   }
 }

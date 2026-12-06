@@ -287,6 +287,9 @@ A `vX.Y.Z` tag runs `publish-npm.yml` (publishing `packages/nostr`, `packages/no
 
 ### Fixed
 
+- `onAbort` now observes an already-aborted signal asynchronously (matching Node's
+  `addAbortListener`) and its disposer cancels that pending callback. NIP-77 reconciliation no
+  longer waits until its timeout when the caller's signal aborts between two negentropy rounds.
 - The NIP-77 responder truncates an IdList that exceeds the frame limit like the reference
   `reconcileAux` instead of dropping it and fingerprinting the empty tail, so a large divergence
   converges instead of reconciling to nothing.
