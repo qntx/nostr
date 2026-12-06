@@ -106,7 +106,12 @@ export type AddressRow = {
 };
 
 export type Tombstone =
-  | { readonly key: `id:${string}`; readonly type: "id" }
+  | {
+      readonly key: `id:${string}`;
+      readonly type: "id";
+      readonly deleter: string;
+      readonly seq: number;
+    }
   | {
       readonly key: `pending:${string}:${string}`;
       readonly type: "pending";
@@ -114,7 +119,13 @@ export type Tombstone =
       readonly pubkey: string;
       readonly seq: number;
     }
-  | { readonly key: `coord:${string}`; readonly type: "coord"; readonly until: number };
+  | {
+      readonly key: `coord:${string}`;
+      readonly type: "coord";
+      readonly until: number;
+      readonly deleter: string;
+      readonly seq: number;
+    };
 
 export type OutboxBoundRow = {
   readonly key: string;

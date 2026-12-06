@@ -823,15 +823,9 @@ describe("issue #125", () => {
   });
 });
 
-describe("MemoryIndex maxTombstones (issue #134)", () => {
-  const coordOf = (d: string) => `30001:${keys.publicKey}:${d}`;
-  const delAddr = (d: string, at: number) =>
-    EventBuilder.deletion([{ address: coordOf(d) }], "gone")
-      .createdAt(at)
-      .signWithKeys(keys);
-
-  test("maxTombstones does not trim pending deletions", () => {
-    const index = new MemoryIndex({ maxTombstones: 2 });
+describe("MemoryIndex tombstone policy", () => {
+  test("direct tombstones do not trim pending deletions", () => {
+    const index = new MemoryIndex();
     const a = note("a", 1);
     const b = note("b", 1);
     const c = note("c", 1);
@@ -860,26 +854,6 @@ describe("MemoryIndex maxTombstones (issue #134)", () => {
     expect(store.add(foreignOnly)).toBe("deleted");
     expect(store.add(free)).toBe("accepted");
     expect(store.get(free.id)).toStrictEqual(free);
-  });
-
-  test("coordinate tombstones trim FIFO; re-absorb moves a coordinate to the newest end", () => {
-    const index = new MemoryIndex({ maxTombstones: 2 });
-    index.put(delAddr("a", 10));
-    index.put(delAddr("b", 11));
-    expect(index.isDeleted(coordOf("a"))).toBe(true);
-    // Re-absorbing "a" makes it the newest entry; "c" then evicts "b".
-    index.put(delAddr("a", 12));
-    index.put(delAddr("c", 13));
-    expect(index.isDeleted(coordOf("a"))).toBe(true);
-    expect(index.isDeleted(coordOf("b"))).toBe(false);
-    expect(index.isDeleted(coordOf("c"))).toBe(true);
-    // A stale event at the trimmed coordinate is accepted again.
-    const stale = EventBuilder.textNote("old")
-      .kind(30001)
-      .tag(["d", "b"])
-      .createdAt(5)
-      .signWithKeys(keys);
-    expect(index.put(stale)).toBe("accepted");
   });
 });
 

@@ -1,5 +1,6 @@
 // oxlint-disable unicorn/prefer-add-event-listener -- the *Like driver interfaces model only the `on*` handler surface
 import type { Event } from "../core/event.ts";
+import { eventExpiration } from "../core/tag.ts";
 import { isRecord } from "../core/util.ts";
 import type { DeletionPlan, DeletionState } from "./deletion.ts";
 import { StorageError } from "./error.ts";
@@ -17,7 +18,6 @@ import type {
   TagRef,
   Tombstone,
 } from "./idb-types.ts";
-import { eventExpiration } from "./put.ts";
 import type { PutDecision } from "./put.ts";
 import type { PutResult } from "./types.ts";
 
@@ -117,15 +117,54 @@ export function deleteStoredEvent(
   tx.objectStore(EXPIRATIONS).delete(event.id);
 }
 
+function putDirectTombstone(
+  store: IDBObjectStoreLike,
+  deletion: DeletionState,
+  type: "id" | "coord",
+  key: string,
+): void {
+  const entry = deletion.tombstoneEntry(type, key);
+  if (entry === undefined) {
+    return;
+  }
+  if (type === "id") {
+    store.put({
+      key: `id:${key}`,
+      type: "id",
+      deleter: entry.pubkey,
+      seq: entry.seq,
+    } satisfies Tombstone);
+    return;
+  }
+  store.put({
+    key: `coord:${key}`,
+    type: "coord",
+    until: deletion.coordinates.get(key) ?? 0,
+    deleter: entry.pubkey,
+    seq: entry.seq,
+  } satisfies Tombstone);
+}
+
+function deleteDirectTombstones(
+  store: IDBObjectStoreLike,
+  rows: ReadonlyArray<{ type: "id" | "coord"; key: string }>,
+): void {
+  for (const row of rows) {
+    store.delete(`${row.type}:${row.key}`);
+  }
+}
+
 export function persistPlanTombstones(
   store: IDBObjectStoreLike,
   plan: DeletionPlan,
   coordIds: ReadonlyArray<string>,
   deletion: DeletionState,
+  deleter: string,
 ): void {
-  const effects = deletion.absorb(plan);
+  const effects = deletion.absorb(plan, deleter);
+  deleteDirectTombstones(store, effects.tombstoneEvicted);
   for (const id of plan.removeIds) {
-    store.put({ key: `id:${id}`, type: "id" } satisfies Tombstone);
+    putDirectTombstone(store, deletion, "id", id);
   }
   for (const consumed of effects.consumed) {
     deletePendingRows(store, consumed.id, consumed.pubkeys);
@@ -143,16 +182,15 @@ export function persistPlanTombstones(
     }
   }
   for (const id of coordIds) {
-    store.put({ key: `id:${id}`, type: "id" } satisfies Tombstone);
+    const evicted = deletion.addIdTombstone(id, deleter);
+    if (evicted !== undefined) {
+      store.delete(`${evicted.type}:${evicted.key}`);
+    }
+    putDirectTombstone(store, deletion, "id", id);
     deletePendingRows(store, id, deletion.consumePending(id));
   }
   for (const c of plan.coordinates) {
-    const until = deletion.coordinates.get(c.key) ?? c.until;
-    store.put({
-      key: `coord:${c.key}`,
-      type: "coord",
-      until,
-    } satisfies Tombstone);
+    putDirectTombstone(store, deletion, "coord", c.key);
   }
 }
 
@@ -163,17 +201,26 @@ export function loadTombstones(rows: unknown[], deletion: DeletionState): void {
     if (!isRecord(row)) {
       continue;
     }
-    if (row["type"] === "id" && typeof row["key"] === "string" && row["key"].startsWith("id:")) {
-      deletion.ids.add(row["key"].slice(3));
+    if (
+      row["type"] === "id" &&
+      typeof row["key"] === "string" &&
+      row["key"].startsWith("id:") &&
+      typeof row["deleter"] === "string" &&
+      typeof row["seq"] === "number"
+    ) {
+      deletion.restoreTombstone("id", row["key"].slice(3), row["deleter"], row["seq"]);
       continue;
     }
     if (
       row["type"] === "coord" &&
       typeof row["key"] === "string" &&
       row["key"].startsWith("coord:") &&
-      typeof row["until"] === "number"
+      typeof row["until"] === "number" &&
+      typeof row["deleter"] === "string" &&
+      typeof row["seq"] === "number"
     ) {
       const key = row["key"].slice(6);
+      deletion.restoreTombstone("coord", key, row["deleter"], row["seq"]);
       deletion.coordinates.set(key, Math.max(deletion.coordinates.get(key) ?? 0, row["until"]));
       continue;
     }
@@ -217,17 +264,17 @@ export function applyPutIndexedDb(
     return d.result;
   }
   if (d.action === "tombstone") {
-    tombstones.put({ key: `id:${d.event.id}`, type: "id" } satisfies Tombstone);
+    const evicted = s.deletion.addIdTombstone(d.event.id, d.event.pubkey);
+    if (evicted !== undefined) {
+      tombstones.delete(`${evicted.type}:${evicted.key}`);
+    }
+    putDirectTombstone(tombstones, s.deletion, "id", d.event.id);
     deletePendingRows(tombstones, d.event.id, s.deletion.consumePending(d.event.id));
-    s.deletion.ids.add(d.event.id);
     return "duplicate";
   }
   if (d.action === "delete") {
     deletePendingRows(tombstones, d.event.id, s.deletion.consumePending(d.event.id));
-    persistPlanTombstones(tombstones, d.plan, d.coordIds, s.deletion);
-    for (const id of d.coordIds) {
-      s.deletion.ids.add(id);
-    }
+    persistPlanTombstones(tombstones, d.plan, d.coordIds, s.deletion, d.event.pubkey);
     insertStoredEvent(tx, d.event, now);
     return "deleted";
   }

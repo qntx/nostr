@@ -284,6 +284,8 @@ describe("IndexedDbEventStore", () => {
     await expect(idbGet(dbName, "tombstones", `id:${note.id}`)).resolves.toStrictEqual({
       key: `id:${note.id}`,
       type: "id",
+      deleter: note.pubkey,
+      seq: 1,
     });
     await expect(idbGet(dbName, "tombstones", `pending:${note.id}`)).resolves.toBeUndefined();
     store.close();
@@ -295,6 +297,8 @@ describe("IndexedDbEventStore", () => {
     await expect(idbGet(dbName, "tombstones", `id:${note.id}`)).resolves.toStrictEqual({
       key: `id:${note.id}`,
       type: "id",
+      deleter: note.pubkey,
+      seq: 1,
     });
     reopened.close();
   });

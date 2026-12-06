@@ -1384,3 +1384,47 @@ fn sqlite_expired_rows_are_physically_purged() {
     assert_eq!(count, 0);
     let _ = std::fs::remove_file(&path);
 }
+
+#[cfg(feature = "sqlite")]
+#[test]
+fn sqlite_schema_matches_shared_fixture() {
+    let path = std::env::temp_dir().join(format!(
+        "nk-store-schema-{}-{}.db",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos()
+    ));
+    {
+        let _store = SqliteStore::open(&path).expect("open store");
+    }
+    let actual = rusqlite::Connection::open(&path).expect("open actual");
+    let expected = rusqlite::Connection::open_in_memory().expect("open expected");
+    expected
+        .execute_batch(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../vectors/store/sqlite-schema.sql"
+        )))
+        .expect("fixture schema");
+    let rows = |conn: &rusqlite::Connection| {
+        conn.prepare("SELECT type, name, sql FROM sqlite_master ORDER BY type, name")
+            .expect("prepare")
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                ))
+            })
+            .expect("query")
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .expect("rows")
+    };
+    assert_eq!(rows(&actual), rows(&expected));
+    let version: i64 = actual
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .expect("user_version");
+    assert_eq!(version, 4);
+    drop(std::fs::remove_file(path));
+}

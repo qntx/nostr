@@ -435,3 +435,25 @@ describe("lone surrogate JSON rejection", () => {
     }
   });
 });
+
+test("sqlite schema matches shared fixture", async () => {
+  const storeDriver = await SqliteTestDriver.open();
+  const fixtureDriver = await SqliteTestDriver.open();
+  try {
+    await SqliteEventStore.open(storeDriver);
+    const fixture = readFileSync(
+      join(import.meta.dirname, "../../../vectors/store/sqlite-schema.sql"),
+      "utf8",
+    );
+    await fixtureDriver.exec(fixture);
+    type Row = { type: string; name: string; sql: string | null };
+    const rows = async (driver: SqliteTestDriver): Promise<Row[]> =>
+      driver.all<Row>("SELECT type, name, sql FROM sqlite_master ORDER BY type, name");
+    await expect(rows(storeDriver)).resolves.toStrictEqual(await rows(fixtureDriver));
+    const version = await storeDriver.all<{ user_version: number }>("PRAGMA user_version");
+    expect(version[0]?.user_version).toBe(4);
+  } finally {
+    storeDriver.close();
+    fixtureDriver.close();
+  }
+});

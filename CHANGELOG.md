@@ -11,6 +11,12 @@ A `vX.Y.Z` tag runs `publish-npm.yml` (publishing `packages/nostr`, `packages/no
 
 ### Security
 
+- Direct id and coordinate tombstones are bounded at `MAX_TOMBSTONES` (100,000) in every TS and
+  nk-store backend. Entries carry their deleter pubkey and a per-store sequence, coordinate
+  re-deletions keep the original sequence, and over-cap insertion evicts the oldest entry of the
+  deleter account with the largest `(count, oldest_seq)` — the same fair-share rule as pending
+  deletions. An evicted id tombstone can let that event be accepted again; displacing another
+  account's entries remains Sybil-limited.
 - nk-core now routes every non-test JSON text parse — events, filters, relay/client frames,
   NIP-05/NIP-11/Blossom documents, NIP-46/NWC payloads, private tags, zap requests and HTTP-auth
   tokens — through one lone-surrogate-checking entry point; the document exception list is empty.
@@ -98,8 +104,7 @@ A `vX.Y.Z` tag runs `publish-npm.yml` (publishing `packages/nostr`, `packages/no
   backend. A third party's deletion of an unseen id no longer covers the target author's later
   event, and a flooding deleter evicts its own oldest entries before small accounts. SQLite stores
   move to schema version 4 with a persistent `pending_deletions` table; IndexedDB stores move to
-  version 7 and replay pending entries in insertion order. `MemoryIndexOptions.maxTombstones` and
-  `ReactiveEventStoreOptions.maxTombstones` now trim id and coordinate tombstones only.
+  version 7 and replay pending entries in insertion order. Direct tombstones share the same bound; the old FIFO `maxTombstones` knobs are removed.
 - Unpaired UTF-16 surrogates are invalid in wire JSON in both languages (rs F-13). TS accepted every shape — literal or `\uXXXX` escape, in keys or values, known or unknown members; Rust accepted them in ignored members, which serde decodes through `IgnoredAny` without decoding escapes. `parseRelayMessage`/`parseClientMessage` (TS) and every nk-core text entry point now reject the whole frame/event/filter with the invalid-JSON error; nk-core reports the new `JsonErrorKind::LoneSurrogate` with the escape's line/column.
 - nk-core secret hygiene: transient secret material is zeroized in `nips::nip19` (bech32 decode working buffer), `nips::nip47` (`NwcUri::from_str` secret hex decoding — the form-decoded intermediate no longer copies the secret), `nips::nip49` (the NFKC-normalized password is collected into a `Zeroizing<String>` preallocated at input byte length x 11, the UAX #15 maximum expansion factor, and the derived scrypt key is zeroized) and `nips::nip44` (HKDF PRK/OKM and message-key buffers); the `zeroize` feature is enabled on `chacha20` and `sha2` so the NIP-44 ChaCha20 cipher state and HMAC/HKDF digest state are wiped on drop. `hkdf` 0.13 and `scrypt` 0.12 expose no zeroize feature; the HMAC state inside `Hkdf` is wiped transitively. (rs F-05 / I-10 / I-13)
 - nk-core: hand-written redacted `Debug` for `nips::nip46::BunkerUri`, `nips::nip46::NostrConnectUri`, `nips::nip46::Request` (`connect` params) and `nips::nip47::NwcUri` — connection secrets print as `"<redacted>"` instead of the value.
@@ -119,8 +124,7 @@ A `vX.Y.Z` tag runs `publish-npm.yml` (publishing `packages/nostr`, `packages/no
   backend. A third party's deletion of an unseen id no longer covers the target author's later
   event, and a flooding deleter evicts its own oldest entries before small accounts. SQLite stores
   move to schema version 4 with a persistent `pending_deletions` table; IndexedDB stores move to
-  version 7 and replay pending entries in insertion order. `MemoryIndexOptions.maxTombstones` and
-  `ReactiveEventStoreOptions.maxTombstones` now trim id and coordinate tombstones only.
+  version 7 and replay pending entries in insertion order. Direct tombstones share the same bound; the old FIFO `maxTombstones` knobs are removed.
 - nk gossip now admits relay URLs learned from untrusted event data through one policy before they can
   influence routing or publishing: plain `ws://` remains limited to opt-in or `.onion`, and loopback,
   private, link-local, and local-resolution hosts (`localhost`, `*.localhost`, `*.local`) are refused by
@@ -181,6 +185,13 @@ A `vX.Y.Z` tag runs `publish-npm.yml` (publishing `packages/nostr`, `packages/no
   `FakeRelayOptions.unscopedNegentropy`; `AUTH_CREATED_AT_WINDOW_SECONDS`.
 
 ### Changed
+
+- **BREAKING:** `MemoryIndexOptions.maxTombstones` and `ReactiveEventStoreOptions.maxTombstones`
+  are removed. Tombstone bounding is fixed store policy rather than per-index FIFO configuration.
+- **BREAKING:** TS `SyncSummary` gains the required `expired` field; nk `SyncReport` gains
+  `expired`. Locally expired downloaded events are reported there rather than as received.
+- `eventExpiration`/`Event::expiration` are the shared NIP-40 accessors in TS core and nk-core;
+  fake relays refuse expired puts with `invalid: event expired` and do not serve expired events.
 
 - **BREAKING (nk):** `relay::Error::Refused` and `nip46::Error::Remote` are now struct variants
   (`reason`/`message`) whose fixed `Display` strings do not quote peer-supplied text. Consumer

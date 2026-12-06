@@ -6,12 +6,17 @@ import type { Filter } from "../core/filter.ts";
 import { parseJson } from "../core/json.ts";
 import { Kind } from "../core/kind.ts";
 import { SerialQueue } from "../core/serial.ts";
-import { eventAddress, formatEventAddress, parseEventAddress } from "../core/tag.ts";
+import {
+  eventAddress,
+  eventExpiration,
+  formatEventAddress,
+  parseEventAddress,
+} from "../core/tag.ts";
 import { nowSeconds } from "../core/util.ts";
-import { MAX_PENDING_DELETIONS } from "./deletion.ts";
+import { MAX_PENDING_DELETIONS, MAX_TOMBSTONES } from "./deletion.ts";
 import type { DeletionPlan } from "./deletion.ts";
 import { StorageError, toStorageError } from "./error.ts";
-import { decidePut, eventExpiration } from "./put.ts";
+import { decidePut } from "./put.ts";
 import type { PutDecision, PutLookup } from "./put.ts";
 import { IN_CHUNK, admitFilter, matchesNothing } from "./query.ts";
 import type { EventStore, NegentropyItem, OutboxBound, PutResult } from "./types.ts";
@@ -103,11 +108,47 @@ CREATE INDEX IF NOT EXISTS tags_name_value_created
   ON tags(name, value, created_at DESC);
 CREATE INDEX IF NOT EXISTS tags_event_id ON tags(event_id);
 CREATE TABLE IF NOT EXISTS tombstones (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
   kind TEXT NOT NULL CHECK(kind IN ('id', 'coord')),
   key TEXT NOT NULL,
+  deleter TEXT NOT NULL,
   until INTEGER,
-  PRIMARY KEY(kind, key)
+  UNIQUE(kind, key)
 );
+CREATE INDEX IF NOT EXISTS tombstones_deleter_seq
+  ON tombstones(deleter, seq);
+CREATE TABLE IF NOT EXISTS tombstone_deleters (
+  deleter TEXT PRIMARY KEY,
+  count INTEGER NOT NULL,
+  oldest_seq INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS tombstone_deleters_rank
+  ON tombstone_deleters(count, oldest_seq);
+CREATE TABLE IF NOT EXISTS tombstone_total (
+  total INTEGER NOT NULL
+);
+INSERT INTO tombstone_total (total)
+  SELECT 0 WHERE NOT EXISTS (SELECT 1 FROM tombstone_total);
+CREATE TRIGGER IF NOT EXISTS tombstones_insert
+  AFTER INSERT ON tombstones
+BEGIN
+  INSERT INTO tombstone_deleters (deleter, count, oldest_seq)
+    VALUES (NEW.deleter, 1, NEW.seq)
+    ON CONFLICT(deleter) DO UPDATE SET count = count + 1;
+  UPDATE tombstone_total SET total = total + 1;
+END;
+CREATE TRIGGER IF NOT EXISTS tombstones_delete
+  AFTER DELETE ON tombstones
+BEGIN
+  UPDATE tombstone_deleters
+    SET count = count - 1,
+        oldest_seq = COALESCE(
+          (SELECT MIN(seq) FROM tombstones WHERE deleter = OLD.deleter),
+          oldest_seq)
+    WHERE deleter = OLD.deleter;
+  DELETE FROM tombstone_deleters WHERE deleter = OLD.deleter AND count = 0;
+  UPDATE tombstone_total SET total = total - 1;
+END;
 CREATE TABLE IF NOT EXISTS pending_deletions (
   seq INTEGER PRIMARY KEY AUTOINCREMENT,
   id TEXT NOT NULL,
@@ -162,6 +203,8 @@ CREATE TABLE IF NOT EXISTS outbox_bounds (
 const DROP_SQL = `
 DROP TABLE IF EXISTS tags;
 DROP TABLE IF EXISTS tombstones;
+DROP TABLE IF EXISTS tombstone_deleters;
+DROP TABLE IF EXISTS tombstone_total;
 DROP TABLE IF EXISTS pending_deletions;
 DROP TABLE IF EXISTS pending_deleters;
 DROP TABLE IF EXISTS pending_total;
@@ -251,6 +294,47 @@ export async function admitPendingDeletion(
   }
   await tx.run(`DELETE FROM pending_deletions WHERE seq = ?`, [oldest.seq]);
   return { inserted: true, evicted: { id: oldest.id, pubkey: victim } };
+}
+
+/** Test-only export: admit one direct tombstone row and apply the fair-share cap. */
+export async function admitTombstone(
+  tx: SqlDriver,
+  kind: TombstoneKind,
+  key: string,
+  deleter: string,
+  cap: number,
+): Promise<{
+  inserted: boolean;
+  evicted: { kind: TombstoneKind; key: string; deleter: string } | undefined;
+}> {
+  const inserted = await tx.run(
+    `INSERT OR IGNORE INTO tombstones (kind, key, deleter) VALUES (?, ?, ?)`,
+    [kind, key, deleter],
+  );
+  if (inserted.changes === 0) {
+    return { inserted: false, evicted: undefined };
+  }
+  const totals = await tx.all<{ total: number }>(`SELECT total FROM tombstone_total`);
+  if ((totals[0]?.total ?? 0) <= cap) {
+    return { inserted: true, evicted: undefined };
+  }
+  const victims = await tx.all<{ deleter: string }>(
+    `SELECT deleter FROM tombstone_deleters ORDER BY count DESC, oldest_seq DESC LIMIT 1`,
+  );
+  const victim = victims[0]?.deleter;
+  if (victim === undefined) {
+    return { inserted: true, evicted: undefined };
+  }
+  const rows = await tx.all<{ kind: TombstoneKind; key: string; seq: number }>(
+    `SELECT kind, key, seq FROM tombstones WHERE deleter = ? ORDER BY seq LIMIT 1`,
+    [victim],
+  );
+  const [oldest] = rows;
+  if (oldest === undefined) {
+    return { inserted: true, evicted: undefined };
+  }
+  await tx.run(`DELETE FROM tombstones WHERE seq = ?`, [oldest.seq]);
+  return { inserted: true, evicted: { kind: oldest.kind, key: oldest.key, deleter: victim } };
 }
 
 /** One query variant of a filter: WHERE terms and bound params. */
@@ -529,12 +613,12 @@ export class SqliteEventStore implements EventStore {
       case "skip":
         return;
       case "tombstone":
-        await this.#putTombstone(tx, "id", d.event.id);
+        await this.#putTombstone(tx, "id", d.event.id, d.event.pubkey);
         await this.#consumePending(tx, d.event.id);
         return;
       case "delete":
         await this.#consumePending(tx, d.event.id);
-        await this.#persistPlan(tx, d.plan, d.coordIds);
+        await this.#persistPlan(tx, d.plan, d.coordIds, d.event.pubkey);
         for (const id of [...d.plan.removeIds, ...d.coordIds]) {
           await this.#deleteEvent(tx, id);
         }
@@ -554,9 +638,10 @@ export class SqliteEventStore implements EventStore {
     tx: SqlDriver,
     plan: DeletionPlan,
     coordIds: ReadonlyArray<string>,
+    deleter: string,
   ): Promise<void> {
     for (const id of [...plan.removeIds, ...coordIds]) {
-      await this.#putTombstone(tx, "id", id);
+      await this.#putTombstone(tx, "id", id, deleter);
       await this.#consumePending(tx, id);
     }
     for (const p of plan.pendingIds) {
@@ -569,11 +654,16 @@ export class SqliteEventStore implements EventStore {
       }
     }
     for (const c of plan.coordinates) {
+      await admitTombstone(
+        tx,
+        "coord",
+        c.key,
+        parseEventAddress(c.key)?.pubkey ?? deleter,
+        MAX_TOMBSTONES,
+      );
       await tx.run(
-        `INSERT INTO tombstones (kind, key, until) VALUES ('coord', ?, ?)
-         ON CONFLICT(kind, key)
-         DO UPDATE SET until = MAX(tombstones.until, excluded.until)`,
-        [c.key, c.until],
+        `UPDATE tombstones SET until = MAX(COALESCE(until, 0), ?) WHERE kind = 'coord' AND key = ?`,
+        [c.until, c.key],
       );
     }
   }
@@ -582,8 +672,13 @@ export class SqliteEventStore implements EventStore {
     await tx.run(`DELETE FROM pending_deletions WHERE id = ?`, [id]);
   }
 
-  async #putTombstone(tx: SqlDriver, kind: TombstoneKind, key: string): Promise<void> {
-    await tx.run(`INSERT OR REPLACE INTO tombstones (kind, key) VALUES (?, ?)`, [kind, key]);
+  async #putTombstone(
+    tx: SqlDriver,
+    kind: TombstoneKind,
+    key: string,
+    deleter: string,
+  ): Promise<void> {
+    await admitTombstone(tx, kind, key, deleter, MAX_TOMBSTONES);
   }
 
   async #insertEvent(tx: SqlDriver, event: Event): Promise<void> {
@@ -826,7 +921,7 @@ export class SqliteEventStore implements EventStore {
           let removed = 0;
           for (const id of lowered) {
             removed += await this.#deleteEvent(tx, id);
-            await this.#putTombstone(tx, "id", id);
+            await this.#putTombstone(tx, "id", id, "0".repeat(64));
             await this.#consumePending(tx, id);
           }
           return removed;

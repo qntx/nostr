@@ -1,34 +1,10 @@
 import type { Event } from "../core/event.ts";
 import { isReplaceableWinner, validateSignedEvent } from "../core/event.ts";
 import { isEphemeralKind, Kind } from "../core/kind.ts";
-import { eventAddress } from "../core/tag.ts";
+import { eventAddress, eventExpiration } from "../core/tag.ts";
 import { coordinateRemovals, planDeletion } from "./deletion.ts";
 import type { DeletionPlan, DeletionState } from "./deletion.ts";
 import type { PutResult } from "./types.ts";
-
-const MAX_EXPIRATION = 9_007_199_254_740_991;
-
-/**
- * NIP-40 expiration from the first `expiration` tag that has a value. The value must be ASCII
- * digits and at most 2^53-1; malformed or out-of-range values mean no expiration.
- */
-export function eventExpiration(event: Event): number | undefined {
-  for (const tag of event.tags) {
-    if (tag[0] !== "expiration") {
-      continue;
-    }
-    const { 1: value } = tag;
-    if (value === undefined) {
-      continue;
-    }
-    if (!/^[0-9]+$/.test(value)) {
-      return undefined;
-    }
-    const parsed = Number(value);
-    return parsed <= MAX_EXPIRATION ? parsed : undefined;
-  }
-  return undefined;
-}
 
 /** Expiry is inclusive: an event is expired when its expiration is `<= now` unix seconds. */
 export function isExpired(event: Event, now: number): boolean {
@@ -151,18 +127,18 @@ export function applyPutMemory(
     return d.result;
   }
   if (d.action === "tombstone") {
-    s.deletion.ids.add(d.event.id);
+    s.deletion.addIdTombstone(d.event.id, d.event.pubkey);
     s.deletion.consumePending(d.event.id);
     return "duplicate";
   }
   if (d.action === "delete") {
     s.deletion.consumePending(d.event.id);
-    s.deletion.absorb(d.plan);
+    s.deletion.absorb(d.plan, d.event.pubkey);
     for (const id of d.plan.removeIds) {
       s.indexRemove(id);
     }
     for (const id of d.coordIds) {
-      s.deletion.ids.add(id);
+      s.deletion.addIdTombstone(id, d.event.pubkey);
       s.deletion.consumePending(id);
       s.indexRemove(id);
     }
