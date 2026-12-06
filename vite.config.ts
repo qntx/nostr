@@ -224,9 +224,10 @@ const config: UserConfig = defineConfig({
       "target/**",
       "bun.lock",
       // TOML is owned by taplo (.taplo.toml, align_entries); generated vectors
-      // stay byte-frozen.
+      // and their byte-identical embedded copies stay byte-frozen.
       "**/*.toml",
       "vectors/**",
+      "crates/nk-store/src/testdata/**",
       "packages/nostr-native/vendor/**",
       "packages/nostr-native/nitrogen/generated/**",
     ],

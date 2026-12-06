@@ -552,6 +552,18 @@
     }
   },
   {
+    "id": "store.tombstones",
+    "ts": {
+      "module": "packages/nostr/src/storage/deletion.ts",
+      "tests": ["packages/nostr/tests/store-tombstones.test.ts"]
+    },
+    "vectors": ["vectors/store/tombstones.json"],
+    "rust": {
+      "tests": ["crates/nk-store/src/policy.rs", "crates/nk-store/src/sqlite/mod.rs"],
+      "embedded": ["crates/nk-store/src/testdata/tombstones.json"]
+    }
+  },
+  {
     "id": "store.sqlite-schema",
     "ts": {
       "module": "packages/nostr/src/storage/sqlite.ts",

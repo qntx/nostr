@@ -429,13 +429,26 @@ impl Default for DeletionState {
 }
 
 impl DeletionState {
-    /// Folds a deletion plan into the state: covered ids become direct
-    /// tombstones, unknown ones pending, coordinates keep the max `until`.
-    pub(crate) fn add_id_tombstone(&mut self, id: EventId, deleter: PublicKey) {
-        self.ids.insert(id);
-        if let Some((key, _)) = self.tombstones.insert(TombstoneKey::Id(id), deleter) {
-            self.drop_tombstone_key(&key);
+    #[cfg(test)]
+    fn with_tombstone_cap(cap: usize) -> Self {
+        Self {
+            tombstones: FairShareLedger::new(cap),
+            ..Self::default()
         }
+    }
+
+    /// Adds one direct id tombstone; returns the capped victim, if any.
+    pub(crate) fn add_id_tombstone(
+        &mut self,
+        id: EventId,
+        deleter: PublicKey,
+    ) -> Option<(TombstoneKey, PublicKey)> {
+        self.ids.insert(id);
+        let evicted = self.tombstones.insert(TombstoneKey::Id(id), deleter);
+        if let Some((key, _)) = &evicted {
+            self.drop_tombstone_key(key);
+        }
+        evicted
     }
 
     pub(crate) fn add_coordinate_tombstone(
@@ -443,19 +456,22 @@ impl DeletionState {
         key: &Coordinate,
         until: Timestamp,
         deleter: PublicKey,
-    ) {
+    ) -> Option<(TombstoneKey, PublicKey)> {
         let prev = self.coordinates.get(key).copied();
         self.coordinates.insert(
             key.clone(),
             prev.map_or(until, |previous| previous.max(until)),
         );
-        if prev.is_none()
-            && let Some((evicted, _)) = self
-                .tombstones
-                .insert(TombstoneKey::Coord(key.clone()), deleter)
-        {
-            self.drop_tombstone_key(&evicted);
+        if prev.is_some() {
+            return None;
         }
+        let evicted = self
+            .tombstones
+            .insert(TombstoneKey::Coord(key.clone()), deleter);
+        if let Some((key, _)) = &evicted {
+            self.drop_tombstone_key(key);
+        }
+        evicted
     }
 
     fn drop_tombstone_key(&mut self, key: &TombstoneKey) {
@@ -604,9 +620,13 @@ mod tests {
         reason = "vector assertions build synthetic filters directly"
     )]
 
-    use nk_core::{EventId, Kind, PublicKey, SingleLetterTag};
+    use nk_core::{Coordinate, EventId, Kind, PublicKey, SingleLetterTag, Timestamp};
 
-    use super::{Filter, MAX_FILTER_PLANS, PendingDeletions, filter_plan_count};
+    use std::str::FromStr;
+
+    use super::{
+        DeletionState, Filter, MAX_FILTER_PLANS, PendingDeletions, TombstoneKey, filter_plan_count,
+    };
 
     fn bytes32(i: u64) -> [u8; 32] {
         let mut bytes = [0u8; 32];
@@ -720,6 +740,100 @@ mod tests {
                 })
                 .collect();
             assert_eq!(got, want, "{name} final");
+        }
+    }
+
+    fn tombstone_vector_cases() -> Vec<serde_json::Value> {
+        serde_json::from_str::<serde_json::Value>(include_str!("testdata/tombstones.json")).unwrap()
+            ["cases"]
+            .as_array()
+            .unwrap()
+            .clone()
+    }
+
+    fn tombstone_key_text(key: &TombstoneKey) -> (String, String) {
+        match key {
+            TombstoneKey::Id(id) => ("id".to_owned(), id.to_hex()),
+            TombstoneKey::Coord(coordinate) => ("coord".to_owned(), coordinate.to_string()),
+        }
+    }
+
+    fn tombstone_evicted_json(evicted: Option<(TombstoneKey, PublicKey)>) -> serde_json::Value {
+        evicted.map_or(serde_json::Value::Null, |(key, deleter)| {
+            let (kind, key) = tombstone_key_text(&key);
+            serde_json::json!({"kind": kind, "key": key, "deleter": deleter.to_hex()})
+        })
+    }
+
+    #[test]
+    fn tombstone_ledger_vectors() {
+        for case in tombstone_vector_cases() {
+            let name = case["name"].as_str().unwrap();
+            let mut state =
+                DeletionState::with_tombstone_cap(case["cap"].as_u64().unwrap() as usize);
+            for op in case["ops"].as_array().unwrap() {
+                let deleter = public_key(&op["deleter"]);
+                let evicted = match op["op"].as_str().unwrap() {
+                    "id" => state.add_id_tombstone(event_id(&op["key"]), deleter),
+                    "coord" => {
+                        let coordinate = Coordinate::from_str(op["key"].as_str().unwrap()).unwrap();
+                        state.add_coordinate_tombstone(
+                            &coordinate,
+                            Timestamp::from_secs(op["until"].as_u64().unwrap()),
+                            deleter,
+                        )
+                    }
+                    other => panic!("unknown op {other}"),
+                };
+                assert_eq!(
+                    tombstone_evicted_json(evicted),
+                    op["evicted"],
+                    "{name} eviction"
+                );
+            }
+            let mut got: Vec<serde_json::Value> = state
+                .tombstones
+                .entries
+                .iter()
+                .map(|(key, (deleter, seq))| {
+                    let (kind, key) = tombstone_key_text(key);
+                    let mut row = serde_json::json!({
+                        "kind": kind,
+                        "key": key,
+                        "deleter": deleter.to_hex(),
+                        "seq": seq,
+                    });
+                    if row["kind"] == "coord" {
+                        let coordinate =
+                            Coordinate::from_str(row["key"].as_str().unwrap()).unwrap();
+                        row["until"] = serde_json::json!(state.coordinates[&coordinate].as_secs());
+                    }
+                    row
+                })
+                .collect();
+            got.sort_by_key(|row| row["seq"].as_u64().unwrap());
+            assert_eq!(
+                serde_json::Value::Array(got),
+                serde_json::Value::Array(case["final"].as_array().unwrap().clone()),
+                "{name} final"
+            );
+            for row in case["uncovered"].as_array().unwrap() {
+                match row["kind"].as_str().unwrap() {
+                    "id" => assert!(
+                        !state.ids.contains(&event_id(&row["key"])),
+                        "{name} uncovered"
+                    ),
+                    "coord" => {
+                        let coordinate =
+                            Coordinate::from_str(row["key"].as_str().unwrap()).unwrap();
+                        assert!(
+                            !state.coordinates.contains_key(&coordinate),
+                            "{name} uncovered"
+                        );
+                    }
+                    other => panic!("unknown kind {other}"),
+                }
+            }
         }
     }
 

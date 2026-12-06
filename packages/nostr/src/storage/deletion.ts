@@ -355,7 +355,11 @@ export class DeletionState {
   readonly ids: Set<string> = new Set<string>();
   readonly pending: PendingDeletions = new PendingDeletions(MAX_PENDING_DELETIONS);
   readonly coordinates: Map<string, number> = new Map<string, number>();
-  readonly tombstones: FairShareLedger = new FairShareLedger(MAX_TOMBSTONES);
+  readonly tombstones: FairShareLedger;
+
+  constructor(tombstoneCap: number = MAX_TOMBSTONES) {
+    this.tombstones = new FairShareLedger(tombstoneCap);
+  }
 
   clear(): void {
     this.ids.clear();

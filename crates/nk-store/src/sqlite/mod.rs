@@ -1102,4 +1102,75 @@ mod tests {
             assert_eq!(got, want, "{name} final");
         }
     }
+
+    #[test]
+    fn sqlite_tombstone_admission_vectors() {
+        let vector: serde_json::Value =
+            serde_json::from_str(include_str!("../testdata/tombstones.json")).unwrap();
+        for case in vector["cases"].as_array().unwrap() {
+            let name = case["name"].as_str().unwrap();
+            let conn = Connection::open_in_memory().unwrap();
+            conn.execute_batch(SCHEMA_SQL).unwrap();
+            for op in case["ops"].as_array().unwrap() {
+                let kind = if op["op"] == "id" { "id" } else { "coord" };
+                let got = {
+                    let tx = conn.unchecked_transaction().unwrap();
+                    let got = super::admit_tombstone(
+                        &tx,
+                        kind,
+                        op["key"].as_str().unwrap(),
+                        op["deleter"].as_str().unwrap(),
+                        case["cap"].as_u64().unwrap() as usize,
+                    )
+                    .unwrap();
+                    if kind == "coord" {
+                        tx.execute(
+                            "UPDATE tombstones SET until = MAX(COALESCE(until, 0), ?) \
+                             WHERE kind = 'coord' AND key = ?",
+                            rusqlite::params![
+                                i64::try_from(op["until"].as_u64().unwrap()).unwrap(),
+                                op["key"].as_str().unwrap()
+                            ],
+                        )
+                        .unwrap();
+                    }
+                    tx.commit().unwrap();
+                    got
+                };
+                let got = got.map(|(kind, key, deleter)| {
+                    serde_json::json!({"kind": kind, "key": key, "deleter": deleter})
+                });
+                assert_eq!(
+                    got.unwrap_or(serde_json::Value::Null),
+                    op["evicted"],
+                    "{name} eviction"
+                );
+            }
+            let mut stmt = conn
+                .prepare("SELECT kind, key, deleter, seq, until FROM tombstones ORDER BY seq")
+                .unwrap();
+            let got: Vec<serde_json::Value> = stmt
+                .query_map([], |row| {
+                    let kind: String = row.get(0)?;
+                    let mut value = serde_json::json!({
+                        "kind": kind,
+                        "key": row.get::<_, String>(1)?,
+                        "deleter": row.get::<_, String>(2)?,
+                        "seq": row.get::<_, i64>(3)?,
+                    });
+                    if kind == "coord" {
+                        value["until"] = serde_json::json!(row.get::<_, i64>(4)?);
+                    }
+                    Ok(value)
+                })
+                .unwrap()
+                .map(Result::unwrap)
+                .collect();
+            assert_eq!(
+                serde_json::Value::Array(got),
+                serde_json::Value::Array(case["final"].as_array().unwrap().clone()),
+                "{name} final"
+            );
+        }
+    }
 }
