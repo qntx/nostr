@@ -87,7 +87,7 @@ fn query_get_all<'a>(pairs: &[(Cow<'a, str>, Cow<'a, str>)], name: &str) -> Vec<
 
 /// Compares secret bytes with a data-independent fold over `a`. On a length
 /// mismatch `a` is compared against itself, so the work depends only on the
-/// stored candidate length rather than leaking which prefix matched first.
+/// candidate length rather than leaking which prefix matched first.
 fn fixed_time_eq(a: &[u8], b: &[u8]) -> bool {
     let other = if a.len() == b.len() { b } else { a };
     let mut acc = 0u8;
@@ -154,7 +154,7 @@ impl BunkerUri {
     #[must_use]
     pub fn secret_matches(&self, candidate: &str) -> bool {
         self.secret.as_deref().is_some_and(|secret| {
-            !secret.is_empty() && fixed_time_eq(secret.as_bytes(), candidate.as_bytes())
+            !secret.is_empty() && fixed_time_eq(candidate.as_bytes(), secret.as_bytes())
         })
     }
 
@@ -267,7 +267,7 @@ impl NostrConnectUri {
     /// constant-time in the candidate length; an empty candidate never matches.
     #[must_use]
     pub fn secret_matches(&self, candidate: &str) -> bool {
-        !candidate.is_empty() && fixed_time_eq(self.secret.as_bytes(), candidate.as_bytes())
+        !candidate.is_empty() && fixed_time_eq(candidate.as_bytes(), self.secret.as_bytes())
     }
 
     /// The handshake secret — guaranteed non-empty.
