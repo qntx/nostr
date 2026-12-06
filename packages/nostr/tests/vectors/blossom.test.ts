@@ -5,6 +5,7 @@ import { describe, expect, test } from "vite-plus/test";
 
 import { EventValidationError } from "../../src/core/error.ts";
 import type { Event } from "../../src/core/event.ts";
+import { parseJson } from "../../src/core/json.ts";
 import type { Tag } from "../../src/core/tag.ts";
 import {
   BlossomError,
@@ -91,6 +92,14 @@ function hashOrNull(input: string): string | null {
   return getHashFromURL(input) ?? null;
 }
 
+function parseDescriptorText(text: string): BlobDescriptor {
+  const parsed = parseJson(text);
+  if (parsed === undefined) {
+    throw new BlossomError("invalid JSON document");
+  }
+  return parseBlobDescriptor(parsed);
+}
+
 function authTemplate(c: AuthCase): { tags: ReadonlyArray<Tag>; content: string } {
   const { verb, ...opts } = c;
   const template = createAuthTemplate(verb as BlossomAuthVerb, {
@@ -146,11 +155,11 @@ describe("vectors/blossom/codec.json", () => {
   });
 
   test.each(descriptorOk)("parseBlobDescriptor: $name", (c) => {
-    expect(parseBlobDescriptor(JSON.parse(c.json))).toStrictEqual(c.out);
+    expect(parseDescriptorText(c.json)).toStrictEqual(c.out);
   });
 
   test.each(descriptorErr)("parseBlobDescriptor invalid: $name", (c) => {
     // `assertHex32` errors are HexError, descriptor-shape errors BlossomError.
-    expect(() => parseBlobDescriptor(JSON.parse(c.json))).toThrow(Error);
+    expect(() => parseDescriptorText(c.json)).toThrow(Error);
   });
 });
