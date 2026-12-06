@@ -1000,6 +1000,31 @@ fn escape_scan_never_indexes_past_or_inside_a_character() {
 }
 
 #[test]
+fn json_surrogates() {
+    #[derive(Deserialize)]
+    struct Case {
+        reason: String,
+        raw: String,
+        accept: bool,
+        #[serde(default, rename = "nonCanonicalJson")]
+        non_canonical: bool,
+    }
+    #[derive(Deserialize)]
+    struct Vec_ {
+        cases: Vec<Case>,
+    }
+    let v: Vec_ = serde_json::from_str(vector!("json-surrogates.json")).unwrap();
+    for c in &v.cases {
+        let got = Event::from_json(&c.raw).is_ok();
+        if c.non_canonical {
+            assert!(!got, "{}: non-canonical JSON must reject", c.reason);
+        } else {
+            assert_eq!(got, c.accept, "{}", c.reason);
+        }
+    }
+}
+
+#[test]
 fn event_expiration_vector() {
     #[derive(Deserialize)]
     struct Case {

@@ -14,6 +14,7 @@ import {
   UrlError,
 } from "../../src/core/error.ts";
 import {
+  acceptWireEvent,
   serializeEvent,
   getEventHash,
   itemCompare,
@@ -30,6 +31,7 @@ import {
   matchFilter,
 } from "../../src/core/filter.ts";
 import type { Filter } from "../../src/core/filter.ts";
+import { parseJson } from "../../src/core/json.ts";
 import { Keys, signEvent } from "../../src/core/key.ts";
 import {
   classifyKind,
@@ -173,6 +175,12 @@ const orderWinnerCases = eventOrderCases.filter(
 const expirationCases = readVector<{ name: string; tags: string[][]; expiration: number | null }>(
   "expiration.json",
 );
+const jsonSurrogateCases = readVector<{
+  reason: string;
+  raw: string;
+  accept: boolean;
+  nonCanonicalJson?: boolean;
+}>("json-surrogates.json");
 
 const signedMatchesCases = readVector<{
   unsigned: UnsignedEvent;
@@ -349,6 +357,16 @@ describe("vectors/core", () => {
           sig: parsed.sig,
         }),
       ).toBe(c.parsed);
+    }
+  });
+
+  test("json surrogates: raw event text acceptance", () => {
+    const acceptsWireEventText = (raw: string): boolean => {
+      const parsed = parseJson(raw);
+      return acceptWireEvent(parsed);
+    };
+    for (const c of jsonSurrogateCases) {
+      expect(acceptsWireEventText(c.raw)).toBe(c.accept);
     }
   });
 

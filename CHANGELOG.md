@@ -333,6 +333,9 @@ A `vX.Y.Z` tag runs `publish-npm.yml` (publishing `packages/nostr`, `packages/no
 
 ### Fixed
 
+- nk-core's strict wire-JSON parser now rejects duplicate object keys recursively inside
+  ignored unknown values and ignored trailing elements. serde's `IgnoredAny` previously skipped
+  those nested objects without applying the documented unique-key rule.
 - nk relay drivers publish their busy state before answering `subscribe`, so a routed-pool idle
   sweep can no longer evict a relay whose subscription was accepted but whose caller resumed before
   the driver reached its end-of-command bookkeeping.

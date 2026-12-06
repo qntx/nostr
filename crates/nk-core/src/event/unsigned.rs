@@ -188,7 +188,7 @@ impl<'de> Deserialize<'de> for UnsignedEvent {
                         "tags" => tags = Some(map.next_value::<WireTags>()?.0),
                         "content" => content = Some(map.next_value::<String>()?),
                         _ => {
-                            map.next_value::<serde::de::IgnoredAny>()?;
+                            map.next_value::<json::StrictIgnoredAny>()?;
                         }
                     }
                 }

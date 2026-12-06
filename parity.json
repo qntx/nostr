@@ -22,6 +22,20 @@
     }
   },
   {
+    "id": "core.json-surrogates",
+    "ts": {
+      "module": "packages/nostr/src/core/json.ts",
+      "tests": [
+        "packages/nostr/tests/vectors/core.test.ts",
+        "packages/nostr/scripts/parity/diff.ts"
+      ]
+    },
+    "vectors": ["vectors/core/json-surrogates.json"],
+    "rust": {
+      "tests": ["crates/nk-core/tests/it/core.rs", "crates/nk-core/tests/it/diff.rs"]
+    }
+  },
+  {
     "id": "core.hex",
     "ts": {
       "module": "packages/nostr/src/core/util.ts",

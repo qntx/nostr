@@ -12,7 +12,7 @@ use alloc::vec::Vec;
 
 use core::fmt;
 
-use serde::de::{IgnoredAny, MapAccess, Visitor};
+use serde::de::{MapAccess, Visitor};
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
@@ -698,7 +698,7 @@ impl<'de> Deserialize<'de> for Filter {
                                     }
                                 }
                             } else {
-                                map.next_value::<IgnoredAny>()?;
+                                map.next_value::<json::StrictIgnoredAny>()?;
                             }
                         }
                     }

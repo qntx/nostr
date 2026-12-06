@@ -149,7 +149,10 @@ pub(crate) fn filter_item<'de, A: SeqAccess<'de>>(
 /// defined arity are ignored (`serde_json` errors if a seq visitor leaves
 /// elements unread).
 pub(crate) fn drain<'de, A: SeqAccess<'de>>(seq: &mut A) -> Result<(), A::Error> {
-    while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+    while seq
+        .next_element::<crate::json::StrictIgnoredAny>()?
+        .is_some()
+    {}
     Ok(())
 }
 

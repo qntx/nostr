@@ -295,6 +295,15 @@ fn block_json(b: &ContentBlock<'_>) -> Value {
 
 #[test]
 #[ignore = "requires NK_DIFF_DIR"]
+fn diff_json_surrogates() {
+    replay("core.json-surrogates", |input| {
+        Event::from_json(input).map_err(|_| ())?;
+        Ok(Value::Bool(true))
+    });
+}
+
+#[test]
+#[ignore = "requires NK_DIFF_DIR"]
 fn diff_event_serialize() {
     replay("core.event.serialize", |input| {
         str_out(

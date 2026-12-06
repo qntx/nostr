@@ -19,10 +19,11 @@ import { join } from "node:path";
 
 import { secp256k1 } from "@noble/curves/secp256k1.js";
 
-import { getEventHash, serializeEvent } from "../../src/core/event.ts";
+import { acceptWireEvent, getEventHash, serializeEvent } from "../../src/core/event.ts";
 import type { Event, UnsignedEvent } from "../../src/core/event.ts";
 import { canonicalizeFilter, matchFilter } from "../../src/core/filter.ts";
 import type { Filter } from "../../src/core/filter.ts";
+import { parseJson as parseWireJson } from "../../src/core/json.ts";
 import {
   encodeClientMessage,
   encodeRelayMessage,
@@ -1315,6 +1316,195 @@ function nip27TokenizeInputText(): string {
   return JSON.stringify(input);
 }
 
+const SURROGATE_STREAM_COUNT = 200_000;
+const SURROGATE_EVENT_ID = "11".repeat(32);
+const SURROGATE_EVENT_PUBKEY = "22".repeat(32);
+const SURROGATE_EVENT_SIG = "33".repeat(64);
+
+function surrogateHex4(unit: number): string {
+  let hex = unit.toString(16).padStart(4, "0");
+  if (chance(0.5)) {
+    hex = hex
+      .split("")
+      .map((c) => (chance(0.5) ? c.toUpperCase() : c))
+      .join("");
+  }
+  return hex;
+}
+
+function highSurrogateEscape(): string {
+  return `\\u${surrogateHex4(0xd800 + int(0x400))}`;
+}
+
+function lowSurrogateEscape(): string {
+  return `\\u${surrogateHex4(0xdc00 + int(0x400))}`;
+}
+
+function validSurrogatePairEscape(): string {
+  return `${highSurrogateEscape()}${lowSurrogateEscape()}`;
+}
+
+function multibyteAdjacentToBackslashes(): string {
+  const text = pick(["é", "中", "€", "😀", "🎉", "e\u0301", "é中😀", "e\u0301€"]);
+  const slashes = "\\".repeat(2 * (1 + int(3)));
+  return chance(0.5) ? `${text}${slashes}` : `${slashes}${text}`;
+}
+
+function surrogateStringToken(kind: number): { text: string; stringShaped: boolean } {
+  const plain = pick(["a", "gm", "x y", "é中😀", "e\u0301"]);
+  switch (kind) {
+    case 0:
+      return { text: `"${highSurrogateEscape()}"`, stringShaped: true };
+    case 1:
+      return { text: `"${lowSurrogateEscape()}"`, stringShaped: true };
+    case 2:
+      return { text: `"${validSurrogatePairEscape()}"`, stringShaped: true };
+    case 3:
+      return { text: `"${lowSurrogateEscape()}${highSurrogateEscape()}"`, stringShaped: true };
+    case 4:
+      return { text: `"${highSurrogateEscape()}${highSurrogateEscape()}"`, stringShaped: true };
+    case 5:
+      return { text: `"abc${highSurrogateEscape()}"`, stringShaped: true };
+    case 6:
+      return {
+        text: `"${highSurrogateEscape()}${pick(["x", "é", "😀"])}${lowSurrogateEscape()}"`,
+        stringShaped: true,
+      };
+    case 7:
+      return {
+        text: `"${"\\".repeat(pick([1, 3, 5]))}u${surrogateHex4(0xd800 + int(0x400))}"`,
+        stringShaped: true,
+      };
+    case 8:
+      return {
+        text: `"${"\\".repeat(pick([2, 4, 6]))}u${surrogateHex4(0xd800 + int(0x400))}"`,
+        stringShaped: true,
+      };
+    case 9:
+      return {
+        text: `"${"\\".repeat(pick([1, 3, 5]))}u${surrogateHex4(0xdc00 + int(0x400))}"`,
+        stringShaped: true,
+      };
+    case 10:
+      return {
+        text: `"${"\\".repeat(pick([2, 4, 6]))}u${surrogateHex4(0xdc00 + int(0x400))}"`,
+        stringShaped: true,
+      };
+    case 11:
+      return { text: `"${highSurrogateEscape()}\\u0041"`, stringShaped: true };
+    case 12:
+      return {
+        text: `"${multibyteAdjacentToBackslashes()}${validSurrogatePairEscape()}"`,
+        stringShaped: true,
+      };
+    case 13:
+      return {
+        text: `"${multibyteAdjacentToBackslashes()}${highSurrogateEscape()}"`,
+        stringShaped: true,
+      };
+    case 14:
+      return {
+        text: `"${multibyteAdjacentToBackslashes()}${lowSurrogateEscape()}"`,
+        stringShaped: true,
+      };
+    case 15:
+      return { text: `"${plain}\\u"`, stringShaped: true };
+    case 16:
+      return { text: `"${plain}\\uD8"`, stringShaped: true };
+    case 17:
+      return { text: `"${plain}\\uD83D\\u"`, stringShaped: true };
+    case 18:
+      return { text: `"${plain}\\"`, stringShaped: true };
+    case 19:
+      return { text: `"${plain}\\`, stringShaped: true };
+    case 20:
+      return { text: `"${plain}\\u0041\\\\uD800"`, stringShaped: true };
+    case 21:
+      return {
+        text: `"${validSurrogatePairEscape()}${multibyteAdjacentToBackslashes()}"`,
+        stringShaped: true,
+      };
+    case 22:
+      return { text: `"${lowSurrogateEscape()}${validSurrogatePairEscape()}"`, stringShaped: true };
+    case 23:
+      return {
+        text: `"${highSurrogateEscape()}${validSurrogatePairEscape()}"`,
+        stringShaped: true,
+      };
+    default:
+      return { text: JSON.stringify(plain), stringShaped: true };
+  }
+}
+
+function surrogateObjectKey(): string {
+  const escape = pick([highSurrogateEscape(), lowSurrogateEscape(), validSurrogatePairEscape()]);
+  return `"k${escape}"`;
+}
+
+function nestSurrogateValue(inner: string, depth: number, surrogateKeys: boolean): string {
+  let value = inner;
+  for (let level = 0; level < depth; level++) {
+    if (chance(0.5)) {
+      const key = surrogateKeys && chance(0.7) ? surrogateObjectKey() : JSON.stringify(`k${level}`);
+      value = `{${key}:${value}}`;
+    } else {
+      value = `[${value}]`;
+    }
+  }
+  return value;
+}
+
+function surrogateFragment(): { text: string; stringShaped: boolean } {
+  const roll = int(100);
+  if (roll < 58) {
+    return surrogateStringToken(int(25));
+  }
+  if (roll < 76) {
+    const inner = surrogateStringToken(int(15)).text;
+    return {
+      text: nestSurrogateValue(inner, 1 + int(32), chance(0.75)),
+      stringShaped: false,
+    };
+  }
+  if (roll < 86) {
+    const inner = surrogateStringToken(int(15)).text;
+    const duplicate = chance(0.5) ? `"dup":${inner},"dup":${inner}` : `"dup":1,"dup":2`;
+    return {
+      text: nestSurrogateValue(`{${duplicate}}`, int(32), chance(0.5)),
+      stringShaped: false,
+    };
+  }
+  if (roll < 94) {
+    return {
+      text: pick([
+        "null",
+        "true",
+        "0",
+        "1",
+        "[]",
+        "{}",
+        "[1,2,3]",
+        '{"plain":"é中😀"}',
+        JSON.stringify({ plain: ["é", "中", "😀", "e\u0301"] }),
+      ]),
+      stringShaped: false,
+    };
+  }
+  return surrogateStringToken(20 + int(5));
+}
+
+function surrogateEventText(fragment: string, placement: number): string {
+  const content = placement === 1 ? fragment : '"gm"';
+  const tags = placement === 2 ? `[["t",${fragment}]]` : "[]";
+  const extra = placement === 0 ? `,"ignored":${fragment}` : "";
+  return `{"id":"${SURROGATE_EVENT_ID}","pubkey":"${SURROGATE_EVENT_PUBKEY}","created_at":1700000000,"kind":1,"tags":${tags},"content":${content},"sig":"${SURROGATE_EVENT_SIG}"${extra}}`;
+}
+
+function acceptEventJsonText(text: string): boolean {
+  const parsed = parseWireJson(text);
+  return parsed !== undefined && acceptWireEvent(parsed);
+}
+
 type CaseRecord = {
   i: number;
   input: string;
@@ -1339,9 +1529,22 @@ function parseJson<T>(raw: string): T {
   return JSON.parse(raw) as T;
 }
 
-type Capability = { name: string; make: () => CaseRecord };
+type Capability = { name: string; count?: number; make: () => CaseRecord };
 
 const CAPABILITIES: ReadonlyArray<Capability> = [
+  {
+    name: "core.json-surrogates",
+    count: SURROGATE_STREAM_COUNT,
+    make: () => {
+      const fragment = surrogateFragment();
+      const placement = fragment.stringShaped ? int(3) : 0;
+      const input = surrogateEventText(fragment.text, placement);
+      if (acceptEventJsonText(input)) {
+        return { i: 0, input, out: true };
+      }
+      return { i: 0, input, err: "reject" };
+    },
+  },
   {
     name: "core.event.serialize",
     make: () => {
@@ -1583,8 +1786,9 @@ mkdirSync(out, { recursive: true });
 
 for (const capability of CAPABILITIES) {
   useStream(seed); // same seed → same stream for every capability
-  const lines: string[] = [JSON.stringify({ capability: capability.name, seed, count })];
-  for (let i = 0; i < count; i++) {
+  const caseCount = capability.count ?? count;
+  const lines: string[] = [JSON.stringify({ capability: capability.name, seed, count: caseCount })];
+  for (let i = 0; i < caseCount; i++) {
     const rec = capability.make();
     if (isNonCanonicalJson(rec.input)) {
       rec.nonCanonicalJson = true;
@@ -1592,5 +1796,5 @@ for (const capability of CAPABILITIES) {
     lines.push(JSON.stringify({ ...rec, i }));
   }
   writeFileSync(join(out, `${capability.name}.jsonl`), `${lines.join("\n")}\n`);
-  console.log(`${capability.name}: ${count} cases`);
+  console.log(`${capability.name}: ${caseCount} cases`);
 }

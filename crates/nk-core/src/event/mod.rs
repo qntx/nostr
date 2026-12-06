@@ -405,7 +405,7 @@ impl<'de> Deserialize<'de> for Event {
                         "content" => content = Some(map.next_value::<String>()?),
                         "sig" => sig = Some(map.next_value::<WireHex<64, true>>()?.0),
                         _ => {
-                            map.next_value::<serde::de::IgnoredAny>()?;
+                            map.next_value::<json::StrictIgnoredAny>()?;
                         }
                     }
                 }
@@ -643,6 +643,9 @@ mod tests {
         );
         assert!(serde_json::from_str::<Event>(&dup).is_err());
         assert!(serde_json::from_str::<Event>(&base(",\"extra\":1,\"extra\":2")).is_err());
+        assert!(
+            serde_json::from_str::<Event>(&base(",\"extra\":[{\"dup\":1,\"dup\":2}]")).is_err()
+        );
         // Non-canonical integer spellings are rejected.
         for (field, spelling) in [("created_at", "1e3"), ("created_at", "-0"), ("kind", "1.0")] {
             let raw = base("").replace(
