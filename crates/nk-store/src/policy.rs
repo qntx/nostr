@@ -402,29 +402,29 @@ mod tests {
             .clone()
     }
 
-    fn assert_refused<T>(result: crate::Result<T>, plans: usize, label: &str) {
+    fn assert_refused<T>(result: &crate::Result<T>, plans: usize, label: &str) {
         match result {
             Err(Error::FilterTooComplex {
                 plans: got,
                 max: MAX_FILTER_PLANS,
-            }) => assert_eq!(got, plans, "{label}"),
+            }) => assert_eq!(*got, plans, "{label}"),
             _ => panic!("{label}: expected FilterTooComplex"),
         }
     }
 
     fn assert_store_refusal(store: &impl EventStore, filter: &Filter, plans: usize, label: &str) {
         assert_refused(
-            store.query(std::slice::from_ref(filter)),
+            &store.query(std::slice::from_ref(filter)),
             plans,
             &format!("{label} query"),
         );
         assert_refused(
-            store.count(std::slice::from_ref(filter)),
+            &store.count(std::slice::from_ref(filter)),
             plans,
             &format!("{label} count"),
         );
         assert_refused(
-            store.negentropy_items(filter),
+            &store.negentropy_items(filter),
             plans,
             &format!("{label} negentropy"),
         );
@@ -437,10 +437,10 @@ mod tests {
             let got = filter_plan_count(&vector_filter(&case));
             match &case["plans"] {
                 serde_json::Value::Number(want) => {
-                    assert_eq!(got, want.as_u64().unwrap() as usize, "{name}")
+                    assert_eq!(got, want.as_u64().unwrap() as usize, "{name}");
                 }
                 serde_json::Value::String(saturated) if saturated == "saturated" => {
-                    assert_eq!(got, usize::MAX, "{name}")
+                    assert_eq!(got, usize::MAX, "{name}");
                 }
                 other => panic!("unexpected plans expectation {other}"),
             }

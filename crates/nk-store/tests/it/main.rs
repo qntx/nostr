@@ -71,11 +71,11 @@ fn ids(events: &[Event]) -> Vec<EventId> {
     events.iter().map(Event::id).collect()
 }
 
-fn assert_filter_too_complex<T>(result: nk_store::Result<T>, label: &str) {
+fn assert_filter_too_complex<T>(result: &nk_store::Result<T>, label: &str) {
     match result {
         Err(Error::FilterTooComplex { plans, max }) => {
-            assert_eq!(plans, 2048, "{label} plan count");
-            assert_eq!(max, 1024, "{label} plan maximum");
+            assert_eq!(*plans, 2048, "{label} plan count");
+            assert_eq!(*max, 1024, "{label} plan maximum");
         }
         _ => panic!("{label}: expected FilterTooComplex"),
     }
@@ -483,14 +483,14 @@ fn conformance(store: &impl EventStore) {
     ] {
         assert_eq!(
             ids(&store
-                .query(&[filter.clone()])
+                .query(std::slice::from_ref(&filter))
                 .unwrap_or_else(|e| panic!("{e}"))),
             want,
             "{label} query",
         );
         assert_eq!(
             store
-                .count(&[filter.clone()])
+                .count(std::slice::from_ref(&filter))
                 .unwrap_or_else(|e| panic!("{e}")),
             want.len(),
             "{label} count",
@@ -577,9 +577,9 @@ fn conformance(store: &impl EventStore) {
             )
             .expect("tag");
     }
-    assert_filter_too_complex(store.query(std::slice::from_ref(&complex)), "query");
-    assert_filter_too_complex(store.count(std::slice::from_ref(&complex)), "count");
-    assert_filter_too_complex(store.negentropy_items(&complex), "negentropy");
+    assert_filter_too_complex(&store.query(std::slice::from_ref(&complex)), "query");
+    assert_filter_too_complex(&store.count(std::slice::from_ref(&complex)), "count");
+    assert_filter_too_complex(&store.negentropy_items(&complex), "negentropy");
 
     // "remove deletes by id and tombstones"
     let a = note(&alice(), "a", 1, vec![]);
