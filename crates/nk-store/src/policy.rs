@@ -592,3 +592,156 @@ pub(crate) fn coordinate_removals(
         })
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(
+        clippy::panic,
+        clippy::unwrap_used,
+        clippy::indexing_slicing,
+        clippy::cast_possible_truncation,
+        clippy::missing_assert_message,
+        reason = "vector assertions build synthetic filters directly"
+    )]
+
+    use nk_core::{EventId, Kind, PublicKey, SingleLetterTag};
+
+    use super::{Filter, MAX_FILTER_PLANS, PendingDeletions, filter_plan_count};
+
+    fn bytes32(i: u64) -> [u8; 32] {
+        let mut bytes = [0u8; 32];
+        bytes[24..].copy_from_slice(&i.to_be_bytes());
+        bytes
+    }
+
+    fn hex(i: u64) -> String {
+        format!("{i:064x}")
+    }
+
+    pub(crate) fn vector_filter(case: &serde_json::Value) -> Filter {
+        let mut filter = Filter::new();
+        for entry in case["fields"].as_array().unwrap() {
+            let field = entry["field"].as_str().unwrap();
+            let size = entry["size"].as_u64().unwrap();
+            filter = match field {
+                "ids" => filter
+                    .ids((0..size).map(|i| EventId::from_bytes(bytes32(i))))
+                    .unwrap(),
+                "authors" => filter
+                    .authors((0..size).map(|i| PublicKey::from_bytes(bytes32(i))))
+                    .unwrap(),
+                "kinds" => filter
+                    .kinds((0..size).map(|i| Kind::new(u16::try_from(i).unwrap())))
+                    .unwrap(),
+                tag if tag.starts_with('#') && tag.len() == 2 => filter
+                    .tag(
+                        SingleLetterTag::new(tag.as_bytes()[1] as char).unwrap(),
+                        (0..size).map(hex),
+                    )
+                    .unwrap(),
+                _ => panic!("unknown vector field {field}"),
+            };
+        }
+        filter
+    }
+
+    fn vector_cases() -> Vec<serde_json::Value> {
+        serde_json::from_str::<serde_json::Value>(include_str!("testdata/filter-plans.json"))
+            .unwrap()["cases"]
+            .as_array()
+            .unwrap()
+            .clone()
+    }
+
+    fn pending_vector_cases() -> Vec<serde_json::Value> {
+        serde_json::from_str::<serde_json::Value>(include_str!("testdata/pending-deletions.json"))
+            .unwrap()["cases"]
+            .as_array()
+            .unwrap()
+            .clone()
+    }
+
+    fn event_id(value: &serde_json::Value) -> EventId {
+        EventId::from_hex(value.as_str().unwrap()).unwrap()
+    }
+
+    fn public_key(value: &serde_json::Value) -> PublicKey {
+        PublicKey::from_hex(value.as_str().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn pending_deletion_ledger_vectors() {
+        for case in pending_vector_cases() {
+            let name = case["name"].as_str().unwrap();
+            let mut ledger = PendingDeletions::new(case["cap"].as_u64().unwrap() as usize);
+            for op in case["ops"].as_array().unwrap() {
+                match op["op"].as_str().unwrap() {
+                    "insert" => {
+                        let got = ledger.insert(event_id(&op["id"]), public_key(&op["pubkey"]));
+                        let want = if op["evicted"].is_null() {
+                            None
+                        } else {
+                            Some((
+                                event_id(&op["evicted"]["id"]),
+                                public_key(&op["evicted"]["pubkey"]),
+                            ))
+                        };
+                        assert_eq!(got, want, "{name} insert");
+                    }
+                    "removeId" => {
+                        let got = ledger.remove_id(&event_id(&op["id"]));
+                        let want: Vec<PublicKey> = op["removed"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .map(public_key)
+                            .collect();
+                        assert_eq!(got, want, "{name} removeId");
+                    }
+                    other => panic!("unknown op {other}"),
+                }
+            }
+            let mut got: Vec<(String, String)> = Vec::new();
+            for (id, rows) in &ledger.by_id {
+                for pubkey in rows {
+                    got.push((id.to_hex(), pubkey.to_hex()));
+                }
+            }
+            got.sort();
+            let want: Vec<(String, String)> = case["final"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|entry| {
+                    (
+                        entry["id"].as_str().unwrap().to_owned(),
+                        entry["pubkey"].as_str().unwrap().to_owned(),
+                    )
+                })
+                .collect();
+            assert_eq!(got, want, "{name} final");
+        }
+    }
+
+    #[test]
+    fn filter_plan_count_vectors() {
+        for case in vector_cases() {
+            let name = case["name"].as_str().unwrap();
+            let got = filter_plan_count(&vector_filter(&case));
+            match &case["plans"] {
+                serde_json::Value::Number(want) => {
+                    assert_eq!(got, want.as_u64().unwrap() as usize, "{name}");
+                }
+                serde_json::Value::String(saturated) if saturated == "saturated" => {
+                    assert_eq!(got, usize::MAX, "{name}");
+                }
+                other => panic!("unexpected plans expectation {other}"),
+            }
+            assert_eq!(
+                got > MAX_FILTER_PLANS,
+                case["refused"].as_bool().unwrap(),
+                "{name} refused",
+            );
+        }
+    }
+}

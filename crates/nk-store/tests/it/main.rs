@@ -1385,6 +1385,82 @@ fn sqlite_expired_rows_are_physically_purged() {
     let _ = std::fs::remove_file(&path);
 }
 
+fn vector_filter(case: &serde_json::Value) -> Filter {
+    fn bytes32(i: u64) -> [u8; 32] {
+        let mut bytes = [0u8; 32];
+        bytes[24..].copy_from_slice(&i.to_be_bytes());
+        bytes
+    }
+    let mut filter = Filter::new();
+    for entry in case["fields"].as_array().expect("fields") {
+        let field = entry["field"].as_str().expect("field");
+        let size = entry["size"].as_u64().expect("size");
+        filter = match field {
+            "ids" => filter
+                .ids((0..size).map(|i| EventId::from_bytes(bytes32(i))))
+                .expect("ids"),
+            "authors" => filter
+                .authors((0..size).map(|i| PublicKey::from_bytes(bytes32(i))))
+                .expect("authors"),
+            "kinds" => filter
+                .kinds((0..size).map(|i| Kind::new(u16::try_from(i).expect("kind"))))
+                .expect("kinds"),
+            tag if tag.starts_with('#') && tag.len() == 2 => filter
+                .tag(
+                    SingleLetterTag::new(tag.as_bytes()[1] as char).expect("letter"),
+                    (0..size).map(|i| format!("{i:064x}")),
+                )
+                .expect("tag"),
+            _ => panic!("unknown vector field {field}"),
+        };
+    }
+    filter
+}
+
+fn assert_store_refusal(store: &impl EventStore, filter: &Filter, label: &str) {
+    for (result, operation) in [
+        (
+            store.query(std::slice::from_ref(filter)).map(|_| ()),
+            "query",
+        ),
+        (
+            store.count(std::slice::from_ref(filter)).map(|_| ()),
+            "count",
+        ),
+        (store.negentropy_items(filter).map(|_| ()), "negentropy"),
+    ] {
+        assert!(
+            matches!(result, Err(Error::FilterTooComplex { .. })),
+            "{label} {operation}"
+        );
+    }
+}
+
+#[test]
+fn stores_refuse_complex_vector_filters() {
+    let vector: serde_json::Value = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../vectors/store/filter-plans.json"
+    )))
+    .expect("vector");
+    for case in vector["cases"]
+        .as_array()
+        .expect("cases")
+        .iter()
+        .filter(|case| case["refused"].as_bool().expect("refused"))
+    {
+        let name = case["name"].as_str().expect("name");
+        let filter = vector_filter(case);
+        let memory = MemoryStore::new();
+        assert_store_refusal(&memory, &filter, &format!("memory {name}"));
+        #[cfg(feature = "sqlite")]
+        {
+            let sqlite = SqliteStore::open_in_memory().expect("sqlite");
+            assert_store_refusal(&sqlite, &filter, &format!("sqlite {name}"));
+        }
+    }
+}
+
 #[cfg(feature = "sqlite")]
 #[test]
 fn sqlite_schema_matches_shared_fixture() {

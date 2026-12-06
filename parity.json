@@ -535,7 +535,8 @@
     },
     "vectors": ["vectors/store/filter-plans.json"],
     "rust": {
-      "tests": ["crates/nk-store/tests/it/main.rs"]
+      "tests": ["crates/nk-store/src/policy.rs", "crates/nk-store/tests/it/main.rs"],
+      "embedded": ["crates/nk-store/src/testdata/filter-plans.json"]
     }
   },
   {
@@ -546,7 +547,8 @@
     },
     "vectors": ["vectors/store/pending-deletions.json"],
     "rust": {
-      "tests": ["crates/nk-store/tests/it/main.rs"]
+      "tests": ["crates/nk-store/src/policy.rs", "crates/nk-store/src/sqlite/mod.rs"],
+      "embedded": ["crates/nk-store/src/testdata/pending-deletions.json"]
     }
   },
   {

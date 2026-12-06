@@ -1008,3 +1008,98 @@ impl EventStore for SqliteStore {
         .map_err(backend)
     }
 }
+
+#[cfg(test)]
+#[allow(
+    clippy::panic,
+    clippy::unwrap_used,
+    clippy::cast_possible_truncation,
+    clippy::missing_assert_message,
+    clippy::indexing_slicing,
+    reason = "vector assertions build synthetic rows directly"
+)]
+mod tests {
+    use super::{SCHEMA_SQL, admit_pending_deletion};
+    use rusqlite::Connection;
+
+    #[test]
+    fn sqlite_pending_deletion_admission_vectors() {
+        let vector: serde_json::Value =
+            serde_json::from_str(include_str!("../testdata/pending-deletions.json")).unwrap();
+        for case in vector["cases"].as_array().unwrap() {
+            let name = case["name"].as_str().unwrap();
+            let conn = Connection::open_in_memory().unwrap();
+            conn.execute_batch(SCHEMA_SQL).unwrap();
+            for op in case["ops"].as_array().unwrap() {
+                match op["op"].as_str().unwrap() {
+                    "insert" => {
+                        let tx = conn.unchecked_transaction().unwrap();
+                        let got = admit_pending_deletion(
+                            &tx,
+                            op["id"].as_str().unwrap(),
+                            op["pubkey"].as_str().unwrap(),
+                            case["cap"].as_u64().unwrap() as usize,
+                        )
+                        .unwrap();
+                        tx.commit().unwrap();
+                        let want = if op["evicted"].is_null() {
+                            None
+                        } else {
+                            Some((
+                                op["evicted"]["id"].as_str().unwrap().to_owned(),
+                                op["evicted"]["pubkey"].as_str().unwrap().to_owned(),
+                            ))
+                        };
+                        assert_eq!(got, want, "{name} insert");
+                    }
+                    "removeId" => {
+                        let mut stmt = conn
+                            .prepare(
+                                "SELECT pubkey FROM pending_deletions WHERE id = ? ORDER BY pubkey",
+                            )
+                            .unwrap();
+                        let got: Vec<String> = stmt
+                            .query_map([op["id"].as_str().unwrap()], |row| row.get(0))
+                            .unwrap()
+                            .map(Result::unwrap)
+                            .collect();
+                        drop(stmt);
+                        conn.execute(
+                            "DELETE FROM pending_deletions WHERE id = ?",
+                            [op["id"].as_str().unwrap()],
+                        )
+                        .unwrap();
+                        let want: Vec<String> = op["removed"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .map(|value| value.as_str().unwrap().to_owned())
+                            .collect();
+                        assert_eq!(got, want, "{name} removeId");
+                    }
+                    other => panic!("unknown op {other}"),
+                }
+            }
+            let mut stmt = conn
+                .prepare("SELECT id, pubkey FROM pending_deletions ORDER BY id, pubkey")
+                .unwrap();
+            let got: Vec<(String, String)> = stmt
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect();
+            let want: Vec<(String, String)> = case["final"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|entry| {
+                    (
+                        entry["id"].as_str().unwrap().to_owned(),
+                        entry["pubkey"].as_str().unwrap().to_owned(),
+                    )
+                })
+                .collect();
+            assert_eq!(got, want, "{name} final");
+        }
+    }
+}
