@@ -8,7 +8,7 @@ import type { IdbMock } from "./helpers/idb-mock.ts";
 describe("MemoryEventStore conformance", () => {
   // oxlint-disable-next-line jest/expect-expect -- assertions live inside each case's run()
   test.each(eventStoreConformanceCases)("$name", async (c) => {
-    await c.run(new MemoryEventStore());
+    await c.run(async ({ now }) => Promise.resolve(new MemoryEventStore({ now })));
   });
 });
 
@@ -26,12 +26,18 @@ describe("IndexedDbEventStore conformance", () => {
 
   // oxlint-disable-next-line jest/expect-expect -- assertions live inside each case's run()
   test.each(eventStoreConformanceCases)("$name", async (c) => {
-    const store = new IndexedDbEventStore({ dbName: `conformance-${dbSeq++}` });
-    await store.open();
+    const stores: IndexedDbEventStore[] = [];
     try {
-      await c.run(store);
+      await c.run(async ({ now }) => {
+        const store = new IndexedDbEventStore({ dbName: `conformance-${dbSeq++}`, now });
+        stores.push(store);
+        await store.open();
+        return store;
+      });
     } finally {
-      store.close();
+      for (const store of stores) {
+        store.close();
+      }
     }
   });
 });

@@ -7,21 +7,24 @@ import { canonicalizeFilter, matchFilter } from "../core/filter.ts";
 import { Kind } from "../core/kind.ts";
 import { SerialQueue } from "../core/serial.ts";
 import { eventAddress, parseEventAddress } from "../core/tag.ts";
+import { nowSeconds } from "../core/util.ts";
 import { DeletionState } from "./deletion.ts";
 import { StorageError, toStorageError } from "./error.ts";
 import {
   applyPutIndexedDb,
   deleteStoredEvent,
+  pendingTombstoneKey,
   reqOf,
-  tombstonesToPlan,
+  loadTombstones,
   txDone,
   walkCursor,
 } from "./idb-helpers.ts";
-import { prefixRange, scanFilter } from "./idb-query.ts";
+import { prefixRange, scanFilter, upperBoundRange } from "./idb-query.ts";
 import { openDb } from "./idb-schema.ts";
 import {
   ADDRESSES,
   EVENTS,
+  EXPIRATIONS,
   FIRST_SEEN,
   OUTBOX_BOUNDS,
   TAG_REFS,
@@ -34,17 +37,21 @@ import type {
   IDBCursorDirectionLike,
   IDBDatabaseLike,
   IDBFactoryLike,
+  ExpirationRow,
   IDBTransactionLike,
   OutboxBoundRow,
   Tombstone,
 } from "./idb-types.ts";
-import { decidePut, outboxBoundKey } from "./put.ts";
+import { decidePut, isExpired, outboxBoundKey } from "./put.ts";
+import { admitFilter } from "./query.ts";
 import type { EventStore, NegentropyItem, OutboxBound, PutResult } from "./types.ts";
 
 /** Options for {@link IndexedDbEventStore}. */
 export type IndexedDbEventStoreOptions = {
   /** IndexedDB database name. */
   dbName?: string | undefined;
+  /** Store clock in unix seconds, used for NIP-40 expiry and `firstSeenAt`. Default wall clock. */
+  now?: (() => number) | undefined;
 };
 
 /**
@@ -53,21 +60,26 @@ export type IndexedDbEventStoreOptions = {
  *
  * `open` loads every tombstone and address row into memory. Fine at 10^4 events; tens of MB at 10^5
  * addressables.
+ *
+ * Rows read back from IndexedDB are not re-verified: the database is trusted local state, and its
+ * integrity follows the browser profile's storage guarantees.
  */
 export class IndexedDbEventStore implements EventStore {
   readonly #dbName: string;
+  readonly #now: () => number;
   #db: IDBDatabaseLike | undefined;
   /** Shared so concurrent open()/first-use calls cannot open a second connection. */
   #opening: Promise<void> | undefined;
   /** Set when this connection closed to unblock a newer-version open; ops then fail fast. */
   #yielded = false;
   readonly #deletion = new DeletionState();
-  #replaceable = new Map<string, string>();
+  readonly #replaceable = new Map<string, string>();
   /** Serializes writes so abort restore cannot roll back a committed sibling tx. */
   readonly #writeQueue = new SerialQueue();
 
   constructor(opts: IndexedDbEventStoreOptions = {}) {
     this.#dbName = opts.dbName ?? "@qntx/nostr";
+    this.#now = opts.now ?? nowSeconds;
   }
 
   static isAvailable(): boolean {
@@ -134,7 +146,7 @@ export class IndexedDbEventStore implements EventStore {
     this.#deletion.clear();
     this.#replaceable.clear();
     const tombs = await reqOf<unknown[]>(tx.objectStore(TOMBSTONES).getAll());
-    this.#deletion.absorb(tombstonesToPlan(tombs ?? []));
+    loadTombstones(tombs ?? [], this.#deletion);
     await walkCursor(tx.objectStore(ADDRESSES), undefined, "next", (cursor) => {
       // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- address cursor values are the stored AddressRow rows
       const row = cursor.value as AddressRow;
@@ -161,7 +173,8 @@ export class IndexedDbEventStore implements EventStore {
   }
 
   async #putManyLocked(events: ReadonlyArray<Event>): Promise<PutResult[]> {
-    return this.#withWriteTx(WRITE_STORES, async (tx) => this.#putAllInTx(tx, events));
+    const now = this.#now();
+    return this.#withWriteTx(WRITE_STORES, async (tx) => this.#putAllInTx(tx, events, now));
   }
 
   /**
@@ -192,7 +205,6 @@ export class IndexedDbEventStore implements EventStore {
         return error;
       }
     })();
-    const cache = this.#snapshotCaches();
     try {
       const result = await fn(tx);
       const txErr = await txOutcome;
@@ -201,19 +213,37 @@ export class IndexedDbEventStore implements EventStore {
       }
       return result;
     } catch (error) {
-      this.#restoreCaches(cache);
       try {
         tx.abort();
       } catch {
         // already aborted or complete
       }
       await txOutcome;
+      // Copying the read-side mirrors for every write is O(mirror size).
+      // Rebuild them from the rolled-back rows only on the rare failure path.
+      // If that reload fails, drop the connection so the next operation reopens
+      // and constructs a consistent mirror.
+      try {
+        await this.#loadCaches(db);
+      } catch {
+        this.#db = undefined;
+        try {
+          db.close();
+        } catch {
+          // ignore close failures while preserving the original error
+        }
+      }
       throw toStorageError(error);
     }
   }
 
   /** Sequential awaits so the tx stays alive between events. */
-  async #putAllInTx(tx: IDBTransactionLike, batch: ReadonlyArray<Event>): Promise<PutResult[]> {
+  async #putAllInTx(
+    tx: IDBTransactionLike,
+    batch: ReadonlyArray<Event>,
+    now: number,
+  ): Promise<PutResult[]> {
+    await this.#purgeExpired(tx, now);
     const eventsStore = tx.objectStore(EVENTS);
     const addressesStore = tx.objectStore(ADDRESSES);
     const results: PutResult[] = [];
@@ -266,11 +296,17 @@ export class IndexedDbEventStore implements EventStore {
           }
         }
       }
-      const d = decidePut(event, {
-        deletion: this.#deletion,
-        getById: (id) => byId.get(id),
-        getReplaceable: (address) => addrRows.get(address),
-      });
+      const d = decidePut(
+        event,
+        {
+          isDeleted: (id) => this.#deletion.ids.has(id),
+          isPending: (id, pubkey) => this.#deletion.pending.has(id, pubkey),
+          coordinateUntil: (address) => this.#deletion.coordinates.get(address),
+          getById: (id) => byId.get(id),
+          getReplaceable: (address) => addrRows.get(address),
+        },
+        now,
+      );
       // Await row deletes in this loop so the next events.get runs in the IDB
       // request continuation. `await` of a no-request promise auto-commits the tx.
       if (d.action === "delete") {
@@ -289,45 +325,11 @@ export class IndexedDbEventStore implements EventStore {
             replaceable: this.#replaceable,
           },
           d,
+          now,
         ),
       );
     }
     return results;
-  }
-
-  #snapshotCaches(): {
-    replaceable: Map<string, string>;
-    ids: Set<string>;
-    pending: Map<string, string>;
-    coordinates: Map<string, number>;
-  } {
-    return {
-      replaceable: new Map(this.#replaceable),
-      ids: new Set(this.#deletion.ids),
-      pending: new Map(this.#deletion.pending),
-      coordinates: new Map(this.#deletion.coordinates),
-    };
-  }
-
-  #restoreCaches(snap: {
-    replaceable: Map<string, string>;
-    ids: Set<string>;
-    pending: Map<string, string>;
-    coordinates: Map<string, number>;
-  }): void {
-    this.#replaceable = snap.replaceable;
-    this.#deletion.ids.clear();
-    for (const id of snap.ids) {
-      this.#deletion.ids.add(id);
-    }
-    this.#deletion.pending.clear();
-    for (const [k, v] of snap.pending) {
-      this.#deletion.pending.set(k, v);
-    }
-    this.#deletion.coordinates.clear();
-    for (const [k, v] of snap.coordinates) {
-      this.#deletion.coordinates.set(k, v);
-    }
   }
 
   async get(id: string): Promise<Event | undefined> {
@@ -340,21 +342,29 @@ export class IndexedDbEventStore implements EventStore {
     const done = txDone(tx);
     const event = await reqOf<Event | undefined>(tx.objectStore(EVENTS).get(key));
     await done;
-    return event;
+    return event !== undefined && isExpired(event, this.#now()) ? undefined : event;
   }
 
   async firstSeenAt(id: string): Promise<number | undefined> {
     const db = await this.#ensure();
-    const tx = db.transaction(FIRST_SEEN, "readonly");
+    const tx = db.transaction([FIRST_SEEN, EXPIRATIONS], "readonly");
     const done = txDone(tx);
-    const row = await reqOf<FirstSeenRow | undefined>(
-      tx.objectStore(FIRST_SEEN).get(id.toLowerCase()),
-    );
+    const key = id.toLowerCase();
+    const [row, expiration] = await Promise.all([
+      reqOf<FirstSeenRow | undefined>(tx.objectStore(FIRST_SEEN).get(key)),
+      reqOf<ExpirationRow | undefined>(tx.objectStore(EXPIRATIONS).get(key)),
+    ]);
     await done;
+    if (expiration !== undefined && expiration.at <= this.#now()) {
+      return undefined;
+    }
     return row?.at;
   }
 
   async query(filters: ReadonlyArray<Filter>): Promise<Event[]> {
+    for (const filter of filters) {
+      admitFilter(filter);
+    }
     const canonical = filters.map(canonicalizeFilter);
     const db = await this.#ensure();
     const tx = db.transaction([EVENTS, TAG_REFS], "readonly");
@@ -377,6 +387,9 @@ export class IndexedDbEventStore implements EventStore {
   }
 
   async count(filters: ReadonlyArray<Filter>): Promise<number> {
+    for (const filter of filters) {
+      admitFilter(filter);
+    }
     const canonical = filters.map(canonicalizeFilter);
     const db = await this.#ensure();
     const tx = db.transaction([EVENTS, TAG_REFS], "readonly");
@@ -397,6 +410,7 @@ export class IndexedDbEventStore implements EventStore {
   }
 
   async negentropyItems(filter: Filter): Promise<NegentropyItem[]> {
+    admitFilter(filter);
     const canonical = canonicalizeFilter(filter);
     const db = await this.#ensure();
     const tx = db.transaction([EVENTS, TAG_REFS], "readonly");
@@ -411,7 +425,10 @@ export class IndexedDbEventStore implements EventStore {
     return items;
   }
 
-  #acceptHit(filter: Filter, event: Event): boolean {
+  #acceptHit(filter: Filter, event: Event, now: number): boolean {
+    if (isExpired(event, now)) {
+      return false;
+    }
     if (this.#deletion.ids.has(event.id)) {
       return false;
     }
@@ -436,7 +453,8 @@ export class IndexedDbEventStore implements EventStore {
     filter: Filter,
     take: (event: Event) => boolean,
   ): Promise<void> {
-    return scanFilter(tx, filter, (event) => this.#acceptHit(filter, event), take);
+    const now = this.#now();
+    return scanFilter(tx, filter, (event) => this.#acceptHit(filter, event, now), take);
   }
 
   async getOutboxBound(pubkey: string, kind: number): Promise<OutboxBound | undefined> {
@@ -476,7 +494,9 @@ export class IndexedDbEventStore implements EventStore {
   }
 
   async #removeLocked(ids: ReadonlyArray<string>): Promise<number> {
+    const now = this.#now();
     return this.#withWriteTx(WRITE_STORES, async (tx) => {
+      await this.#purgeExpired(tx, now);
       const tombstones = tx.objectStore(TOMBSTONES);
       let n = 0;
       for (const raw of ids) {
@@ -485,9 +505,10 @@ export class IndexedDbEventStore implements EventStore {
           n += 1;
         }
         tombstones.put({ key: `id:${id}`, type: "id" } satisfies Tombstone);
-        tombstones.delete(`pending:${id}`);
+        for (const pubkey of this.#deletion.consumePending(id)) {
+          tombstones.delete(pendingTombstoneKey(id, pubkey));
+        }
         this.#deletion.ids.add(id);
-        this.#deletion.pending.delete(id);
       }
       return n;
     });
@@ -513,6 +534,25 @@ export class IndexedDbEventStore implements EventStore {
     this.#db = undefined;
   }
 
+  /** Collect due expiration rows, then physically delete their events inside this write tx. */
+  async #purgeExpired(tx: IDBTransactionLike, now: number): Promise<void> {
+    const due: string[] = [];
+    await walkCursor(
+      tx.objectStore(EXPIRATIONS).index("at"),
+      upperBoundRange(now),
+      "next",
+      (cursor) => {
+        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- expiration rows are written by insertStoredEvent
+        const row = cursor.value as ExpirationRow;
+        due.push(row.id);
+        return false;
+      },
+    );
+    for (const id of due) {
+      await this.#deleteEventRows(tx, id);
+    }
+  }
+
   async #deleteEventRows(tx: IDBTransactionLike, id: string): Promise<boolean> {
     const events = tx.objectStore(EVENTS);
     const event = await reqOf<Event | undefined>(events.get(id));
@@ -532,6 +572,7 @@ export class IndexedDbEventStore implements EventStore {
   }
 
   async #deriveOutboxBound(pubkey: string, kind: number): Promise<OutboxBound | undefined> {
+    const now = this.#now();
     const db = await this.#ensure();
     const pk = pubkey.toLowerCase();
     const tx = db.transaction(EVENTS, "readonly");
@@ -548,7 +589,7 @@ export class IndexedDbEventStore implements EventStore {
       walkCursor(index, range, direction, (cursor) => {
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- index cursor values are stored Event rows
         const event = cursor.value as Event;
-        if (!this.#acceptHit(filter, event)) {
+        if (!this.#acceptHit(filter, event, now)) {
           return false;
         }
         assign(event.created_at);

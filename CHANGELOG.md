@@ -19,6 +19,19 @@ A `vX.Y.Z` tag runs `publish-npm.yml` (publishing `packages/nostr`, `packages/no
 - `getToken`/`validateAuthEvent` (TS NIP-98) no longer accept arbitrary objects as the `payload`: anything that was not a string or `Uint8Array` — notably an `ArrayBuffer` or `Blob` — was hashed as `JSON.stringify(payload)`, so binary request bodies silently hashed as `"{}"` and a token could validate against a body it was never bound to. The payload is now `string | Uint8Array` (strings hash as UTF-8, bytes as-is) and anything else throws `TypeError`.
 - nk-core NIP-47: `PayInvoiceParams`/`MakeInvoiceParams` `metadata` was spliced into the request JSON verbatim, so a metadata string like `{},"invoice":"lnbc1evil"` injected a duplicate `invoice` key — a last-duplicate-wins parser (JS `JSON.parse`) would pay the attacker's invoice. The fields now take the new `nips::nip47::Metadata` type, which can only be built by `Metadata::parse` validating and canonicalizing a JSON object (unique member names at every depth, member order preserved, strings re-escaped, wire-profile numbers).
 - nk-core: duplicate object-key detection in the strict wire-JSON parser (`Event`, `UnsignedEvent`, `Filter`, `COUNT` and relay-message decoding) was quadratic in the number of object members — a sub-1MiB relay frame with tens of thousands of keys took seconds to reject. Detection is now linear-log (`BTreeSet`), and the duplicate-key error no longer echoes the key text.
+- Every TS event store and nk-store backend now honours NIP-40 expiration: expired events are
+  refused without deletion/replacement side effects, never surface in reads, and are physically
+  purged at the start of write batches. This is the store-layer privacy enforcement needed by
+  NIP-17 disappearing messages; relay-layer delivery remains outside store scope, and deletion
+  tombstones outlive an expired deletion event.
+
+- NIP-09 pending deletion entries are now keyed by `(target id, deleter pubkey)` and bounded at
+  `MAX_PENDING_DELETIONS` (100,000) with fair-share victim selection in every TS and nk-store
+  backend. A third party's deletion of an unseen id no longer covers the target author's later
+  event, and a flooding deleter evicts its own oldest entries before small accounts. SQLite stores
+  move to schema version 4 with a persistent `pending_deletions` table; IndexedDB stores move to
+  version 7 and replay pending entries in insertion order. `MemoryIndexOptions.maxTombstones` and
+  `ReactiveEventStoreOptions.maxTombstones` now trim id and coordinate tombstones only.
 
 ### Changed
 
@@ -34,6 +47,54 @@ A `vX.Y.Z` tag runs `publish-npm.yml` (publishing `packages/nostr`, `packages/no
 - **BREAKING (ts):** the NIP-98 `payload` option of `getToken`/`validateAuthEvent` is now typed `string | Uint8Array`; callers convert `ArrayBuffer`/`Blob`/objects explicitly (`new Uint8Array(await req.arrayBuffer())`, `JSON.stringify(obj)`).
 - **BREAKING (both):** `getFilterLimit` (TS) and `Filter::limit_bound` (nk-core) no longer treat an addressable kind without `#d` as one event per author: an author can publish any number of addressable events of one kind (one per `d` value), so such a filter is unbounded. The kind bound is now |authors| × (R + A × |#d|) over distinct replaceable (R) and addressable (A) kinds, applies only when `kinds` and `authors` are both present, every kind is replaceable or addressable, and `#d` is present whenever a kind is addressable; with only replaceable kinds `#d` no longer multiplies the bound.
 - **BREAKING (both):** `isRegularKind` (TS) and `Kind::is_regular` (nk-core) now return `true` for kinds 40000–65535. `classifyKind`/`Kind::class()` is the single decision point — replaceable 0, 3, 10000–19999; ephemeral 20000–29999; addressable 30000–39999; everything else is stored like a regular event — and every `is_*` predicate derives from it. Previously the predicates disagreed with the classification for kinds 40000+.
+- **BREAKING:** TS `PutResult` gains `"expired"`. `MemoryEventStore`, `IndexedDbEventStore`,
+  `SqliteEventStore.open`, `MemoryIndex` and `ReactiveEventStore` accept a `now?: () => number`
+  store clock (defaulting to wall-clock seconds); the same clock governs expiry and stamps
+  `firstSeenAt`.
+
+- **BREAKING:** the TS store conformance harness case signature is now
+  `run(open: (options: { now: () => number }) => Promise<EventStore>)` so each case owns its
+  injected clock and backend lifetime.
+
+- **BREAKING (nk-store):** `PutOutcome` gains `Expired`; `MemoryStore` and `SqliteStore` honour NIP-40 expiration, expose `with_clock`, filter expired events from reads, and physically purge them at the start of write batches. The v4 SQLite DDL gains the nullable `events.expiration` column and partial index.
+
+- **BREAKING:** SQLite stores now refuse `user_version` values newer than schema version 4
+  before any write (`nk-store` returns `Error::UnsupportedSchema { found, supported }`; TS throws
+  `StorageError` code `"unsupported-schema"`). IndexedDB version errors map to the same TS error
+  code. Older SQLite schemas and older IndexedDB databases remain cache data and are dropped and
+  recreated empty.
+
+- **BREAKING:** `EventStore.query`, `count` and `negentropyItems` in the TS `MemoryEventStore`,
+  `IndexedDbEventStore` and `SqliteEventStore` — and `query`, `count` and `negentropy_items` in
+  nk-store's `MemoryStore` and `SqliteStore` — now refuse a filter whose IN-list chunks compile to
+  more than `MAX_FILTER_PLANS` (1024) SQL statements, before any backend operation. Such filters
+  previously executed an unbounded cartesian product of chunked statements. TS throws `StorageError`
+  with the new `readonly code: StorageErrorCode` set to `"filter-too-complex"` (`StorageErrorCode`
+  is exported from `@qntx/nostr/storage`; existing errors default to `"backend"`); nk-store returns
+  the new `Error::FilterTooComplex { plans, max }` variant.
+
+### Fixed
+
+- nk-store's `PutOutcome::Deleted` documentation now states that a valid deletion event is itself
+  stored (NIP-09 expects deletion requests to remain publishable), matching the TS `PutResult`
+  documentation. This corrects the docs only; store behaviour is unchanged.
+
+- `EventStore.query`, `count` and `negentropyItems` in the TS stores — and `query`, `count` and
+  `negentropy_items` in nk-store — now treat `limit: 0` or an empty inclusive `since`/`until`
+  window as matching nothing before index or SQL planning. nk-store's `MemoryStore` previously
+  panicked on `since > until`; TS `IndexedDbEventStore` previously threw an IndexedDB `DataError`
+  for a `since` beyond `Number.MAX_SAFE_INTEGER` with no `until`.
+
+- nk-store `MemoryStore::put` now resolves NIP-09 `a`-tag deletion targets through the
+  replaceable-address index instead of scanning every stored event once per tag, and the Rust/TS
+  SQLite deletion lookups deduplicate `a` tags in linear time. Deletion cost no longer grows with
+  the number of unrelated stored events.
+
+- nk-store `SqliteStore::negentropy_items` now merges every compiled SQL plan newest-first and
+  deduplicates before applying the filter `limit`. A filter whose IN lists compile to multiple
+  statements (for example more than 500 authors) previously kept the newest rows of the first
+  statement and could drop newer rows from later statements; it now returns the same newest rows as
+  `query`.
 
 ## [0.18.0] - 2026-11-28
 

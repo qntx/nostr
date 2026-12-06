@@ -6,6 +6,36 @@ import { coordinateRemovals, planDeletion } from "./deletion.ts";
 import type { DeletionPlan, DeletionState } from "./deletion.ts";
 import type { PutResult } from "./types.ts";
 
+const MAX_EXPIRATION = 9_007_199_254_740_991;
+
+/**
+ * NIP-40 expiration from the first `expiration` tag that has a value. The value must be ASCII
+ * digits and at most 2^53-1; malformed or out-of-range values mean no expiration.
+ */
+export function eventExpiration(event: Event): number | undefined {
+  for (const tag of event.tags) {
+    if (tag[0] !== "expiration") {
+      continue;
+    }
+    const { 1: value } = tag;
+    if (value === undefined) {
+      continue;
+    }
+    if (!/^[0-9]+$/.test(value)) {
+      return undefined;
+    }
+    const parsed = Number(value);
+    return parsed <= MAX_EXPIRATION ? parsed : undefined;
+  }
+  return undefined;
+}
+
+/** Expiry is inclusive: an event is expired when its expiration is `<= now` unix seconds. */
+export function isExpired(event: Event, now: number): boolean {
+  const expiration = eventExpiration(event);
+  return expiration !== undefined && expiration <= now;
+}
+
 export function outboxBoundKey(pubkey: string, kind: number): string {
   return `${pubkey.toLowerCase()}:${kind}`;
 }
@@ -13,7 +43,7 @@ export function outboxBoundKey(pubkey: string, kind: number): string {
 export type PutDecision =
   | {
       readonly action: "skip";
-      readonly result: "duplicate" | "ephemeral" | "rejected" | "invalid";
+      readonly result: "duplicate" | "ephemeral" | "rejected" | "invalid" | "expired";
       readonly event: Event;
     }
   | { readonly action: "tombstone"; readonly result: "duplicate"; readonly event: Event }
@@ -33,7 +63,12 @@ export type PutDecision =
     };
 
 export type PutLookup = {
-  deletion: DeletionState;
+  /** True when an id tombstone already covers this id. */
+  isDeleted: (id: string) => boolean;
+  /** True when this exact `(target id, deleter pubkey)` pending entry exists. */
+  isPending: (id: string, pubkey: string) => boolean;
+  /** Maximum coordinate tombstone timestamp for a canonical event address. */
+  coordinateUntil: (address: string) => number | undefined;
   getById: (
     id: string,
   ) => Pick<Event, "id" | "pubkey" | "kind" | "created_at" | "tags"> | undefined;
@@ -47,14 +82,35 @@ export type PutLookup = {
   ) => (Pick<Event, "id" | "created_at"> & { evicted?: boolean }) | undefined;
 };
 
-export function decidePut(raw: Event, lookup: PutLookup): PutDecision {
+function covers(event: Event, lookup: PutLookup): boolean {
+  if (lookup.isDeleted(event.id)) {
+    return true;
+  }
+  if (event.kind === Kind.EventDeletion) {
+    return false;
+  }
+  if (lookup.isPending(event.id, event.pubkey)) {
+    return true;
+  }
+  const address = eventAddress(event);
+  if (address === undefined) {
+    return false;
+  }
+  const until = lookup.coordinateUntil(address);
+  return until !== undefined && event.created_at <= until;
+}
+
+export function decidePut(raw: Event, lookup: PutLookup, now: number): PutDecision {
   // Canonical-input precondition: non-canonical events are never indexed. An
   // already-verified event has necessarily passed validateSignedEvent.
   if (!isMarkedVerified(raw) && !validateSignedEvent(raw)) {
     return { action: "skip", result: "invalid", event: raw };
   }
   const event = raw;
-  if (lookup.deletion.ids.has(event.id) || lookup.getById(event.id)) {
+  if (isExpired(event, now)) {
+    return { action: "skip", result: "expired", event };
+  }
+  if (lookup.isDeleted(event.id) || lookup.getById(event.id)) {
     return { action: "skip", result: "duplicate", event };
   }
   if (event.kind === Kind.EventDeletion) {
@@ -62,7 +118,7 @@ export function decidePut(raw: Event, lookup: PutLookup): PutDecision {
     const coordIds = coordinateRemovals(plan.coordinates, lookup.getReplaceable);
     return { action: "delete", result: "deleted", event, plan, coordIds };
   }
-  if (lookup.deletion.covers(event)) {
+  if (covers(event, lookup)) {
     return { action: "tombstone", result: "duplicate", event };
   }
   if (isEphemeralKind(event.kind)) {
@@ -97,17 +153,18 @@ export function applyPutMemory(
   }
   if (d.action === "tombstone") {
     s.deletion.ids.add(d.event.id);
-    s.deletion.pending.delete(d.event.id);
+    s.deletion.consumePending(d.event.id);
     return "duplicate";
   }
   if (d.action === "delete") {
-    s.deletion.pending.delete(d.event.id);
+    s.deletion.consumePending(d.event.id);
     s.deletion.absorb(d.plan);
     for (const id of d.plan.removeIds) {
       s.indexRemove(id);
     }
     for (const id of d.coordIds) {
       s.deletion.ids.add(id);
+      s.deletion.consumePending(id);
       s.indexRemove(id);
     }
     s.indexInsert(d.event);
@@ -116,6 +173,7 @@ export function applyPutMemory(
   if (d.replaceId !== undefined) {
     s.indexRemove(d.replaceId);
   }
+  s.deletion.consumePending(d.event.id);
   s.indexInsert(d.event);
   return d.result;
 }

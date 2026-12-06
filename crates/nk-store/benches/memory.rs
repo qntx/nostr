@@ -11,7 +11,7 @@
 
 use std::hint::black_box;
 
-use criterion::{Criterion, criterion_group, criterion_main};
+use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
 use nk_core::rand_core::{TryCryptoRng, TryRng};
 use nk_core::{
     Event, EventBuilder, Filter, Keys, Kind, SecretKey, SingleLetterTag, Tag, Timestamp,
@@ -126,5 +126,44 @@ fn query_since_limit(c: &mut Criterion) {
     });
 }
 
-criterion_group!(benches, query_authors_kinds, query_tag, query_since_limit);
+fn coordinate_deletion(c: &mut Criterion) {
+    let store = store();
+    let author = key(3);
+    let mut sequence = 0u64;
+    c.bench_function("memory/coordinate_deletion", |b| {
+        b.iter_batched(
+            || {
+                sequence += 1;
+                let tags: Vec<_> = (0..4_000u32)
+                    .map(|i| {
+                        Tag::address(
+                            &nk_core::Coordinate::new(
+                                Kind::new(30_023),
+                                author.public_key(),
+                                format!("d{i}"),
+                            ),
+                            None,
+                        )
+                    })
+                    .collect();
+                let unsigned = EventBuilder::new(Kind::EVENT_DELETION, "")
+                    .tags(tags)
+                    .build_at(author.public_key(), Timestamp::from_secs(50_000 + sequence));
+                author
+                    .sign_event(unsigned, &mut BenchRng(sequence))
+                    .unwrap()
+            },
+            |deletion| store.put(black_box(&deletion)).unwrap(),
+            BatchSize::SmallInput,
+        );
+    });
+}
+
+criterion_group!(
+    benches,
+    query_authors_kinds,
+    query_tag,
+    query_since_limit,
+    coordinate_deletion
+);
 criterion_main!(benches);

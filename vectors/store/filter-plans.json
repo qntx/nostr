@@ -1,0 +1,338 @@
+{
+  "schema": 1,
+  "capability": "store.filter-plans",
+  "source": {
+    "kind": "generated",
+    "generator": "@qntx/nostr",
+    "version": "0.18.0"
+  },
+  "cases": [
+    {
+      "name": "no lists",
+      "fields": [],
+      "plans": 1,
+      "refused": false
+    },
+    {
+      "name": "one list of 500",
+      "fields": [
+        {
+          "field": "authors",
+          "size": 500
+        }
+      ],
+      "plans": 1,
+      "refused": false
+    },
+    {
+      "name": "one list of 501",
+      "fields": [
+        {
+          "field": "authors",
+          "size": 501
+        }
+      ],
+      "plans": 2,
+      "refused": false
+    },
+    {
+      "name": "one list of 1001",
+      "fields": [
+        {
+          "field": "authors",
+          "size": 1001
+        }
+      ],
+      "plans": 3,
+      "refused": false
+    },
+    {
+      "name": "ten lists of 501",
+      "fields": [
+        {
+          "field": "ids",
+          "size": 501
+        },
+        {
+          "field": "authors",
+          "size": 501
+        },
+        {
+          "field": "kinds",
+          "size": 501
+        },
+        {
+          "field": "#a",
+          "size": 501
+        },
+        {
+          "field": "#b",
+          "size": 501
+        },
+        {
+          "field": "#c",
+          "size": 501
+        },
+        {
+          "field": "#d",
+          "size": 501
+        },
+        {
+          "field": "#e",
+          "size": 501
+        },
+        {
+          "field": "#f",
+          "size": 501
+        },
+        {
+          "field": "#g",
+          "size": 501
+        }
+      ],
+      "plans": 1024,
+      "refused": false
+    },
+    {
+      "name": "eleven lists of 501",
+      "fields": [
+        {
+          "field": "ids",
+          "size": 501
+        },
+        {
+          "field": "authors",
+          "size": 501
+        },
+        {
+          "field": "kinds",
+          "size": 501
+        },
+        {
+          "field": "#a",
+          "size": 501
+        },
+        {
+          "field": "#b",
+          "size": 501
+        },
+        {
+          "field": "#c",
+          "size": 501
+        },
+        {
+          "field": "#d",
+          "size": 501
+        },
+        {
+          "field": "#e",
+          "size": 501
+        },
+        {
+          "field": "#f",
+          "size": 501
+        },
+        {
+          "field": "#g",
+          "size": 501
+        },
+        {
+          "field": "#h",
+          "size": 501
+        }
+      ],
+      "plans": 2048,
+      "refused": true
+    },
+    {
+      "name": "two lists of 16000",
+      "fields": [
+        {
+          "field": "ids",
+          "size": 16000
+        },
+        {
+          "field": "authors",
+          "size": 16000
+        }
+      ],
+      "plans": 1024,
+      "refused": false
+    },
+    {
+      "name": "forty-two lists of 1001 saturate",
+      "fields": [
+        {
+          "field": "ids",
+          "size": 1001
+        },
+        {
+          "field": "authors",
+          "size": 1001
+        },
+        {
+          "field": "kinds",
+          "size": 1001
+        },
+        {
+          "field": "#a",
+          "size": 1001
+        },
+        {
+          "field": "#b",
+          "size": 1001
+        },
+        {
+          "field": "#c",
+          "size": 1001
+        },
+        {
+          "field": "#d",
+          "size": 1001
+        },
+        {
+          "field": "#e",
+          "size": 1001
+        },
+        {
+          "field": "#f",
+          "size": 1001
+        },
+        {
+          "field": "#g",
+          "size": 1001
+        },
+        {
+          "field": "#h",
+          "size": 1001
+        },
+        {
+          "field": "#i",
+          "size": 1001
+        },
+        {
+          "field": "#j",
+          "size": 1001
+        },
+        {
+          "field": "#k",
+          "size": 1001
+        },
+        {
+          "field": "#l",
+          "size": 1001
+        },
+        {
+          "field": "#m",
+          "size": 1001
+        },
+        {
+          "field": "#n",
+          "size": 1001
+        },
+        {
+          "field": "#o",
+          "size": 1001
+        },
+        {
+          "field": "#p",
+          "size": 1001
+        },
+        {
+          "field": "#q",
+          "size": 1001
+        },
+        {
+          "field": "#r",
+          "size": 1001
+        },
+        {
+          "field": "#s",
+          "size": 1001
+        },
+        {
+          "field": "#t",
+          "size": 1001
+        },
+        {
+          "field": "#u",
+          "size": 1001
+        },
+        {
+          "field": "#v",
+          "size": 1001
+        },
+        {
+          "field": "#w",
+          "size": 1001
+        },
+        {
+          "field": "#x",
+          "size": 1001
+        },
+        {
+          "field": "#y",
+          "size": 1001
+        },
+        {
+          "field": "#z",
+          "size": 1001
+        },
+        {
+          "field": "#A",
+          "size": 1001
+        },
+        {
+          "field": "#B",
+          "size": 1001
+        },
+        {
+          "field": "#C",
+          "size": 1001
+        },
+        {
+          "field": "#D",
+          "size": 1001
+        },
+        {
+          "field": "#E",
+          "size": 1001
+        },
+        {
+          "field": "#F",
+          "size": 1001
+        },
+        {
+          "field": "#G",
+          "size": 1001
+        },
+        {
+          "field": "#H",
+          "size": 1001
+        },
+        {
+          "field": "#I",
+          "size": 1001
+        },
+        {
+          "field": "#J",
+          "size": 1001
+        },
+        {
+          "field": "#K",
+          "size": 1001
+        },
+        {
+          "field": "#L",
+          "size": 1001
+        },
+        {
+          "field": "#M",
+          "size": 1001
+        }
+      ],
+      "plans": "saturated",
+      "refused": true
+    }
+  ]
+}

@@ -4,9 +4,12 @@ import { compareEventsDesc, itemCompare, sortEvents } from "../core/event.ts";
 import type { Filter } from "../core/filter.ts";
 import { canonicalizeFilter, filterTagConditions, matchFilter } from "../core/filter.ts";
 import { eventAddress, formatEventAddress, parseEventAddressInput } from "../core/tag.ts";
+import { nowSeconds } from "../core/util.ts";
 import { DeletionState } from "./deletion.ts";
-import { applyPutMemory, decidePut, outboxBoundKey } from "./put.ts";
+import { IndexedHeap } from "./indexed-heap.ts";
+import { applyPutMemory, decidePut, eventExpiration, outboxBoundKey } from "./put.ts";
 import type { PutLookup } from "./put.ts";
+import { matchesNothing } from "./query.ts";
 import { SortedEvents } from "./sorted-events.ts";
 import type { EventCursor } from "./sorted-events.ts";
 import type { NegentropyItem, OutboxBound, PutResult } from "./types.ts";
@@ -19,9 +22,10 @@ const SINGLE_ASCII_LETTER = /^[a-zA-Z]$/;
 
 export type MemoryIndexOptions = {
   /**
-   * FIFO cap applied independently to each deletion-state collection: tombstoned event ids, pending
-   * e-tag ids, and coordinate tombstones. Default unbounded. Trade-off: once an entry is trimmed, a
-   * re-arriving old deleted event or replaceable version can be accepted again.
+   * FIFO cap applied independently to direct id tombstones and coordinate tombstones. Pending
+   * deletions are instead governed by the shared fair-share ledger bound. Default unbounded.
+   * Trade-off: once an entry is trimmed, a re-arriving old deleted event or replaceable version can
+   * be accepted again.
    */
   maxTombstones?: number | undefined;
   /**
@@ -32,6 +36,11 @@ export type MemoryIndexOptions = {
    * evicted version can be accepted again — the same trade-off as deletion tombstones.
    */
   maxWatermarks?: number | undefined;
+  /**
+   * Store clock in unix seconds, used for NIP-40 expiry decisions and the purge at the start of
+   * write batches. Default wall-clock seconds.
+   */
+  now?: (() => number) | undefined;
   /** Fires after every physical index insert (accept, replace, deletion event). */
   onInsert?: ((event: Event) => void) | undefined;
   /** Fires after every physical index remove (replace, delete, evict, remove, clear). */
@@ -39,9 +48,12 @@ export type MemoryIndexOptions = {
 };
 
 /**
- * Synchronous in-memory event index with NIP-01 replaceable / addressable / ephemeral handling and
- * NIP-09 deletion (kind 5) application. Shared by {@link MemoryEventStore} (async facade) and
- * `ReactiveEventStore`.
+ * Synchronous in-memory event index with NIP-01 replaceable / addressable / ephemeral handling,
+ * NIP-09 deletion (kind 5) application, and NIP-40 expiry. Expired events are refused without side
+ * effects, hidden from reads before limits, and physically purged through the normal remove path at
+ * the start of each write batch. Tombstones produced by a deletion outlive the deletion event's own
+ * expiry; relay-layer delivery of expired events is out of scope because the store is the policy
+ * point.
  */
 export class MemoryIndex {
   readonly #byId = new Map<string, Event>();
@@ -57,6 +69,9 @@ export class MemoryIndex {
   readonly #watermarkIds = new Map<string, string>();
   readonly #deletion = new DeletionState();
   readonly #outboxBounds = new Map<string, OutboxBound>();
+  readonly #expirations = new Map<string, number>();
+  readonly #expiryHeap = new IndexedHeap<string, number>((a, b) => b - a);
+  readonly #now: () => number;
   readonly #maxTombstones: number | undefined;
   readonly #maxWatermarks: number;
   readonly #onInsert: ((event: Event) => void) | undefined;
@@ -65,13 +80,33 @@ export class MemoryIndex {
   constructor(opts?: MemoryIndexOptions) {
     this.#maxTombstones = opts?.maxTombstones;
     this.#maxWatermarks = opts?.maxWatermarks ?? 0;
+    this.#now = opts?.now ?? nowSeconds;
     this.#onInsert = opts?.onInsert;
     this.#onRemove = opts?.onRemove;
   }
 
   put(raw: Event): PutResult {
+    const now = this.#now();
+    this.#purgeExpired(now);
+    return this.#putOne(raw, now);
+  }
+
+  /** Sequential `put` in input order. */
+  putMany(events: ReadonlyArray<Event>): PutResult[] {
+    const now = this.#now();
+    this.#purgeExpired(now);
+    const results: PutResult[] = [];
+    for (const event of events) {
+      results.push(this.#putOne(event, now));
+    }
+    return results;
+  }
+
+  #putOne(raw: Event, now: number): PutResult {
     const lookup: PutLookup = {
-      deletion: this.#deletion,
+      isDeleted: (id) => this.#deletion.ids.has(id),
+      isPending: (id, pubkey) => this.#deletion.pending.has(id, pubkey),
+      coordinateUntil: (address) => this.#deletion.coordinates.get(address),
       getById: (id) => this.#byId.get(id),
       getReplaceable: (addr) => {
         const id = this.#replaceable.get(addr);
@@ -83,7 +118,7 @@ export class MemoryIndex {
         return watermark === undefined ? undefined : { ...watermark, evicted: true };
       },
     };
-    const decision = decidePut(raw, lookup);
+    const decision = decidePut(raw, lookup, now);
     if (decision.action === "delete") {
       // Pending e-tag targets and coordinate tombstones never reach
       // indexRemove — drop their watermarks here.
@@ -106,21 +141,13 @@ export class MemoryIndex {
     return result;
   }
 
-  /** Sequential `put` in input order. */
-  putMany(events: ReadonlyArray<Event>): PutResult[] {
-    const results: PutResult[] = [];
-    for (const event of events) {
-      results.push(this.put(event));
-    }
-    return results;
-  }
-
   get(id: string): Event | undefined {
     const key = id.toLowerCase();
     if (this.#deletion.ids.has(key)) {
       return undefined;
     }
-    return this.#byId.get(key);
+    const event = this.#byId.get(key);
+    return event !== undefined && this.#expiredAt(event.id, this.#now()) ? undefined : event;
   }
 
   /** Current event at a `kind:pubkey:d` coordinate (replaceable or addressable). */
@@ -138,14 +165,16 @@ export class MemoryIndex {
     if (this.#deletion.ids.has(id)) {
       return undefined;
     }
-    return this.#byId.get(id);
+    const event = this.#byId.get(id);
+    return event !== undefined && this.#expiredAt(event.id, this.#now()) ? undefined : event;
   }
 
   query(filters: ReadonlyArray<Filter>): Event[] {
+    const now = this.#now();
     const seen = new Set<string>();
     const events: Event[] = [];
     for (const filter of filters.map(canonicalizeFilter)) {
-      for (const event of this.#matchedEvents(filter)) {
+      for (const event of this.#matchedEvents(filter, now)) {
         if (seen.has(event.id)) {
           continue;
         }
@@ -158,9 +187,10 @@ export class MemoryIndex {
   }
 
   count(filters: ReadonlyArray<Filter>): number {
+    const now = this.#now();
     const seen = new Set<string>();
     for (const filter of filters.map(canonicalizeFilter)) {
-      for (const event of this.#matchedEvents(filter)) {
+      for (const event of this.#matchedEvents(filter, now)) {
         seen.add(event.id);
       }
     }
@@ -168,8 +198,9 @@ export class MemoryIndex {
   }
 
   negentropyItems(filter: Filter): NegentropyItem[] {
+    const now = this.#now();
     const canonical = canonicalizeFilter(filter);
-    if (canonical.limit === 0) {
+    if (matchesNothing(canonical)) {
       return [];
     }
     const items: NegentropyItem[] = [];
@@ -182,7 +213,11 @@ export class MemoryIndex {
           continue;
         }
         seen.add(event.id);
-        if (this.#deletion.covers(event) || !matchFilter(canonical, event)) {
+        if (
+          this.#expiredAt(event.id, now) ||
+          this.#deletion.covers(event) ||
+          !matchFilter(canonical, event)
+        ) {
           continue;
         }
         items.push({ id: event.id, created_at: event.created_at });
@@ -192,7 +227,11 @@ export class MemoryIndex {
       while (cursor.value !== undefined) {
         const event = cursor.value;
         cursor.next();
-        if (this.#deletion.covers(event) || !matchFilter(canonical, event)) {
+        if (
+          this.#expiredAt(event.id, now) ||
+          this.#deletion.covers(event) ||
+          !matchFilter(canonical, event)
+        ) {
           continue;
         }
         items.push({ id: event.id, created_at: event.created_at });
@@ -216,6 +255,7 @@ export class MemoryIndex {
 
   /** Remove by id and tombstone (like a local NIP-09). Returns removed count. */
   remove(ids: ReadonlyArray<string>): number {
+    this.#purgeExpired(this.#now());
     let n = 0;
     for (const raw of ids) {
       const id = raw.toLowerCase();
@@ -223,7 +263,7 @@ export class MemoryIndex {
         n += 1;
       }
       this.#deletion.ids.add(id);
-      this.#deletion.pending.delete(id);
+      this.#deletion.consumePending(id);
     }
     this.#trimTombstones();
     return n;
@@ -313,6 +353,8 @@ export class MemoryIndex {
     this.#watermarkIds.clear();
     this.#deletion.clear();
     this.#outboxBounds.clear();
+    this.#expirations.clear();
+    this.#expiryHeap.clear();
   }
 
   get size(): number {
@@ -328,6 +370,11 @@ export class MemoryIndex {
     insertBucket(this.#byKindPubkey, `${event.kind}:${pubkey}`, event);
     for (const key of tagKeys(event)) {
       insertBucket(this.#byTag, key, event);
+    }
+    const expiration = eventExpiration(event);
+    if (expiration !== undefined) {
+      this.#expirations.set(event.id, expiration);
+      this.#expiryHeap.set(event.id, expiration);
     }
     const addr = eventAddress(event);
     if (addr !== undefined) {
@@ -346,6 +393,8 @@ export class MemoryIndex {
       return false;
     }
     this.#byId.delete(id);
+    this.#expirations.delete(id);
+    this.#expiryHeap.delete(id);
     const { pubkey } = event;
     this.#all.remove(event);
     removeBucket(this.#byPubkey, pubkey, event);
@@ -362,8 +411,8 @@ export class MemoryIndex {
     return true;
   }
 
-  #matchedEvents(filter: Filter): Event[] {
-    if (filter.limit === 0) {
+  #matchedEvents(filter: Filter, now: number): Event[] {
+    if (matchesNothing(filter)) {
       return [];
     }
     const { limit } = filter;
@@ -376,7 +425,11 @@ export class MemoryIndex {
           continue;
         }
         seen.add(event.id);
-        if (this.#deletion.covers(event) || !matchFilter(filter, event)) {
+        if (
+          this.#expiredAt(event.id, now) ||
+          this.#deletion.covers(event) ||
+          !matchFilter(filter, event)
+        ) {
           continue;
         }
         matched.push(event);
@@ -388,7 +441,11 @@ export class MemoryIndex {
     while (cursor.value !== undefined) {
       const event = cursor.value;
       cursor.next();
-      if (this.#deletion.covers(event) || !matchFilter(filter, event)) {
+      if (
+        this.#expiredAt(event.id, now) ||
+        this.#deletion.covers(event) ||
+        !matchFilter(filter, event)
+      ) {
         continue;
       }
       matched.push(event);
@@ -470,6 +527,7 @@ export class MemoryIndex {
   }
 
   #deriveOutboxBound(pubkey: string, kind: number): OutboxBound | undefined {
+    const now = this.#now();
     const bucket = this.#byKindPubkey.get(`${kind}:${pubkey.toLowerCase()}`);
     if (bucket === undefined) {
       return undefined;
@@ -481,7 +539,7 @@ export class MemoryIndex {
     while (cursor.value !== undefined) {
       const event = cursor.value;
       cursor.next();
-      if (this.#deletion.covers(event)) {
+      if (this.#expiredAt(event.id, now) || this.#deletion.covers(event)) {
         continue;
       }
       newest ??= event.created_at;
@@ -491,6 +549,26 @@ export class MemoryIndex {
       return undefined;
     }
     return { oldest, newest };
+  }
+
+  /** Inclusive expiry test backed by the insertion-time expiration index. */
+  #expiredAt(id: string, now: number): boolean {
+    return (this.#expirations.get(id) ?? Number.POSITIVE_INFINITY) <= now;
+  }
+
+  /** Physically purge events whose inclusive expiration has passed, through the normal remove path. */
+  #purgeExpired(now: number): void {
+    for (;;) {
+      const id = this.#expiryHeap.peek();
+      const at = id === undefined ? undefined : this.#expirations.get(id);
+      if (id === undefined) {
+        return;
+      }
+      if (at === undefined || at > now) {
+        return;
+      }
+      this.#indexRemove(id);
+    }
   }
 
   #setWatermark(addr: string, watermark: { id: string; created_at: number }): void {
@@ -527,9 +605,8 @@ export class MemoryIndex {
       return;
     }
     trimOldest(this.#deletion.ids, cap, (id) => {
-      this.#deletion.pending.delete(id);
+      this.#deletion.consumePending(id);
     });
-    trimOldest(this.#deletion.pending, cap);
     trimOldest(this.#deletion.coordinates, cap);
   }
 }
