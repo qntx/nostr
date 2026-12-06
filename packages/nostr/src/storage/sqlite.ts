@@ -12,6 +12,7 @@ import type { DeletionPlan } from "./deletion.ts";
 import { toStorageError } from "./error.ts";
 import { decidePut } from "./put.ts";
 import type { PutDecision, PutLookup } from "./put.ts";
+import { matchesNothing } from "./query.ts";
 import type { EventStore, NegentropyItem, OutboxBound, PutResult } from "./types.ts";
 
 /** Value bindable to a SQLite statement parameter. */
@@ -596,7 +597,7 @@ export class SqliteEventStore implements EventStore {
     filter: Filter,
     select: "*" | "id, created_at",
   ): Promise<Event[] | NegentropyItem[]> {
-    if (filter.limit === 0) {
+    if (matchesNothing(filter)) {
       return [];
     }
     const plans = compileFilter(filter);

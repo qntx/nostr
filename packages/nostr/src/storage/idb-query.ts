@@ -15,6 +15,7 @@ import type {
   IDBTransactionLike,
   TagRef,
 } from "./idb-types.ts";
+import { matchesNothing } from "./query.ts";
 
 export function prefixRange(
   prefix: ReadonlyArray<string | number>,
@@ -319,10 +320,7 @@ export async function scanFilter(
   accept: (event: Event) => boolean,
   take: (event: Event) => boolean,
 ): Promise<void> {
-  if (filter.limit === 0) {
-    return;
-  }
-  if (filter.since !== undefined && filter.until !== undefined && filter.since > filter.until) {
+  if (matchesNothing(filter)) {
     return;
   }
 

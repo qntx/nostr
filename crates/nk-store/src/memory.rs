@@ -10,7 +10,6 @@
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::ops::Bound;
 use std::sync::{Arc, RwLock};
 
 use nk_core::{Coordinate, Event, EventId, Filter, Kind, PublicKey, Timestamp};
@@ -219,22 +218,11 @@ impl MemoryStore {
     /// Candidate events for one filter: planned buckets walked in canonical
     /// order, clipped to `since`/`until`, matched, and deduplicated across
     /// buckets.
-    fn candidates(body: &Body, filter: &Filter) -> Vec<Arc<Event>> {
+    fn candidates(body: &Body, filter: &Filter, window: &policy::TimeWindow) -> Vec<Arc<Event>> {
         let mut seen: HashSet<EventId> = HashSet::new();
         let mut out: Vec<Arc<Event>> = Vec::new();
         for bucket in Self::plan(body, filter) {
-            // `Reverse` order: `until` (newest bound) sorts as the lower
-            // key; ids bound the same-timestamp edge.
-            let lo = filter
-                .get_until()
-                .map(|t| (Reverse(t), EventId::from_bytes([0; 32])));
-            let hi = filter
-                .get_since()
-                .map(|t| (Reverse(t), EventId::from_bytes([0xff; 32])));
-            let range = bucket.range((
-                lo.map_or(Bound::Unbounded, Bound::Included),
-                hi.map_or(Bound::Unbounded, Bound::Included),
-            ));
+            let range = bucket.range(window.bucket_range());
             let limit = filter
                 .get_limit()
                 .map_or(usize::MAX, |l| usize::try_from(l).unwrap_or(usize::MAX));
@@ -251,11 +239,14 @@ impl MemoryStore {
 
     /// One filter's result: planned, deduplicated, newest first, `limit`ed.
     fn matches_filter(&self, filter: &Filter) -> Vec<Arc<Event>> {
+        let Some(window) = policy::non_empty_window(filter) else {
+            return Vec::new();
+        };
         let mut out = {
             let body = read(self.body.read());
             // The `ids` list consults the id index directly.
             filter.get_ids().map_or_else(
-                || Self::candidates(&body, filter),
+                || Self::candidates(&body, filter, &window),
                 |ids| {
                     let mut found: Vec<Arc<Event>> = ids
                         .iter()

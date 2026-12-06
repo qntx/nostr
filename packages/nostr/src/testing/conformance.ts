@@ -1,3 +1,4 @@
+import type { Filter } from "../core/filter.ts";
 import { EventBuilder, Keys } from "../core/index.ts";
 import type { Event } from "../core/index.ts";
 import { nowSeconds } from "../core/util.ts";
@@ -329,6 +330,29 @@ export const eventStoreConformanceCases: ReadonlyArray<EventStoreConformanceCase
       eq(await store.negentropyItems({ kinds: [2] }), [], "no match");
       const filtered = await store.negentropyItems({ authors: [bob().publicKey] });
       eq(filtered, [{ id: c.id, created_at: 3 }], "filter");
+    },
+  },
+  {
+    name: "empty time windows and zero limits match nothing",
+    async run(store) {
+      const at0 = note(alice(), "zero", 0);
+      const at1 = note(alice(), "one", 1);
+      const at2 = note(alice(), "two", 2);
+      await store.putMany([at0, at1, at2]);
+      const assertWindow = async (label: string, filter: Filter, want: string[]): Promise<void> => {
+        eq(ids(await store.query([filter])), want, `${label} query`);
+        eq(await store.count([filter]), want.length, `${label} count`);
+        const items = await store.negentropyItems(filter);
+        eq(
+          items.map((item) => item.id),
+          want,
+          `${label} negentropy`,
+        );
+      };
+      await assertWindow("inverted window", { since: 2, until: 1 }, []);
+      await assertWindow("single-second window", { since: 1, until: 1 }, [at1.id]);
+      await assertWindow("until zero", { until: 0 }, [at0.id]);
+      await assertWindow("zero limit", { limit: 0 }, []);
     },
   },
   {

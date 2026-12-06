@@ -7,6 +7,7 @@ import { eventAddress, formatEventAddress, parseEventAddressInput } from "../cor
 import { DeletionState } from "./deletion.ts";
 import { applyPutMemory, decidePut, outboxBoundKey } from "./put.ts";
 import type { PutLookup } from "./put.ts";
+import { matchesNothing } from "./query.ts";
 import { SortedEvents } from "./sorted-events.ts";
 import type { EventCursor } from "./sorted-events.ts";
 import type { NegentropyItem, OutboxBound, PutResult } from "./types.ts";
@@ -169,7 +170,7 @@ export class MemoryIndex {
 
   negentropyItems(filter: Filter): NegentropyItem[] {
     const canonical = canonicalizeFilter(filter);
-    if (canonical.limit === 0) {
+    if (matchesNothing(canonical)) {
       return [];
     }
     const items: NegentropyItem[] = [];
@@ -363,7 +364,7 @@ export class MemoryIndex {
   }
 
   #matchedEvents(filter: Filter): Event[] {
-    if (filter.limit === 0) {
+    if (matchesNothing(filter)) {
       return [];
     }
     const { limit } = filter;

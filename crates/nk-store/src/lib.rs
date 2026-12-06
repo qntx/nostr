@@ -110,7 +110,8 @@ pub trait EventStore: Send + Sync {
 
     /// Returns the union of `filters`, deduplicated, newest first
     /// ([`Event::cmp_newest_first`]). Each filter's `limit` applies to that
-    /// filter's own result set before the merge.
+    /// filter's own result set before the merge. A filter with `limit: 0`
+    /// or `since > until` matches nothing.
     ///
     /// # Errors
     ///
@@ -125,7 +126,8 @@ pub trait EventStore: Send + Sync {
     fn count(&self, filters: &[Filter]) -> Result<usize>;
 
     /// `(created_at, id)` pairs for one filter — its `limit` keeps the
-    /// newest — sorted `created_at` then id ascending.
+    /// newest — sorted `created_at` then id ascending. `limit: 0` or
+    /// `since > until` yields an empty vector.
     ///
     /// # Errors
     ///

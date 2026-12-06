@@ -109,6 +109,19 @@ describe("IndexedDbEventStore", () => {
     }
   });
 
+  test("a since beyond the safe integer range matches nothing instead of throwing", async () => {
+    const store = new IndexedDbEventStore({ dbName: "test-safe-window" });
+    await store.open();
+    const keys = Keys.fromSecretKey(SK);
+    const event = EventBuilder.textNote("event").createdAt(1).signWithKeys(keys);
+    await store.put(event);
+    const filter = { since: Number.MAX_SAFE_INTEGER + 2 };
+    await expect(store.query([filter])).resolves.toStrictEqual([]);
+    await expect(store.count([filter])).resolves.toBe(0);
+    await expect(store.negentropyItems(filter)).resolves.toStrictEqual([]);
+    store.close();
+  });
+
   test("put query replaceable and deletion", async () => {
     expect(IndexedDbEventStore.isAvailable()).toBe(true);
     const store = new IndexedDbEventStore({ dbName: "test-nostr" });

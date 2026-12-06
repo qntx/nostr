@@ -9,6 +9,14 @@ A `vX.Y.Z` tag runs `publish-npm.yml` (publishing `packages/nostr`, `packages/no
 
 ## [Unreleased]
 
+### Fixed
+
+- `EventStore.query`, `count` and `negentropyItems` in the TS stores — and `query`, `count` and
+  `negentropy_items` in nk-store — now treat `limit: 0` or an empty inclusive `since`/`until`
+  window as matching nothing before index or SQL planning. nk-store's `MemoryStore` previously
+  panicked on `since > until`; TS `IndexedDbEventStore` previously threw an IndexedDB `DataError`
+  for a `since` beyond `Number.MAX_SAFE_INTEGER` with no `until`.
+
 ## [0.18.0] - 2026-11-28
 
 ### Added

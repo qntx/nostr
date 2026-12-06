@@ -3,10 +3,12 @@
 //! `DeletionState.covers` / `coordinateRemovals` minus the winner-watermark
 //! bookkeeping, which has no Rust consumer.
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::ops::Bound;
 use std::str::FromStr;
 
-use nk_core::{Coordinate, Event, EventId, Kind, PublicKey, Timestamp};
+use nk_core::{Coordinate, Event, EventId, Filter, Kind, PublicKey, Timestamp};
 
 use crate::PutOutcome;
 
@@ -95,6 +97,49 @@ pub(crate) fn plan_deletion(
         }
     }
     plan
+}
+
+/// A validated non-empty time window. The constructor is the only way to
+/// obtain one, so range users cannot build an inverted `BTreeMap` range.
+pub(crate) struct TimeWindow {
+    since: Option<Timestamp>,
+    until: Option<Timestamp>,
+}
+
+impl TimeWindow {
+    /// Bounds for a newest-first `(Reverse<created_at>, id)` bucket. The
+    /// id sentinels include every event sharing either boundary timestamp.
+    pub(crate) fn bucket_range(
+        &self,
+    ) -> (
+        Bound<(Reverse<Timestamp>, EventId)>,
+        Bound<(Reverse<Timestamp>, EventId)>,
+    ) {
+        let lower = self
+            .until
+            .map(|t| (Reverse(t), EventId::from_bytes([0; 32])));
+        let upper = self
+            .since
+            .map(|t| (Reverse(t), EventId::from_bytes([0xff; 32])));
+        (
+            lower.map_or(Bound::Unbounded, Bound::Included),
+            upper.map_or(Bound::Unbounded, Bound::Included),
+        )
+    }
+}
+
+/// The filter's time window when it can match at least one instant; `None`
+/// for `limit: 0` or an inverted inclusive `since`/`until` pair.
+pub(crate) fn non_empty_window(filter: &Filter) -> Option<TimeWindow> {
+    if filter.get_limit() == Some(0) {
+        return None;
+    }
+    let since = filter.get_since();
+    let until = filter.get_until();
+    if since.zip(until).is_some_and(|(since, until)| since > until) {
+        return None;
+    }
+    Some(TimeWindow { since, until })
 }
 
 /// In-memory NIP-09 tombstones, shared with the memory backend.

@@ -440,6 +440,62 @@ fn conformance(store: &impl EventStore) {
     assert_eq!(store.negentropy_items(&kind_filter(2)).ok(), Some(vec![]));
     store.clear().unwrap_or_else(|e| panic!("{e}"));
 
+    // "empty time windows and zero limits match nothing"
+    let at0 = note(&alice(), "zero", 0, vec![]);
+    let at1 = note(&alice(), "one", 1, vec![]);
+    let at2 = note(&alice(), "two", 2, vec![]);
+    store
+        .put_many(&[at0.clone(), at1.clone(), at2.clone()])
+        .unwrap_or_else(|e| panic!("{e}"));
+    for (label, filter, want) in [
+        (
+            "inverted window",
+            Filter::new()
+                .since(Timestamp::from_secs(2))
+                .until(Timestamp::from_secs(1)),
+            vec![],
+        ),
+        (
+            "single-second window",
+            Filter::new()
+                .since(Timestamp::from_secs(1))
+                .until(Timestamp::from_secs(1)),
+            vec![at1.id()],
+        ),
+        (
+            "until zero",
+            Filter::new().until(Timestamp::from_secs(0)),
+            vec![at0.id()],
+        ),
+        ("zero limit", Filter::new().limit(0), vec![]),
+    ] {
+        assert_eq!(
+            ids(&store
+                .query(&[filter.clone()])
+                .unwrap_or_else(|e| panic!("{e}"))),
+            want,
+            "{label} query",
+        );
+        assert_eq!(
+            store
+                .count(&[filter.clone()])
+                .unwrap_or_else(|e| panic!("{e}")),
+            want.len(),
+            "{label} count",
+        );
+        assert_eq!(
+            store
+                .negentropy_items(&filter)
+                .unwrap_or_else(|e| panic!("{e}"))
+                .iter()
+                .map(|item| item.id)
+                .collect::<Vec<_>>(),
+            want,
+            "{label} negentropy",
+        );
+    }
+    store.clear().unwrap_or_else(|e| panic!("{e}"));
+
     // "remove deletes by id and tombstones"
     let a = note(&alice(), "a", 1, vec![]);
     store.put(&a).unwrap_or_else(|e| panic!("{e}"));

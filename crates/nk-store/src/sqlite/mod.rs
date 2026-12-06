@@ -114,6 +114,9 @@ struct Plan {
 /// product of each field's IN-chunk arms. List fields are never empty —
 /// `Filter` rejects them at construction and on the wire.
 fn compile_filter(filter: &Filter) -> Vec<Plan> {
+    if policy::non_empty_window(filter).is_none() {
+        return Vec::new();
+    }
     let mut variants: Vec<Vec<Plan>> = Vec::new();
     let mut push_in = |clause: &str, values: Vec<Value>| {
         variants.push(
@@ -596,9 +599,6 @@ impl SqliteStore {
     /// One filter's rows: compiled plans, each run newest-first with
     /// `LIMIT`, merged deduped newest-first, truncated to `limit`.
     fn filter_rows(conn: &Connection, filter: &Filter) -> Result<Vec<Event>> {
-        if filter.get_limit() == Some(0) {
-            return Ok(Vec::new());
-        }
         let plans = compile_filter(filter);
         let limit = filter.get_limit();
         let tail = " ORDER BY created_at DESC, id ASC";
@@ -654,9 +654,6 @@ impl SqliteStore {
     /// `(created_at, id)` items — same selection as `filter_rows` without
     /// decoding the events.
     fn negentropy_rows(conn: &Connection, filter: &Filter) -> Result<Vec<NegentropyItem>> {
-        if filter.get_limit() == Some(0) {
-            return Ok(Vec::new());
-        }
         let plans = compile_filter(filter);
         let limit = filter.get_limit();
         let mut seen: HashSet<EventId> = HashSet::new();
