@@ -211,18 +211,30 @@ const nativeIsWellFormed: ((text: string) => boolean) | undefined =
 
 /**
  * True when the raw JSON text carries an unpaired UTF-16 surrogate — literal or as a `\uXXXX`
- * escape — anywhere in the document. Exact on both branches:
+ * escape — anywhere in the document. Exact on every branch:
  *
- * - No `\u`+`d`/`D` escape introducer in the raw text: an escaped surrogate is impossible (only
- *   escapes in `\uD800`-`\uDFFF` decode to surrogate code units), so a lone surrogate can only be a
- *   literal code unit in `raw` itself — checked with native `isWellFormed` when present.
+ * - No `\u` in the raw text: no escape can decode to a surrogate, so a lone surrogate can only be a
+ *   literal code unit — the native `isWellFormed` scan decides it exactly.
+ * - `\u` present but no `\uD`/`\ud` introducer: escapes cannot spell a surrogate either, so the same
+ *   literal scan still decides.
  * - Otherwise the parsed value is scanned with {@link containsLoneSurrogate}: after `JSON.parse` the
  *   literal and escaped forms are indistinguishable code units, while `\\ud800` (an escaped
  *   backslash) never decodes to a surrogate and is correctly ignored.
+ *
+ * Measured fastest of the exact variants: `includes` + direct `isWellFormed` calls beat a regex
+ * introducer scan, a combined regex over the raw text, and a deep scan with per-string native
+ * checks (object-walk overhead dominates).
  */
 export function hasLoneSurrogateJson(raw: string, parsed: unknown): boolean {
-  if (!/\\u[dD]/.test(raw)) {
-    return nativeIsWellFormed ? !nativeIsWellFormed(raw) : hasLoneSurrogate(raw);
+  if (nativeIsWellFormed !== undefined) {
+    if (!raw.includes(String.raw`\u`)) {
+      return !nativeIsWellFormed(raw);
+    }
+    if (!/\\u[dD]/.test(raw)) {
+      return !nativeIsWellFormed(raw);
+    }
+  } else if (!/\\u[dD]/.test(raw)) {
+    return hasLoneSurrogate(raw);
   }
   return containsLoneSurrogate(parsed);
 }

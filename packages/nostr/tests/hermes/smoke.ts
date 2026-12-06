@@ -1,5 +1,6 @@
 import urlNormalizeVector from "../../../../vectors/core/url-normalize.json" with { type: "json" };
 import {
+  parseRelayMessage,
   EventBuilder,
   Keys,
   KeysSigner,
@@ -97,6 +98,22 @@ export async function main(): Promise<void> {
 
   const bad: Event = { ...signed, content: "tampered" };
   assert(!verifyEvent(bad), "verifyEvent rejects tampered");
+
+  // F-13 lone surrogates: whichever branch Hermes takes (native
+  // isWellFormed or the code-unit scan), frames agree with Node.
+  {
+    let rejected = false;
+    try {
+      parseRelayMessage(String.raw`["NOTICE","\ud800"]`);
+    } catch {
+      rejected = true;
+    }
+    assert(rejected, "parseRelayMessage rejects escaped lone surrogate");
+    const pair = parseRelayMessage(String.raw`["NOTICE","\ud83d\ude00"]`);
+    eq(JSON.stringify(pair), JSON.stringify(["NOTICE", "😀"]), "escaped pair accepted");
+    const literal = parseRelayMessage('["NOTICE","a😀b"]');
+    eq(JSON.stringify(literal), JSON.stringify(["NOTICE", "a😀b"]), "literal emoji accepted");
+  }
 
   // EventBuilder path.
   const built = new EventBuilder(1, "built").createdAt(1_700_000_001).signWithKeys(keys);
