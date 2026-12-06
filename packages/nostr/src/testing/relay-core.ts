@@ -4,7 +4,7 @@ import { compareEventsDesc, validateSignedEvent } from "../core/event.ts";
 import { matchFilter } from "../core/filter.ts";
 import type { Filter } from "../core/filter.ts";
 import { Kind } from "../core/kind.ts";
-import { bytesToHex, isRecord, normalizeURL } from "../core/util.ts";
+import { bytesToHex, isRecord, normalizeURL, nowSeconds } from "../core/util.ts";
 import { verifyEvent } from "../core/verifier.ts";
 import { Negentropy, PROTOCOL_VERSION, storageFromEvents } from "../nips/nip77.ts";
 import { MemoryEventStore } from "../storage/memory.ts";
@@ -33,6 +33,9 @@ export type FakeRelayOptions = {
    */
   unscopedNegentropy?: boolean | undefined;
 };
+
+/** NIP-42's "roughly ten minutes" acceptance window for the auth event's created_at. */
+export const AUTH_CREATED_AT_WINDOW_SECONDS = 600;
 
 export type FakeRelay = {
   readonly url: string;
@@ -442,7 +445,8 @@ export class FakeRelayCore implements FakeRelay {
           rawAuth.kind === Kind.ClientAuth &&
           verifyEvent(rawAuth) &&
           challengeTag === auth.challenge &&
-          relayOk
+          relayOk &&
+          Math.abs(rawAuth.created_at - nowSeconds()) <= AUTH_CREATED_AT_WINDOW_SECONDS
         ) {
           session.authed = true;
           this.#send(session, ["OK", rawAuth.id, true, ""]);

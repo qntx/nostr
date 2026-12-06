@@ -1,7 +1,6 @@
 import { randomBytes } from "@noble/hashes/utils.js";
 
 import { throwIfAborted } from "../core/abort.ts";
-import { errorMessage } from "../core/error.ts";
 import type { Event, EventTemplate, UnsignedEvent } from "../core/event.ts";
 import { signedMatchesUnsigned, validateSignedEvent } from "../core/event.ts";
 import type { Filter } from "../core/filter.ts";
@@ -72,15 +71,21 @@ export type Nip46SignerOptions = {
    * signer without them.
    */
   clientSigner: NostrSigner;
-  /** Called when bunker returns `auth_url` for a pending request. */
-  onAuthUrl?: ((url: string) => void) | undefined;
-  /** Per-request timeout in ms. Default 30s. */
-  timeoutMs?: number | undefined;
   /**
-   * Timeout in ms applied after the bunker replies `auth_url`: the request keeps waiting for the
-   * real response until this elapses. Default 300s.
+   * Called at most once per request when the bunker answers `auth_url` with a valid https URL that
+   * carries no credentials.
    */
-  authTimeoutMs?: number | undefined;
+  onAuthUrl?: ((url: string) => void) | undefined;
+  /**
+   * Non-fatal protocol violations by the remote signer (e.g. an auth_url that is not a
+   * credential-less https URL). Invoked via invokeSafely.
+   */
+  onError?: ((error: Nip46Error) => void) | undefined;
+  /**
+   * Per-request timeout in ms. Default 30s. When the bunker uses auth_url, this must cover the
+   * user's out-of-band approval — an auth_url response does not extend the deadline.
+   */
+  timeoutMs?: number | undefined;
   /** Requested permissions sent with `connect` (`method[:kind]` list). */
   perms?: ReadonlyArray<string> | undefined;
   /** Client metadata sent with bunker-initiated `connect`. */
@@ -181,11 +186,25 @@ function resolveBunkerPointer(input: string | BunkerPointer): BunkerPointer {
   throw new Nip46Error("invalid bunker input (expected bunker:// URL or BunkerPointer)");
 }
 
+/** Parse a bunker auth_url: only a credential-less https URL is acceptable. */
+function parseAuthUrl(raw: string): string | undefined {
+  try {
+    const url = new URL(raw);
+    if (url.protocol === "https:" && url.username === "" && url.password === "") {
+      return url.href;
+    }
+  } catch {
+    // not a URL at all
+  }
+  return undefined;
+}
+
 type PendingRequest = {
   resolve: (v: string) => void;
   reject: (e: Error) => void;
   method: string;
   timer?: ReturnType<typeof setTimeout>;
+  authUrlSeen?: boolean | undefined;
 };
 
 /**
@@ -199,14 +218,16 @@ export class Nip46Signer implements NostrSigner {
   readonly #clientPubkey: string;
   readonly #pointer: BunkerPointer;
   readonly #onAuthUrl: ((url: string) => void) | undefined;
+  readonly #onError: ((error: Nip46Error) => void) | undefined;
   readonly #timeoutMs: number;
-  readonly #authTimeoutMs: number;
   readonly #perms: ReadonlyArray<string> | undefined;
   readonly #metadata: ClientMetadata | undefined;
   #relays: string[];
   readonly #listeners = new Map<string, PendingRequest>();
   #sub: { close: (reason?: string) => void } | undefined;
   #open = false;
+  // Irreversible once close() ran: startSubscription must never resurrect the signer.
+  #closed = false;
   #cachedRemotePubkey: string | undefined;
 
   private constructor(
@@ -231,8 +252,8 @@ export class Nip46Signer implements NostrSigner {
     this.#pool = pool;
     this.#ownsPool = ownsPool;
     this.#onAuthUrl = opts.onAuthUrl;
+    this.#onError = opts.onError;
     this.#timeoutMs = opts.timeoutMs ?? 30_000;
-    this.#authTimeoutMs = opts.authTimeoutMs ?? 300_000;
     this.#perms = opts.perms;
     this.#metadata = opts.metadata;
   }
@@ -316,6 +337,9 @@ export class Nip46Signer implements NostrSigner {
     return new Promise((resolve, reject) => {
       let settled = false;
       let handshaking = false;
+      // F9: the half-built signer owns a live subscription on the (possibly shared) pool; if the
+      // handshake settles first — timeout, abort, or subscription close — it must be closed.
+      let building: Nip46Signer | undefined;
       // `let` + later assignment: pool.subscribe may fire onClose synchronously (pre-aborted
       // signal via fanIn) before a const initializer would complete.
       // oxlint-disable-next-line eslint/prefer-const
@@ -328,11 +352,16 @@ export class Nip46Signer implements NostrSigner {
         clearTimeout(timer);
         sub?.close(err ? "failed" : "connected");
         if (err) {
+          if (building !== undefined) {
+            void building.close();
+            building = undefined;
+          }
           if (ownsPool) {
             pool.close();
           }
           reject(err);
         } else if (signer) {
+          building = undefined;
           resolve(signer);
         }
       };
@@ -391,6 +420,7 @@ export class Nip46Signer implements NostrSigner {
                   ownsPool,
                   opts,
                 );
+                building = signer;
                 signer.#startSubscription();
                 try {
                   await signer.switchRelays();
@@ -421,6 +451,9 @@ export class Nip46Signer implements NostrSigner {
   }
 
   #startSubscription(): void {
+    if (this.#closed) {
+      return;
+    }
     this.#sub?.close();
     this.#sub = this.#pool.subscribe(
       this.#relays,
@@ -451,14 +484,23 @@ export class Nip46Signer implements NostrSigner {
 
       if (result === "auth_url" && this.#listeners.has(id)) {
         const listener = this.#listeners.get(id);
-        if (!listener) {
+        if (!listener || listener.authUrlSeen === true) {
+          // a second auth_url for the same request is ignored silently
           return;
         }
-        if (error !== undefined && error !== "") {
-          invokeSafely(() => this.#onAuthUrl?.(error));
+        listener.authUrlSeen = true;
+        const href = error === undefined || error === "" ? undefined : parseAuthUrl(error);
+        if (href === undefined) {
+          invokeSafely(() =>
+            this.#onError?.(
+              new Nip46Error(
+                "bunker sent an auth_url that is not an https URL without credentials",
+              ),
+            ),
+          );
+        } else {
+          invokeSafely(() => this.#onAuthUrl?.(href));
         }
-        clearTimeout(listener.timer);
-        listener.timer = this.#requestTimer(id, listener, this.#authTimeoutMs);
         return;
       }
 
@@ -500,7 +542,7 @@ export class Nip46Signer implements NostrSigner {
     if (secret !== undefined && secret !== "" && result === secret) {
       return;
     }
-    throw new Nip46Error(`connect result is not ack or secret: ${result}`);
+    throw new Nip46Error("connect result is not ack or the connection secret");
   }
 
   /**
@@ -537,7 +579,7 @@ export class Nip46Signer implements NostrSigner {
     try {
       const resp = await this.#sendRequest("logout", []);
       if (resp !== "ack") {
-        throw new Nip46Error(`logout result is not ack: ${resp}`);
+        throw new Nip46Error("logout result is not ack");
       }
     } finally {
       await this.close();
@@ -547,7 +589,7 @@ export class Nip46Signer implements NostrSigner {
   async ping(): Promise<void> {
     const resp = await this.#sendRequest("ping", []);
     if (resp !== "pong") {
-      throw new Nip46Error(`ping result is not pong: ${resp}`);
+      throw new Nip46Error("ping result is not pong");
     }
   }
 
@@ -605,6 +647,7 @@ export class Nip46Signer implements NostrSigner {
 
   async close(): Promise<void> {
     this.#open = false;
+    this.#closed = true;
     for (const [, listener] of this.#listeners) {
       clearTimeout(listener.timer);
       listener.reject(new Nip46Error("signer closed"));
@@ -626,49 +669,62 @@ export class Nip46Signer implements NostrSigner {
     }
 
     const id = bytesToHex(randomBytes(16));
-    const req: Nip46Request = { id, method, params };
-    const encrypted = await this.#clientSigner.nip44Encrypt(
-      this.#pointer.pubkey,
-      encodeNip46Request(req),
-    );
-
-    const unsigned: UnsignedEvent = {
-      kind: Kind.NostrConnect,
-      tags: [Tag.p(this.#pointer.pubkey)],
-      content: encrypted,
-      created_at: nowSeconds(),
-      pubkey: this.#clientPubkey,
-    };
-    const event = await this.#clientSigner.signEvent(unsigned);
-    // The client signer is untrusted code: check it actually signed the request we sent.
-    if (!verifyEvent(event)) {
-      throw new Nip46Error("clientSigner returned an improperly signed request event");
-    }
-    if (!signedMatchesUnsigned(event, unsigned)) {
-      throw new Nip46Error("clientSigner signed an event that does not match the request");
-    }
-
+    // The pending listener (with its deadline timer) is the request scope: registered before the
+    // first await, so close() or the deadline during encryption/signing rejects the caller, and
+    // the continuation below stops at the next check without publishing.
     const resultPromise = new Promise<string>((resolve, reject) => {
       const listener: PendingRequest = { resolve, reject, method };
       listener.timer = this.#requestTimer(id, listener, this.#timeoutMs);
       this.#listeners.set(id, listener);
     });
 
-    let replies;
-    try {
-      replies = await this.#pool.publish(this.#relays, event);
-    } catch (error) {
-      this.#dropRequest(id);
-      throw error;
-    }
-    if (!replies.some((reply) => reply.status === "ok")) {
-      const listener = this.#dropRequest(id);
-      const detail = replies
-        .map((reply) => (reply.status === "failed" ? errorMessage(reply.error) : reply.message))
-        .filter((message): message is string => Boolean(message))
-        .join("; ");
-      listener?.reject(new Nip46Error(`request not accepted by any relay: ${detail}`));
-    }
+    void (async (): Promise<void> => {
+      const alive = (): boolean => this.#open && this.#listeners.has(id);
+      try {
+        const req: Nip46Request = { id, method, params };
+        const encrypted = await this.#clientSigner.nip44Encrypt(
+          this.#pointer.pubkey,
+          encodeNip46Request(req),
+        );
+        if (!alive()) {
+          return;
+        }
+        const unsigned: UnsignedEvent = {
+          kind: Kind.NostrConnect,
+          tags: [Tag.p(this.#pointer.pubkey)],
+          content: encrypted,
+          created_at: nowSeconds(),
+          pubkey: this.#clientPubkey,
+        };
+        const event = await this.#clientSigner.signEvent(unsigned);
+        if (!alive()) {
+          return;
+        }
+        // The client signer is untrusted code: check it actually signed the request we sent.
+        if (!verifyEvent(event)) {
+          throw new Nip46Error("clientSigner returned an improperly signed request event");
+        }
+        if (!signedMatchesUnsigned(event, unsigned)) {
+          throw new Nip46Error("clientSigner signed an event that does not match the request");
+        }
+        let replies;
+        try {
+          replies = await this.#pool.publish(this.#relays, event);
+        } catch (error) {
+          const listener = this.#dropRequest(id);
+          listener?.reject(error instanceof Error ? error : new Nip46Error("publish failed"));
+          return;
+        }
+        if (!replies.some((reply) => reply.status === "ok")) {
+          const listener = this.#dropRequest(id);
+          listener?.reject(new Nip46Error("request not accepted by any relay"));
+        }
+      } catch (error) {
+        const listener = this.#dropRequest(id);
+        listener?.reject(error instanceof Error ? error : new Nip46Error("request failed"));
+      }
+    })();
+
     return resultPromise;
   }
 

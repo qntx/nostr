@@ -11,6 +11,43 @@ A `vX.Y.Z` tag runs `publish-npm.yml` (publishing `packages/nostr`, `packages/no
 
 ### Security
 
+- **F4:** `NwcClient` and `Nip46Signer` requests now have a single cancellation scope registered
+  before the first asynchronous step — an abort or `close()` during encryption negotiation,
+  encryption, signing, the subscription wait, or the publish settles the caller synchronously,
+  and the background work stops without ever publishing the request.
+- **F8:** NIP-46 `auth_url` responses are validated (https, no credentials, parseable) and
+  delivered at most once per request; they no longer extend the request deadline.
+- **F9:** a `nostrconnect://` handshake that settles while the signer is still being built now
+  closes that signer's subscription instead of leaking it onto the shared pool.
+- **I9:** NWC encryption negotiation is monotonic — once an authentic wallet info event has
+  advertised `nip44_v2`, the client never downgrades to NIP-04 for that wallet again.
+- **I13:** the fake NIP-46 bunker enforces the connection secret, and the fake relay enforces
+  NIP-42's ten-minute `created_at` window on AUTH events, so tests exercise real rejection paths.
+
+### Changed
+
+- **BREAKING:** `NwcClient` requests cancelled by abort or `close()` now reject with
+  `NwcCancelledError` (`code` `"not-sent"` or `"outcome-unknown"`; an abort carries
+  `signal.reason` as `cause`) instead of rejecting with the bare abort reason or
+  `"client closed"`. `outcome-unknown` means the request may have reached the wallet — a payment
+  must not be retried blindly.
+- **BREAKING:** `Nip46SignerOptions.authTimeoutMs` is removed — an `auth_url` response no longer
+  extends the request deadline; `timeoutMs` must cover the user's out-of-band approval.
+- **BREAKING:** `createFakeNip46Signer` answers a mismatched connect secret with an error rather
+  than `ack`; pass the new `secret` option when the test signer uses one.
+- NIP-46 and NWC error messages no longer interpolate relay-supplied text, connect results, or
+  URLs (`connect result…`, `logout result…`, `ping result…`, `request not accepted…`,
+  `no relay accepted the wallet request` are now fixed strings).
+
+### Added
+
+- `NwcCancelledError` with `code` `"not-sent" | "outcome-unknown"`.
+- `Nip46SignerOptions.onError` for non-fatal protocol violations by the remote signer.
+- `createFakeNip46Signer` options `secret` and `authUrlRepeat`; `AUTH_CREATED_AT_WINDOW_SECONDS`
+  in the testing relay core.
+
+### Security
+
 - **BREAKING (F5):** NIP-42 AUTH signing is bounded per connection — a hostile relay can trigger
   at most 8 signature prompts (or remote-signer round-trips) per connection; concurrent `auth()`
   calls coalesce onto one follow-up that signs only the latest challenge, and reconnect backoff
