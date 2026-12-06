@@ -13,10 +13,10 @@ use super::transport::{Endpoint, Inbound, Transport};
 use super::{Error, Result};
 
 /// Up time after which a connection is considered stable enough to earn
-/// a fresh backoff sequence. A relay that accepts and drops at once must
-/// not pin the reconnect rate at `reconnect_min`; 30 s is one default
-/// ping interval.
-pub(crate) const STABLE_CONNECTION: Duration = Duration::from_secs(30);
+/// a fresh backoff sequence. Matches the TS SDK; a relay that accepts and
+/// drops at once must not pin the reconnect rate at `reconnect_min`, while
+/// ten seconds of uptime is long enough to show the relay really serves.
+pub(crate) const STABLE_CONNECTION: Duration = Duration::from_secs(10);
 
 /// The single timer [`Connection`] can have armed — what its deadline
 /// is for.

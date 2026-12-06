@@ -639,7 +639,7 @@ async fn pong_deadline_reconnects() {
     drop(sub);
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn reconnect_backoff_grows_when_relay_closes_at_once() {
     let (mock, relay) = mock_and_relay_with(|o| {
         o.reconnect_min = Duration::from_secs(1);
@@ -651,13 +651,19 @@ async fn reconnect_backoff_grows_when_relay_closes_at_once() {
         .subscribe(vec![Filter::new().kinds([Kind::new(1)]).expect("filter")])
         .await
         .expect("sub");
-    // The client handshake can complete before the accept task records
-    // the upgrade; paused time must not start advancing before that.
+    // Finish the real loopback handshake/close exchange before pausing
+    // time; a paused clock can otherwise outrun the real connection task.
     tokio::time::timeout(Duration::from_secs(5), mock.wait_for_accepted(1))
         .await
         .expect("first connection was never accepted");
-    // Advance in small virtual steps and yield after each one so the real
-    // loopback handshake/close exchange can keep up with the clock.
+    let down = std::time::Instant::now() + Duration::from_secs(2);
+    while relay.status() != RelayStatus::Disconnected {
+        assert!(std::time::Instant::now() < down, "never disconnected");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    tokio::time::pause();
+    // Advance in small virtual steps and yield after each one so the
+    // loopback close exchange can keep up with the clock.
     let start = tokio::time::Instant::now();
     while start.elapsed() < Duration::from_secs(120) {
         tokio::time::sleep(Duration::from_millis(100)).await;
