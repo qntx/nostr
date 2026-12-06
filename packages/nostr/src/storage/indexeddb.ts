@@ -60,6 +60,9 @@ export type IndexedDbEventStoreOptions = {
  *
  * `open` loads every tombstone and address row into memory. Fine at 10^4 events; tens of MB at 10^5
  * addressables.
+ *
+ * Rows read back from IndexedDB are not re-verified: the database is trusted local state, and its
+ * integrity follows the browser profile's storage guarantees.
  */
 export class IndexedDbEventStore implements EventStore {
   readonly #dbName: string;

@@ -283,6 +283,10 @@ pub(crate) fn admit_pending_deletion(
 
 /// A persistent [`EventStore`]. One `Mutex<Connection>`; `put_many` is a
 /// single transaction — a failing batch leaves nothing.
+///
+/// Rows read back from SQLite are not re-verified: the database file is
+/// trusted local state, and protecting it is the embedding application's
+/// responsibility.
 pub struct SqliteStore {
     conn: Mutex<Connection>,
     clock: Arc<dyn Fn() -> Timestamp + Send + Sync + 'static>,

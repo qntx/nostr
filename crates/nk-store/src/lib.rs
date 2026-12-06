@@ -58,8 +58,9 @@ pub enum PutOutcome {
     /// The NIP-40 expiration is at or before the store clock; the event is
     /// not stored and has no deletion or replacement side effect.
     Expired,
-    /// A NIP-09 deletion event; it was processed (tombstones recorded) but is
-    /// not itself stored.
+    /// A NIP-09 deletion event. The deletion event itself is stored — relays
+    /// should continue publishing deletion requests indefinitely — and its
+    /// tombstones and target removals were applied.
     Deleted,
 }
 

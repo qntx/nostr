@@ -338,6 +338,9 @@ export type SqliteEventStoreOptions = {
  *
  * Construct via {@link SqliteEventStore.open}; writes are serialized and run inside an exclusive
  * driver transaction.
+ *
+ * Rows read back from SQLite are not re-verified: the database file is trusted local state, and
+ * protecting it is the embedding application's responsibility.
  */
 export class SqliteEventStore implements EventStore {
   readonly #driver: SqlDriver;
