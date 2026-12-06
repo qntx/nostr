@@ -1556,8 +1556,18 @@ fn tombstone_cap_protects_small_accounts_memory() {
 #[cfg(feature = "sqlite")]
 #[test]
 fn tombstone_cap_protects_small_accounts_sqlite() {
-    let store = SqliteStore::open_in_memory().expect("sqlite");
+    let path =
+        std::env::temp_dir().join(format!("nk-store-tombstone-cap-{}.db", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let store = SqliteStore::open(&path).expect("sqlite");
     assert_tombstone_real_cap(&store);
+    drop(store);
+    let conn = rusqlite::Connection::open(&path).expect("open cap database");
+    let total: i64 = conn
+        .query_row("SELECT total FROM tombstone_total", [], |row| row.get(0))
+        .expect("tombstone total");
+    assert_eq!(usize::try_from(total).expect("total"), 100_000);
+    let _ = std::fs::remove_file(&path);
 }
 
 #[cfg(feature = "sqlite")]
