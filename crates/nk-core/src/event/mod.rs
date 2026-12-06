@@ -311,7 +311,7 @@ impl Event {
     ///
     /// # Errors
     ///
-    /// [`JsonError`] on any malformed input, reported by category and
+    /// [`json::JsonError`] on any malformed input, reported by category and
     /// position — never with input text.
     pub fn from_json(json: &str) -> json::Result<Self> {
         json::from_str(json)

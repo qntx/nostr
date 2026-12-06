@@ -30,6 +30,7 @@ use serde_json as _;
 #[cfg(test)]
 use sha2 as _;
 #[cfg(feature = "sqlite")]
+#[cfg_attr(docsrs, doc(cfg(feature = "sqlite")))]
 pub use sqlite::SqliteStore;
 
 const _: () = {
