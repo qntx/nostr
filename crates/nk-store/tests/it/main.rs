@@ -1461,6 +1461,100 @@ fn stores_refuse_complex_vector_filters() {
     }
 }
 
+fn fabricated_event(
+    seq: u64,
+    kind: u16,
+    pubkey: &str,
+    created_at: u64,
+    tags: Vec<Vec<String>>,
+) -> Event {
+    let value = serde_json::json!({
+        "id": format!("{seq:064x}"),
+        "pubkey": pubkey,
+        "created_at": created_at,
+        "kind": kind,
+        "tags": tags,
+        "content": "",
+        "sig": "22".repeat(64),
+    });
+    Event::from_json(&value.to_string()).expect("fabricated event")
+}
+
+fn tombstone_fixture() -> (Event, Vec<Event>, String, String) {
+    const ATTACKERS: u64 = 10;
+    const TAGS_EACH: usize = 100_000 / ATTACKERS as usize;
+    let alice = "11".repeat(32);
+    let alice_delete = fabricated_event(
+        1,
+        5,
+        &alice,
+        1,
+        vec![vec!["a".to_owned(), format!("30023:{alice}:protected")]],
+    );
+    let mut seq = 2_u64;
+    let mut deletions = Vec::new();
+    let mut victim_key = String::new();
+    let mut victim_pubkey = String::new();
+    for attacker in 0..ATTACKERS {
+        let pubkey = format!("{:064x}", 0x200000 + attacker);
+        let mut tags = Vec::new();
+        for index in 0..TAGS_EACH {
+            let identifier = format!("attacker-{attacker}-{index}");
+            if attacker == ATTACKERS - 1 && index == 0 {
+                victim_key = identifier.clone();
+                victim_pubkey = pubkey.clone();
+            }
+            tags.push(vec!["a".to_owned(), format!("30023:{pubkey}:{identifier}")]);
+        }
+        deletions.push(fabricated_event(seq, 5, &pubkey, attacker + 2, tags));
+        seq += 1;
+    }
+    (alice_delete, deletions, victim_pubkey, victim_key)
+}
+
+fn coordinate_target(seq: u64, pubkey: &str, identifier: &str) -> Event {
+    fabricated_event(
+        seq,
+        30023,
+        pubkey,
+        1,
+        vec![vec!["d".to_owned(), identifier.to_owned()]],
+    )
+}
+
+fn assert_tombstone_real_cap(store: &impl EventStore) {
+    let (alice_delete, deletions, victim_pubkey, victim_key) = tombstone_fixture();
+    assert_eq!(store.put(&alice_delete).expect("put"), PutOutcome::Deleted);
+    for deletion in &deletions {
+        assert_eq!(store.put(deletion).expect("put"), PutOutcome::Deleted);
+    }
+    let alice = "11".repeat(32);
+    assert_eq!(
+        store
+            .put(&coordinate_target(10_000, &alice, "protected"))
+            .expect("put"),
+        PutOutcome::Duplicate
+    );
+    assert_eq!(
+        store
+            .put(&coordinate_target(10_001, &victim_pubkey, &victim_key))
+            .expect("put"),
+        PutOutcome::Accepted
+    );
+}
+
+#[test]
+fn tombstone_cap_protects_small_accounts_memory() {
+    assert_tombstone_real_cap(&MemoryStore::new());
+}
+
+#[cfg(feature = "sqlite")]
+#[test]
+fn tombstone_cap_protects_small_accounts_sqlite() {
+    let store = SqliteStore::open_in_memory().expect("sqlite");
+    assert_tombstone_real_cap(&store);
+}
+
 #[cfg(feature = "sqlite")]
 #[test]
 fn sqlite_schema_matches_shared_fixture() {
