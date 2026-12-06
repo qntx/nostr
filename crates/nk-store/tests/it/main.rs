@@ -588,24 +588,35 @@ fn conformance(store: &impl EventStore, clock: &Arc<AtomicU64>) {
     store.clear().unwrap_or_else(|e| panic!("{e}"));
 
     // "negentropy limit keeps the newest rows across chunked author plans"
-    let mut author_keys: Vec<Keys> = (0..600u64)
-        .map(|i| {
-            let mut bytes = [0u8; 32];
-            bytes[24..].copy_from_slice(&(i + 1).to_be_bytes());
-            Keys::new(SecretKey::from_bytes(bytes).unwrap_or_else(|e| panic!("{e}")))
-        })
-        .collect();
-    author_keys.sort_by_key(Keys::public_key);
-    let author_events: Vec<Event> = author_keys
+    let authors: Vec<String> = (0..600u64).map(|i| format!("{:064x}", i + 1)).collect();
+    let author_events: Vec<Event> = authors
         .iter()
         .enumerate()
-        .map(|(i, keys)| note(keys, &format!("author {i}"), i as u64 + 1, vec![]))
+        .map(|(i, pubkey)| {
+            Event::from_json(&format!(
+                concat!(
+                    "{{\"id\":\"{id:064x}\",\"pubkey\":\"{pubkey}\",",
+                    "\"created_at\":{created_at},\"kind\":1,\"tags\":[],",
+                    "\"content\":\"author {i}\",\"sig\":\"{sig:0128x}\"}}"
+                ),
+                id = i as u64 + 0x1000,
+                pubkey = pubkey,
+                created_at = i as u64 + 1,
+                i = i,
+                sig = i as u64 + 1,
+            ))
+            .unwrap_or_else(|e| panic!("{e}"))
+        })
         .collect();
     store
         .put_many(&author_events)
         .unwrap_or_else(|e| panic!("{e}"));
     let chunked = Filter::new()
-        .authors(author_keys.iter().map(Keys::public_key))
+        .authors(
+            authors
+                .iter()
+                .map(|h| PublicKey::from_hex(h).unwrap_or_else(|e| panic!("{e}"))),
+        )
         .expect("filter")
         .limit(5);
     let queried = ids(&store
