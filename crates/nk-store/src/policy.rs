@@ -156,6 +156,9 @@ pub(crate) fn admit_filter(filter: &Filter) -> Result<()> {
     Ok(())
 }
 
+type BucketKey = (Reverse<Timestamp>, EventId);
+type BucketRange = (Bound<BucketKey>, Bound<BucketKey>);
+
 /// A validated non-empty time window. The constructor is the only way to
 /// obtain one, so range users cannot build an inverted `BTreeMap` range.
 pub(crate) struct TimeWindow {
@@ -166,12 +169,7 @@ pub(crate) struct TimeWindow {
 impl TimeWindow {
     /// Bounds for a newest-first `(Reverse<created_at>, id)` bucket. The
     /// id sentinels include every event sharing either boundary timestamp.
-    pub(crate) fn bucket_range(
-        &self,
-    ) -> (
-        Bound<(Reverse<Timestamp>, EventId)>,
-        Bound<(Reverse<Timestamp>, EventId)>,
-    ) {
+    pub(crate) fn bucket_range(&self) -> BucketRange {
         let lower = self
             .until
             .map(|t| (Reverse(t), EventId::from_bytes([0; 32])));
