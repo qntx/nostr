@@ -163,6 +163,7 @@ pub fn unpack_token(token: &str) -> Result<Event> {
     if !json.starts_with('{') {
         return Err(Error::InvalidToken);
     }
+    crate::json::check_surrogates(&json).map_err(Error::TokenJson)?;
     serde_json::from_str(&json).map_err(|e| {
         if matches!(
             e.classify(),

@@ -707,19 +707,20 @@ const relayMessages = [
   { raw: '["EOSE","s","x"]', encoded: '["EOSE","s"]' },
   { raw: '["EOSE","s",["more",1]]', encoded: '["EOSE","s"]' },
   { raw: '["CLOSED","s","m",5]', encoded: '["CLOSED","s","m"]' },
-  // Unparseable optional elements read as absent too: `1e400` overflows f64
-  // and a lone-surrogate escape can't decode to a strict-JSON String.
+  // Surrogate controls: escaped pairs (both hex cases), an escaped
+  // backslash before the digits, and a literal emoji are accepted.
+  { raw: String.raw`["NOTICE","\ud83d\ude00"]`, encoded: '["NOTICE","😀"]' },
+  { raw: String.raw`["NOTICE","\uD83D\uDE00"]`, encoded: '["NOTICE","😀"]' },
+  { raw: String.raw`["NOTICE","\\ud800"]` },
+  { raw: '["NOTICE","a😀b"]' },
+  // Unparseable optional elements read as absent too: `1e400` overflows f64.
+  // Lone-surrogate escapes invalidate the whole frame instead (F-13).
   {
     raw: `["OK","${"a".repeat(64)}",true,"",1e400]`,
     encoded: `["OK","${"a".repeat(64)}",true,""]`,
   },
   { raw: '["EOSE","s",1e400]', encoded: '["EOSE","s"]' },
   { raw: '["EOSE","s",["more",1e400]]', encoded: '["EOSE","s"]' },
-  {
-    raw: `["OK","${"a".repeat(64)}",true,"","\\ud800"]`,
-    encoded: `["OK","${"a".repeat(64)}",true,""]`,
-  },
-  { raw: String.raw`["EOSE","s",["finish","\ud800"]]`, encoded: '["EOSE","s"]' },
   // Trailing elements beyond the defined arity are ignored.
   {
     raw: `["EVENT","s",${JSON.stringify(baseEvent)},"x"]`,
@@ -739,6 +740,9 @@ const relayMessages = [
 ];
 
 const invalidClientMessages = [
+  String.raw`["REQ","s",{"kinds":[1],"x":"\ud800"}]`,
+  String.raw`["REQ","s",{"#t":["\ud800"]}]`,
+  String.raw`["REQ","s",{"search":"\ud800"}]`,
   "not json",
   "{}",
   "[]",
@@ -825,6 +829,15 @@ const invalidClientMessages = [
 ];
 
 const invalidRelayMessages = [
+  // F-13: unpaired surrogates invalidate the whole frame in both languages.
+  String.raw`["NOTICE","\ud800"]`,
+  String.raw`["EOSE","\ud800"]`,
+  `["OK","${"a".repeat(64)}",true,"","\\ud800"]`,
+  String.raw`["CLOSED","s","\ud800"]`,
+  String.raw`["AUTH","\ud800"]`,
+  String.raw`["EOSE","s",["finish","\ud800"]]`,
+  `["EVENT","s",${JSON.stringify(baseEvent).replace('"sig":', String.raw`"x":"\ud800","sig":`)}]`,
+  `["EVENT","s",${JSON.stringify(baseEvent).replace('"sig":', String.raw`"\ud800":1,"sig":`)}]`,
   "not json",
   "{}",
   "[]",

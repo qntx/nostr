@@ -210,8 +210,8 @@ const nativeIsWellFormed: ((text: string) => boolean) | undefined =
     : undefined;
 
 /**
- * True when the raw JSON text carries an unpaired UTF-16 surrogate — literal or as a ` XXXX` escape
- * — anywhere in the document. Exact on both branches:
+ * True when the raw JSON text carries an unpaired UTF-16 surrogate — literal or as a `\uXXXX`
+ * escape — anywhere in the document. Exact on both branches:
  *
  * - No `\u`+`d`/`D` escape introducer in the raw text: an escaped surrogate is impossible (only
  *   escapes in `\uD800`-`\uDFFF` decode to surrogate code units), so a lone surrogate can only be a

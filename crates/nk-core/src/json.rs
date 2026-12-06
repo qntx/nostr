@@ -4,7 +4,10 @@
 //! The wire profile: integers are plain JSON integers in
 //! `0..=2^53-1` (`1e3`, `1.0`, `-0` and negative spellings are rejected —
 //! `serde_json` itself reports them as floats or negatives), object keys
-//! are unique, and unknown fields are ignored.
+//! are unique, unknown fields are ignored, and an unpaired UTF-16
+//! surrogate — only expressible as a `\uXXXX` escape, since `&str`
+//! cannot hold a literal one — invalidates the whole text
+//! ([`JsonErrorKind::LoneSurrogate`]) before the parser runs.
 
 use alloc::borrow::Cow;
 use alloc::collections::BTreeSet;
