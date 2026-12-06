@@ -3,15 +3,15 @@
 mod connection;
 mod driver;
 mod error;
-mod neg;
+pub(crate) mod neg;
 mod options;
-mod session;
+pub(crate) mod session;
 mod subscription;
 mod transport;
 
 pub use error::{Error, NegentropyError, Result, TransportError};
 pub use neg::Reconciliation;
-pub use options::RelayOptions;
+pub use options::{DEFAULT_MAX_FETCH_EVENTS, RelayOptions};
 pub use subscription::{CloseReason, Subscription, SubscriptionEvent};
 
 use std::time::Duration;
@@ -36,8 +36,7 @@ pub enum RelayStatus {
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct FetchOutcome {
-    /// Stored events matching the filters, in the order the relay
-    /// sent them.
+    /// First receipt of each matching event id, in arrival order.
     pub events: Vec<Event>,
     /// How the fetch ended.
     pub end: FetchEnd,
@@ -49,6 +48,9 @@ pub struct FetchOutcome {
 pub enum FetchEnd {
     /// `EOSE` received normally.
     Eose,
+    /// The filters' limit bound was reached; `CLOSE` was sent without
+    /// waiting for `EOSE`.
+    Limit,
     /// The relay `CLOSED` the subscription early; the message is the reason.
     Closed(String),
     /// The fetch deadline elapsed.
@@ -119,12 +121,16 @@ pub(crate) enum Cmd {
 /// [`Self::count`], [`Self::reconcile`]) fail fast with
 /// [`Error::Disconnected`] when the socket can't reach the relay, and
 /// every one-shot carries its own deadline. NIP-42 `AUTH` is lazy: an
-/// `auth-required:` refusal triggers one kind-22242 signature per
-/// challenge and the request retries once.
+/// `auth-required:` refusal starts one kind-22242 exchange at a time and
+/// the request retries once after a good AUTH. The exchange is bounded by
+/// `request_timeout`, rotating challenges coalesce while one signature
+/// runs, and a connection can request at most eight signatures before its
+/// waiting requests fall back with their original relay reasons.
 #[derive(Clone)]
 pub struct Relay {
     cmd: mpsc::Sender<Cmd>,
     status: watch::Receiver<RelayStatus>,
+    idle: watch::Receiver<Option<tokio::time::Instant>>,
 }
 
 impl Relay {
@@ -138,6 +144,7 @@ impl Relay {
     pub fn new(url: &RelayUrl, options: RelayOptions) -> Self {
         let (cmd, rx) = mpsc::channel(256);
         let (status_tx, status_rx) = watch::channel(RelayStatus::Disconnected);
+        let (idle_tx, idle_rx) = watch::channel(Some(tokio::time::Instant::now()));
         let (drop_tx, drop_rx) = mpsc::unbounded_channel();
         tokio::spawn(driver::driver_loop(
             rx,
@@ -146,10 +153,12 @@ impl Relay {
             url.clone(),
             options,
             status_tx,
+            idle_tx,
         ));
         Self {
             cmd,
             status: status_rx,
+            idle: idle_rx,
         }
     }
 
@@ -189,7 +198,8 @@ impl Relay {
             .await
     }
 
-    /// A bounded read: collects until `EOSE`, `CLOSED`, or `timeout`.
+    /// A bounded read: collects until `EOSE`, its filters' intrinsic
+    /// limit bound, `CLOSED`, or `timeout`.
     ///
     /// # Errors
     ///
@@ -197,6 +207,8 @@ impl Relay {
     /// errors ([`Error::Timeout`], [`Error::Transport`],
     /// [`Error::InvalidUrl`]) when the socket can't connect;
     /// [`Error::Disconnected`] when the socket drops mid-fetch;
+    /// [`Error::TooManyEvents`] when the relay sends more distinct
+    /// matching events than [`RelayOptions::max_fetch_events`];
     /// [`Error::Closed`] once `close` has run.
     pub async fn fetch(&self, filters: Vec<Filter>, timeout: Duration) -> Result<FetchOutcome> {
         if filters.is_empty() {
@@ -232,6 +244,11 @@ impl Relay {
     #[must_use]
     pub fn status(&self) -> RelayStatus {
         *self.status.borrow()
+    }
+
+    /// When the driver became idle; `None` while work is outstanding.
+    pub(crate) fn idle_since(&self) -> Option<tokio::time::Instant> {
+        *self.idle.borrow()
     }
 
     /// NIP-45 `COUNT`: returns the number of stored events matching

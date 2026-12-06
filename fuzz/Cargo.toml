@@ -11,7 +11,8 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
-nk-core       = { path = "../crates/nk-core", features = ["nip44"] }
+nk-core       = { path = "../crates/nk-core", features = ["nip44", "nip49"] }
+nk            = { path = "../crates/nk" }
 
 # Standalone cargo-fuzz workspace: excluded from the root workspace.
 [workspace]
@@ -55,5 +56,71 @@ doc  = false
 [[bin]]
 name = "nip27_tokenize"
 path = "fuzz_targets/nip27_tokenize.rs"
+test = false
+doc  = false
+
+[[bin]]
+name = "neg_msg"
+path = "fuzz_targets/neg_msg.rs"
+test = false
+doc  = false
+
+[[bin]]
+name = "nip49_decrypt"
+path = "fuzz_targets/nip49_decrypt.rs"
+test = false
+doc  = false
+
+[[bin]]
+name = "nip47_payloads"
+path = "fuzz_targets/nip47_payloads.rs"
+test = false
+doc  = false
+
+[[bin]]
+name = "nip57_zap"
+path = "fuzz_targets/nip57_zap.rs"
+test = false
+doc  = false
+
+[[bin]]
+name = "nip59_unwrap"
+path = "fuzz_targets/nip59_unwrap.rs"
+test = false
+doc  = false
+
+[[bin]]
+name = "nip98_token"
+path = "fuzz_targets/nip98_token.rs"
+test = false
+doc  = false
+
+[[bin]]
+name = "nip05_document"
+path = "fuzz_targets/nip05_document.rs"
+test = false
+doc  = false
+
+[[bin]]
+name = "nip11_document"
+path = "fuzz_targets/nip11_document.rs"
+test = false
+doc  = false
+
+[[bin]]
+name = "nip46_messages"
+path = "fuzz_targets/nip46_messages.rs"
+test = false
+doc  = false
+
+[[bin]]
+name = "relay_url"
+path = "fuzz_targets/relay_url.rs"
+test = false
+doc  = false
+
+[[bin]]
+name = "relay_session"
+path = "fuzz_targets/relay_session.rs"
 test = false
 doc  = false

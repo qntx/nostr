@@ -111,15 +111,24 @@ pub struct PoolSubscription {
 impl PoolSubscription {
     /// Opens a `REQ` on each relay, queues `Failed` items for the ones
     /// that couldn't, and tracks every attached relay for EOSE.
-    pub(crate) async fn open(relays: Vec<(RelayUrl, Relay, Vec<Filter>)>) -> Self {
+    pub(crate) async fn open(
+        relays: Vec<(RelayUrl, crate::relay::Result<Relay>, Vec<Filter>)>,
+    ) -> Self {
+        let mut pending = VecDeque::new();
+        let mut available = Vec::new();
+        for (url, relay, filters) in relays {
+            match relay {
+                Ok(relay) => available.push((url, relay, filters)),
+                Err(error) => pending.push_back(PoolEvent::Failed { relay: url, error }),
+            }
+        }
         // Concurrent opens — a slow relay must not serialize the
         // others' connect timeouts.
-        let results = join_all(relays.iter().map(|(url, relay, filters)| async move {
+        let results = join_all(available.iter().map(|(url, relay, filters)| async move {
             (url.clone(), relay.subscribe(filters.clone()).await)
         }))
         .await;
         let mut subs = Vec::with_capacity(results.len());
-        let mut pending = VecDeque::new();
         let mut awaiting = HashSet::with_capacity(results.len());
         for (url, outcome) in results {
             match outcome {

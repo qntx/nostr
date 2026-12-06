@@ -1,0 +1,451 @@
+{
+  "schema": 1,
+  "capability": "core.untrusted-relay-url",
+  "source": {
+    "kind": "reference",
+    "name": "hand-authored from RFC 1918, RFC 3927, RFC 4193, RFC 4291, RFC 6761, RFC 6762",
+    "version": "1"
+  },
+  "cases": [
+    {
+      "url": "wss://relay.example",
+      "private": false,
+      "admitted": {
+        "default": "wss://relay.example/",
+        "allowInsecure": "wss://relay.example/",
+        "allowPrivateHosts": "wss://relay.example/",
+        "allowBoth": "wss://relay.example/"
+      }
+    },
+    {
+      "url": "ws://relay.example",
+      "private": false,
+      "admitted": {
+        "default": null,
+        "allowInsecure": "ws://relay.example/",
+        "allowPrivateHosts": null,
+        "allowBoth": "ws://relay.example/"
+      }
+    },
+    {
+      "url": "ws://abcdefghij.onion",
+      "private": false,
+      "admitted": {
+        "default": "ws://abcdefghij.onion/",
+        "allowInsecure": "ws://abcdefghij.onion/",
+        "allowPrivateHosts": "ws://abcdefghij.onion/",
+        "allowBoth": "ws://abcdefghij.onion/"
+      }
+    },
+    {
+      "url": "wss://abcdefghij.onion",
+      "private": false,
+      "admitted": {
+        "default": "wss://abcdefghij.onion/",
+        "allowInsecure": "wss://abcdefghij.onion/",
+        "allowPrivateHosts": "wss://abcdefghij.onion/",
+        "allowBoth": "wss://abcdefghij.onion/"
+      }
+    },
+    {
+      "url": "wss://localhost",
+      "private": true,
+      "admitted": {
+        "default": null,
+        "allowInsecure": null,
+        "allowPrivateHosts": "wss://localhost/",
+        "allowBoth": "wss://localhost/"
+      }
+    },
+    {
+      "url": "wss://LOCALHOST.",
+      "private": true,
+      "admitted": {
+        "default": null,
+        "allowInsecure": null,
+        "allowPrivateHosts": "wss://localhost./",
+        "allowBoth": "wss://localhost./"
+      }
+    },
+    {
+      "url": "wss://foo.localhost",
+      "private": true,
+      "admitted": {
+        "default": null,
+        "allowInsecure": null,
+        "allowPrivateHosts": "wss://foo.localhost/",
+        "allowBoth": "wss://foo.localhost/"
+      }
+    },
+    {
+      "url": "wss://printer.local",
+      "private": true,
+      "admitted": {
+        "default": null,
+        "allowInsecure": null,
+        "allowPrivateHosts": "wss://printer.local/",
+        "allowBoth": "wss://printer.local/"
+      }
+    },
+    {
+      "url": "wss://local",
+      "private": false,
+      "admitted": {
+        "default": "wss://local/",
+        "allowInsecure": "wss://local/",
+        "allowPrivateHosts": "wss://local/",
+        "allowBoth": "wss://local/"
+      }
+    },
+    {
+      "url": "wss://localhost.example.com",
+      "private": false,
+      "admitted": {
+        "default": "wss://localhost.example.com/",
+        "allowInsecure": "wss://localhost.example.com/",
+        "allowPrivateHosts": "wss://localhost.example.com/",
+        "allowBoth": "wss://localhost.example.com/"
+      }
+    },
+    {
+      "url": "wss://127.0.0.1",
+      "private": true,
+      "admitted": {
+        "default": null,
+        "allowInsecure": null,
+        "allowPrivateHosts": "wss://127.0.0.1/",
+        "allowBoth": "wss://127.0.0.1/"
+      }
+    },
+    {
+      "url": "wss://127.1",
+      "private": true,
+      "admitted": {
+        "default": null,
+        "allowInsecure": null,
+        "allowPrivateHosts": "wss://127.0.0.1/",
+        "allowBoth": "wss://127.0.0.1/"
+      }
+    },
+    {
+      "url": "wss://0x7f.0.0.1",
+      "private": true,
+      "admitted": {
+        "default": null,
+        "allowInsecure": null,
+        "allowPrivateHosts": "wss://127.0.0.1/",
+        "allowBoth": "wss://127.0.0.1/"
+      }
+    },
+    {
+      "url": "wss://2130706433",
+      "private": true,
+      "admitted": {
+        "default": null,
+        "allowInsecure": null,
+        "allowPrivateHosts": "wss://127.0.0.1/",
+        "allowBoth": "wss://127.0.0.1/"
+      }
+    },
+    {
+      "url": "wss://0.0.0.0",
+      "private": true,
+      "admitted": {
+        "default": null,
+        "allowInsecure": null,
+        "allowPrivateHosts": "wss://0.0.0.0/",
+        "allowBoth": "wss://0.0.0.0/"
+      }
+    },
+    {
+      "url": "wss://10.0.0.1",
+      "private": true,
+      "admitted": {
+        "default": null,
+        "allowInsecure": null,
+        "allowPrivateHosts": "wss://10.0.0.1/",
+        "allowBoth": "wss://10.0.0.1/"
+      }
+    },
+    {
+      "url": "wss://172.15.255.255",
+      "private": false,
+      "admitted": {
+        "default": "wss://172.15.255.255/",
+        "allowInsecure": "wss://172.15.255.255/",
+        "allowPrivateHosts": "wss://172.15.255.255/",
+        "allowBoth": "wss://172.15.255.255/"
+      }
+    },
+    {
+      "url": "wss://172.16.0.1",
+      "private": true,
+      "admitted": {
+        "default": null,
+        "allowInsecure": null,
+        "allowPrivateHosts": "wss://172.16.0.1/",
+        "allowBoth": "wss://172.16.0.1/"
+      }
+    },
+    {
+      "url": "wss://172.31.255.255",
+      "private": true,
+      "admitted": {
+        "default": null,
+        "allowInsecure": null,
+        "allowPrivateHosts": "wss://172.31.255.255/",
+        "allowBoth": "wss://172.31.255.255/"
+      }
+    },
+    {
+      "url": "wss://172.32.0.1",
+      "private": false,
+      "admitted": {
+        "default": "wss://172.32.0.1/",
+        "allowInsecure": "wss://172.32.0.1/",
+        "allowPrivateHosts": "wss://172.32.0.1/",
+        "allowBoth": "wss://172.32.0.1/"
+      }
+    },
+    {
+      "url": "wss://192.168.1.10",
+      "private": true,
+      "admitted": {
+        "default": null,
+        "allowInsecure": null,
+        "allowPrivateHosts": "wss://192.168.1.10/",
+        "allowBoth": "wss://192.168.1.10/"
+      }
+    },
+    {
+      "url": "wss://169.254.1.1",
+      "private": true,
+      "admitted": {
+        "default": null,
+        "allowInsecure": null,
+        "allowPrivateHosts": "wss://169.254.1.1/",
+        "allowBoth": "wss://169.254.1.1/"
+      }
+    },
+    {
+      "url": "wss://100.64.0.1",
+      "private": false,
+      "admitted": {
+        "default": "wss://100.64.0.1/",
+        "allowInsecure": "wss://100.64.0.1/",
+        "allowPrivateHosts": "wss://100.64.0.1/",
+        "allowBoth": "wss://100.64.0.1/"
+      }
+    },
+    {
+      "url": "wss://8.8.8.8",
+      "private": false,
+      "admitted": {
+        "default": "wss://8.8.8.8/",
+        "allowInsecure": "wss://8.8.8.8/",
+        "allowPrivateHosts": "wss://8.8.8.8/",
+        "allowBoth": "wss://8.8.8.8/"
+      }
+    },
+    {
+      "url": "wss://[::1]",
+      "private": true,
+      "admitted": {
+        "default": null,
+        "allowInsecure": null,
+        "allowPrivateHosts": "wss://[::1]/",
+        "allowBoth": "wss://[::1]/"
+      }
+    },
+    {
+      "url": "wss://[::]",
+      "private": true,
+      "admitted": {
+        "default": null,
+        "allowInsecure": null,
+        "allowPrivateHosts": "wss://[::]/",
+        "allowBoth": "wss://[::]/"
+      }
+    },
+    {
+      "url": "wss://[fe80::1]",
+      "private": true,
+      "admitted": {
+        "default": null,
+        "allowInsecure": null,
+        "allowPrivateHosts": "wss://[fe80::1]/",
+        "allowBoth": "wss://[fe80::1]/"
+      }
+    },
+    {
+      "url": "wss://[fc00::1]",
+      "private": true,
+      "admitted": {
+        "default": null,
+        "allowInsecure": null,
+        "allowPrivateHosts": "wss://[fc00::1]/",
+        "allowBoth": "wss://[fc00::1]/"
+      }
+    },
+    {
+      "url": "wss://[fd12::1]",
+      "private": true,
+      "admitted": {
+        "default": null,
+        "allowInsecure": null,
+        "allowPrivateHosts": "wss://[fd12::1]/",
+        "allowBoth": "wss://[fd12::1]/"
+      }
+    },
+    {
+      "url": "wss://[fec0::1]",
+      "private": false,
+      "admitted": {
+        "default": "wss://[fec0::1]/",
+        "allowInsecure": "wss://[fec0::1]/",
+        "allowPrivateHosts": "wss://[fec0::1]/",
+        "allowBoth": "wss://[fec0::1]/"
+      }
+    },
+    {
+      "url": "wss://[::ffff:127.0.0.1]",
+      "private": true,
+      "admitted": {
+        "default": null,
+        "allowInsecure": null,
+        "allowPrivateHosts": "wss://[::ffff:7f00:1]/",
+        "allowBoth": "wss://[::ffff:7f00:1]/"
+      }
+    },
+    {
+      "url": "wss://[::ffff:8.8.8.8]",
+      "private": false,
+      "admitted": {
+        "default": "wss://[::ffff:808:808]/",
+        "allowInsecure": "wss://[::ffff:808:808]/",
+        "allowPrivateHosts": "wss://[::ffff:808:808]/",
+        "allowBoth": "wss://[::ffff:808:808]/"
+      }
+    },
+    {
+      "url": "wss://[2001:db8::1]",
+      "private": false,
+      "admitted": {
+        "default": "wss://[2001:db8::1]/",
+        "allowInsecure": "wss://[2001:db8::1]/",
+        "allowPrivateHosts": "wss://[2001:db8::1]/",
+        "allowBoth": "wss://[2001:db8::1]/"
+      }
+    },
+    {
+      "url": "ws://127.0.0.1:7777",
+      "private": true,
+      "admitted": {
+        "default": null,
+        "allowInsecure": null,
+        "allowPrivateHosts": null,
+        "allowBoth": "ws://127.0.0.1:7777/"
+      }
+    },
+    {
+      "url": "ws://relay.example:80",
+      "private": false,
+      "admitted": {
+        "default": null,
+        "allowInsecure": "ws://relay.example/",
+        "allowPrivateHosts": null,
+        "allowBoth": "ws://relay.example/"
+      }
+    },
+    {
+      "url": "wss://relay.example:443",
+      "private": false,
+      "admitted": {
+        "default": "wss://relay.example/",
+        "allowInsecure": "wss://relay.example/",
+        "allowPrivateHosts": "wss://relay.example/",
+        "allowBoth": "wss://relay.example/"
+      }
+    },
+    {
+      "url": "wss://192.168.1.10:4443",
+      "private": true,
+      "admitted": {
+        "default": null,
+        "allowInsecure": null,
+        "allowPrivateHosts": "wss://192.168.1.10:4443/",
+        "allowBoth": "wss://192.168.1.10:4443/"
+      }
+    },
+    {
+      "url": "wss://bücher.example",
+      "private": false,
+      "admitted": {
+        "default": "wss://xn--bcher-kva.example/",
+        "allowInsecure": "wss://xn--bcher-kva.example/",
+        "allowPrivateHosts": "wss://xn--bcher-kva.example/",
+        "allowBoth": "wss://xn--bcher-kva.example/"
+      }
+    },
+    {
+      "url": "ws://foo.localhost",
+      "private": true,
+      "admitted": {
+        "default": null,
+        "allowInsecure": null,
+        "allowPrivateHosts": null,
+        "allowBoth": "ws://foo.localhost/"
+      }
+    },
+    {
+      "url": "ws://printer.local:8080",
+      "private": true,
+      "admitted": {
+        "default": null,
+        "allowInsecure": null,
+        "allowPrivateHosts": null,
+        "allowBoth": "ws://printer.local:8080/"
+      }
+    },
+    {
+      "url": "wss://example.com:8443/path?b=2&a=1#x",
+      "private": false,
+      "admitted": {
+        "default": "wss://example.com:8443/path?a=1&b=2",
+        "allowInsecure": "wss://example.com:8443/path?a=1&b=2",
+        "allowPrivateHosts": "wss://example.com:8443/path?a=1&b=2",
+        "allowBoth": "wss://example.com:8443/path?a=1&b=2"
+      }
+    },
+    {
+      "url": "wss://example.com.",
+      "private": false,
+      "admitted": {
+        "default": "wss://example.com./",
+        "allowInsecure": "wss://example.com./",
+        "allowPrivateHosts": "wss://example.com./",
+        "allowBoth": "wss://example.com./"
+      }
+    },
+    {
+      "url": "wss://foo.LOCAL",
+      "private": true,
+      "admitted": {
+        "default": null,
+        "allowInsecure": null,
+        "allowPrivateHosts": "wss://foo.local/",
+        "allowBoth": "wss://foo.local/"
+      }
+    },
+    {
+      "url": "wss://0177.0.0.1",
+      "private": true,
+      "admitted": {
+        "default": null,
+        "allowInsecure": null,
+        "allowPrivateHosts": "wss://127.0.0.1/",
+        "allowBoth": "wss://127.0.0.1/"
+      }
+    }
+  ]
+}

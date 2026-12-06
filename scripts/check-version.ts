@@ -30,9 +30,10 @@ export type PackageEntry = { path: string; pkg: unknown };
  * every internal `crates/` path dependency must pin `=<version>`, the version string may appear
  * nowhere else in Cargo.toml (bumpp rewrites every occurrence), internal `@qntx/*` dependencies
  * must use `^<version>` in peerDependencies and `<version>` in devDependencies, every `[[package]]`
- * in Cargo.lock without a `source` (a workspace member) must record the workspace version, and
- * every `workspaces` entry in bun.lock must record the package.json version of its workspace
- * directory. The private workspace root is not passed in and takes no part.
+ * in Cargo.lock without a `source` (a workspace member) must record the workspace version, every
+ * internal crate recorded in fuzz/Cargo.lock must do the same, and every `workspaces` entry in
+ * bun.lock must record the package.json version of its workspace directory. The private workspace
+ * root is not passed in and takes no part.
  */
 export function checkVersion(
   packages: PackageEntry[],
@@ -40,6 +41,7 @@ export function checkVersion(
   cargoText: string,
   memberTomls: Record<string, unknown>,
   lockToml: unknown,
+  fuzzLockToml: unknown,
   bunLock: unknown,
 ): string[] {
   const errors: string[] = [];
@@ -139,6 +141,26 @@ export function checkVersion(
         );
       }
     }
+
+    // The standalone fuzz workspace is outside the root lock; only its
+    // internal path crates are lockstepped. `nk-fuzz` itself is private and
+    // versionless by design, crates.io packages are pinned independently.
+    const internalCrates = new Set(["nk", "nk-core", "nk-store"]);
+    const fuzzPackages = asRecord(fuzzLockToml)["package"];
+    for (const entry of Array.isArray(fuzzPackages) ? fuzzPackages : []) {
+      const member = asRecord(entry);
+      const { name, version } = member;
+      if (
+        typeof name === "string" &&
+        internalCrates.has(name) &&
+        !("source" in member) &&
+        version !== cargoVersion
+      ) {
+        errors.push(
+          `fuzz/Cargo.lock: internal crate "${name}" has version ${JSON.stringify(version)}, expected "${cargoVersion}"`,
+        );
+      }
+    }
   }
 
   // bun.lock mirrors each workspace manifest's `version` under `workspaces`
@@ -186,6 +208,7 @@ if (import.meta.main) {
     cargoText,
     memberTomls,
     Bun.TOML.parse(readFileSync("Cargo.lock", "utf8")),
+    Bun.TOML.parse(readFileSync("fuzz/Cargo.lock", "utf8")),
     Bun.JSONC.parse(readFileSync("bun.lock", "utf8")),
   );
   for (const error of errors) {

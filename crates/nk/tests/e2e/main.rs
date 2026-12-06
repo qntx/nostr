@@ -17,7 +17,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::StreamExt;
-use nk::pool::RelayPool;
+use nk::pool::{PoolOptions, RelayPool};
 use nk::relay::{FetchEnd, Relay, RelayOptions, SubscriptionEvent};
 use nk_core::{
     Event, EventBuilder, Filter, Keys, Kind, NostrSigner, RelayUrl, SingleLetterTag, SysRng, Tag,
@@ -35,6 +35,10 @@ fn unique_tag() -> String {
 
 fn keys() -> Keys {
     Keys::generate().expect("keys")
+}
+
+fn admitted(urls: &[nk::gossip::AdmittedUrl]) -> Vec<RelayUrl> {
+    urls.iter().map(|u| u.as_url().clone()).collect()
 }
 
 fn relay(opts: impl Fn(&mut RelayOptions)) -> Relay {
@@ -277,11 +281,9 @@ async fn pool_isolates_dead_relay() {
         drop(listener);
         RelayUrl::parse(&format!("ws://{addr}")).expect("url")
     };
-    let pool = RelayPool::new({
-        let mut o = RelayOptions::default();
-        o.reconnect = false;
-        o
-    });
+    let mut pool_options = PoolOptions::default();
+    pool_options.relay.reconnect = false;
+    let pool = RelayPool::new(pool_options);
     let out = pool
         .fetch(
             &[url(), dead.clone()],
@@ -318,6 +320,7 @@ async fn gossip_routes_to_outbox() {
     let mut g = nk::gossip::Gossip::new({
         let mut o = nk::gossip::GossipOptions::default();
         o.allow_insecure = true;
+        o.allow_private_hosts = true;
         o
     });
     assert!(g.ingest(&list));
@@ -329,7 +332,7 @@ async fn gossip_routes_to_outbox() {
     assert!(routing.remainder.is_empty(), "author routes to the outbox");
     assert_eq!(routing.per_relay.len(), 1);
     assert!(routing.per_relay.contains_key(&url()));
-    let pool = RelayPool::new(RelayOptions::default());
+    let pool = RelayPool::new(PoolOptions::default());
     let out = pool
         .fetch_routed(routing.per_relay, Duration::from_secs(10))
         .await;
@@ -347,6 +350,7 @@ async fn client_end_to_end() {
     let mut writer_opts = nk::client::ClientOptions::default();
     writer_opts.relays = vec![url()];
     writer_opts.gossip.allow_insecure = true;
+    writer_opts.gossip.allow_private_hosts = true;
     writer_opts.signer = Some(Arc::new(author.clone()));
     let writer = nk::client::Client::new(writer_opts);
 
@@ -377,14 +381,15 @@ async fn client_end_to_end() {
     let mut reader_opts = nk::client::ClientOptions::default();
     reader_opts.relays = vec![url()];
     reader_opts.gossip.allow_insecure = true;
+    reader_opts.gossip.allow_private_hosts = true;
     let reader = nk::client::Client::new(reader_opts);
     reader
         .hydrate(&[author.public_key()], Duration::from_secs(10))
         .await
         .expect("hydrate");
     assert_eq!(
-        reader.routes(&author.public_key()).expect("routes").write(),
-        &[url()]
+        admitted(reader.routes(&author.public_key()).expect("routes").write()),
+        [url()]
     );
 
     // 3. Routed fetch returns the note.
@@ -469,6 +474,7 @@ async fn client_sync_both_ways() {
     let mut options = nk::client::ClientOptions::default();
     options.relays = vec![url()];
     options.gossip.allow_insecure = true;
+    options.gossip.allow_private_hosts = true;
     let client = nk::client::Client::new(options);
     client.store().put(&local).expect("put");
 
@@ -508,11 +514,13 @@ async fn private_message_round_trip() {
     let mut alice_opts = nk::client::ClientOptions::default();
     alice_opts.relays = vec![url()];
     alice_opts.gossip.allow_insecure = true;
+    alice_opts.gossip.allow_private_hosts = true;
     alice_opts.signer = Some(Arc::new(alice.clone()));
     let alice_client = nk::client::Client::new(alice_opts);
     let mut bob_opts = nk::client::ClientOptions::default();
     bob_opts.relays = vec![url()];
     bob_opts.gossip.allow_insecure = true;
+    bob_opts.gossip.allow_private_hosts = true;
     bob_opts.signer = Some(Arc::new(bob.clone()));
     let bob_client = nk::client::Client::new(bob_opts);
 

@@ -5,6 +5,11 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+/// Default distinct-event cap for one fetch. Relays commonly cap one
+/// `REQ` at 500–5 000 events, so 10 000 leaves headroom while bounding
+/// one fetch's memory to 10 000 × `max_message_size`.
+pub const DEFAULT_MAX_FETCH_EVENTS: usize = 10_000;
+
 /// Relay driver configuration. `#[non_exhaustive]` — construct via
 /// `Default::default()` and mutate the fields:
 ///
@@ -34,8 +39,13 @@ pub struct RelayOptions {
     pub max_message_size: usize,
     /// Per-subscription channel capacity — a fuller consumer is lagged.
     pub subscription_capacity: usize,
+    /// Distinct-event cap for one fetch. Reaching it fails the fetch
+    /// with `Error::TooManyEvents` and discards the collected events.
+    pub max_fetch_events: usize,
     /// NIP-42 signer: `auth-required:` replies are answered with a kind
-    /// 22242 `AUTH` event and the request retried once.
+    /// 22242 `AUTH` event and the request retried once. Each answer is
+    /// bounded by `request_timeout`, and one connection may request at
+    /// most eight signatures before its waiters fall back.
     pub signer: Option<Arc<dyn nk_core::NostrSigner>>,
 }
 
@@ -51,6 +61,7 @@ impl Default for RelayOptions {
             reconnect_max: Duration::from_secs(60),
             max_message_size: 1024 * 1024,
             subscription_capacity: 1024,
+            max_fetch_events: DEFAULT_MAX_FETCH_EVENTS,
             signer: None,
         }
     }

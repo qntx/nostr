@@ -10,7 +10,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 use tokio_util::time::{DelayQueue, delay_queue};
-use tracing::debug;
+use tracing::{debug, warn};
 
 use super::connection::{Connection, Timer};
 use super::neg::Reconciliation;
@@ -28,6 +28,8 @@ enum Deadline {
     Request(SubscriptionId),
     /// A pending publish's `OK` deadline.
     Publish(EventId),
+    /// An AUTH exchange's deadline, keyed by generation.
+    Auth(u64),
 }
 
 /// One live request's driver-side reply channel.
@@ -86,7 +88,7 @@ impl PublishWaiter {
 }
 
 /// What a finished signing task yields.
-type SignResult = (String, Result<Event, nk_core::SignerError>);
+type SignResult = (u64, String, Result<Event, nk_core::SignerError>);
 
 /// Shared driver state threaded through the per-command handlers.
 struct Driver {
@@ -106,10 +108,28 @@ struct Driver {
     relay_url: RelayUrl,
     options: RelayOptions,
     status: watch::Sender<RelayStatus>,
+    /// `Some` when no request-table entry or publish is outstanding.
+    idle: watch::Sender<Option<Instant>>,
     next_sub: u64,
 }
 
 impl Driver {
+    /// Publishes busy/idle transitions to pool eviction observers.
+    fn publish_idle(&self) {
+        let busy = !self.entries.is_empty() || !self.publishes.is_empty();
+        self.idle.send_if_modified(|state| {
+            if busy && state.is_some() {
+                *state = None;
+                true
+            } else if !busy && state.is_none() {
+                *state = Some(Instant::now());
+                true
+            } else {
+                false
+            }
+        });
+    }
+
     /// The single disconnect path: drop the socket, fail every one-shot
     /// waiter, and let [`Connection`] arm the backoff.
     fn disconnect(&mut self) {
@@ -393,6 +413,10 @@ impl Driver {
                 };
                 self.session.handle(msg);
                 self.flush().await;
+                // One socket read can hold a burst of ready frames;
+                // tokio's coop budget otherwise permits up to 128 of them
+                // before another task runs.
+                tokio::task::yield_now().await;
             }
             Ok(Some(Inbound::Control)) => self.conn.saw_inbound(),
             Ok(None) => self.disconnect(),
@@ -432,17 +456,21 @@ impl Driver {
                     None => {}
                 }
             }
+            Deadline::Auth(generation) => {
+                self.session.auth_expired(generation);
+                self.flush().await;
+            }
         }
     }
 
     /// A finished signing task — `signed` queues the AUTH or re-signs.
     async fn on_signed(&mut self, result: SignResult) {
-        let (challenge, event) = result;
+        let (generation, challenge, event) = result;
         match event {
-            Ok(event) => self.session.signed(&challenge, event),
+            Ok(event) => self.session.signed(generation, &challenge, event),
             Err(e) => {
                 debug!("signer failed: {e}");
-                self.session.sign_failed();
+                self.session.sign_failed(generation);
             }
         }
         self.flush().await;
@@ -453,9 +481,19 @@ impl Driver {
         while let Some(out) = self.session.poll_out() {
             match out {
                 Out::Send(msg) => self.write(&msg).await,
-                Out::Sign(challenge) => self.spawn_sign(challenge),
+                Out::Sign {
+                    challenge,
+                    generation,
+                } => {
+                    self.deadlines.insert_at(
+                        Deadline::Auth(generation),
+                        Instant::now() + self.options.request_timeout,
+                    );
+                    self.spawn_sign(challenge, generation);
+                }
                 Out::Event { id, event } => self.deliver(&id, event),
                 Out::Eose(id) => self.on_eose(&id),
+                Out::FetchDone(id) => self.on_fetch_done(&id),
                 Out::Closed { id, reason } => self.on_closed_waiter(&id, reason),
                 Out::Counted { id, result } => self.resolve_count(&id, result),
                 Out::Reconciled { id, result } => self.resolve_reconcile(&id, result),
@@ -465,6 +503,9 @@ impl Driver {
                     accepted,
                     message,
                 } => self.resolve_publish(id, accepted, &message),
+                Out::AuthBudgetSpent => {
+                    warn!("relay {} spent its AUTH signature budget", self.relay_url);
+                }
                 Out::Rejected { id, reason } => {
                     debug!("rejected event for {id}: {reason:?}");
                 }
@@ -475,7 +516,7 @@ impl Driver {
 
     /// Spawns the off-loop signer for one challenge; the `JoinSet` result
     /// lands back on the select loop.
-    fn spawn_sign(&mut self, challenge: String) {
+    fn spawn_sign(&mut self, challenge: String, generation: u64) {
         let Some(signer) = self.options.signer.clone() else {
             return;
         };
@@ -488,7 +529,7 @@ impl Driver {
                 signer.sign_event(unsigned).await
             }
             .await;
-            (challenge, event)
+            (generation, challenge, event)
         });
     }
 
@@ -567,6 +608,18 @@ impl Driver {
             drop(reply.send(Ok(FetchOutcome {
                 events,
                 end: FetchEnd::Eose,
+            })));
+        }
+    }
+
+    /// A fetch that reached its intrinsic bound resolves `Limit`.
+    fn on_fetch_done(&mut self, id: &SubscriptionId) {
+        if let Some(entry) = self.take(id)
+            && let Waiter::Fetch { events, reply } = entry.waiter
+        {
+            drop(reply.send(Ok(FetchOutcome {
+                events,
+                end: FetchEnd::Limit,
             })));
         }
     }
@@ -677,7 +730,9 @@ impl Driver {
         let deadline = self.conn.deadline();
         tokio::select! {
             cmd = rx.recv() => {
-                return self.dispatch(cmd).await;
+                let alive = self.dispatch(cmd).await;
+                self.publish_idle();
+                return alive;
             }
             frame = self.conn.next(), if open => {
                 self.on_wire(frame).await;
@@ -688,12 +743,8 @@ impl Driver {
             signed = self.signing.join_next(), if !self.signing.is_empty() => {
                 match signed {
                     Some(Ok(result)) => self.on_signed(result).await,
-                    // A panicking signer or an aborted task: fail the queue.
-                    Some(Err(e)) => {
-                        debug!("sign task failed: {e}");
-                        self.session.sign_failed();
-                        self.flush().await;
-                    }
+                    // A panicking signer leaves the exchange to its AUTH deadline.
+                    Some(Err(e)) => debug!("sign task failed: {e}"),
                     None => {}
                 }
             }
@@ -706,6 +757,7 @@ impl Driver {
                 self.on_drop(id).await;
             }
         }
+        self.publish_idle();
         true
     }
 }
@@ -726,12 +778,13 @@ pub(crate) async fn driver_loop(
     relay_url: RelayUrl,
     options: RelayOptions,
     status: watch::Sender<RelayStatus>,
+    idle: watch::Sender<Option<Instant>>,
 ) {
     // An unparseable URL yields `Error::InvalidUrl` from `connect` —
     // permanent, never retried. (`RelayUrl` can't produce one from tests.)
     let endpoint = Endpoint::parse(relay_url.as_str()).ok();
     let mut d = Driver {
-        session: Session::new(options.signer.is_some()),
+        session: Session::new(options.signer.is_some(), options.max_fetch_events),
         conn: Connection::new(endpoint, &options),
         entries: HashMap::new(),
         publishes: HashMap::new(),
@@ -742,6 +795,7 @@ pub(crate) async fn driver_loop(
         relay_url,
         options,
         status,
+        idle,
         next_sub: 0,
     };
     while d.step(&mut rx).await {}

@@ -1,6 +1,7 @@
 //! `Relay` tests against `testing::MockRelay`.
 
 use super::*;
+use nk_store::EventStore;
 #[tokio::test]
 async fn publish_accepted() {
     let (_m, relay) = mock_and_relay().await;
@@ -75,7 +76,10 @@ async fn fetch_ends_on_closed() {
     let relay2 = relay.clone();
     let fetch = tokio::spawn(async move {
         relay2
-            .fetch(vec![Filter::new().limit(0)], Duration::from_secs(5))
+            .fetch(
+                vec![Filter::new().kinds([Kind::new(1)]).expect("filter")],
+                Duration::from_secs(5),
+            )
             .await
     });
     let req = mock
@@ -108,6 +112,195 @@ async fn subscribe_closed_by_relay() {
         }
         other => panic!("expected relay close, got {other:?}"),
     }
+}
+
+fn keyed_event(seed: u8, content: &str, kind: u16) -> Event {
+    let keys = Keys::new(SecretKey::from_bytes([seed; 32]).expect("key"));
+    keys.sign_event(
+        EventBuilder::new(Kind::new(kind), content)
+            .build_at(keys.public_key(), Timestamp::from_secs(1_700_000_000)),
+        &mut nk_core::rand_core::UnwrapErr(nk_core::SysRng),
+    )
+    .expect("sign")
+}
+
+#[tokio::test]
+async fn fetch_dedupes_relay_duplicates() {
+    let (mut mock, relay) = mock_and_relay().await;
+    mock.set_hold(true);
+    let relay2 = relay.clone();
+    let fetch = tokio::spawn(async move {
+        relay2
+            .fetch(
+                vec![Filter::new().kinds([Kind::new(1)]).expect("filter")],
+                Duration::from_secs(5),
+            )
+            .await
+    });
+    let req = mock
+        .wait_for_frame("REQ", Duration::from_secs(2))
+        .await
+        .expect("REQ frame");
+    let id = req_id(&req).to_owned();
+    let ev = event("same", 1);
+    let mut frames = (0..1_000)
+        .map(|_| format!(r#"["EVENT","{}",{}]"#, id, ev.to_json()))
+        .collect::<Vec<_>>();
+    frames.push(format!(r#"["EOSE","{id}"]"#));
+    mock.send_raw_batch(frames);
+    let outcome = fetch.await.expect("join").expect("fetch");
+    assert_eq!(outcome.events.len(), 1);
+    assert_eq!(outcome.end, FetchEnd::Eose);
+}
+
+#[tokio::test]
+async fn fetch_ids_completes_at_bound() {
+    let (mut mock, relay) = mock_and_relay().await;
+    mock.set_hold(true);
+    let ev = event("wanted", 1);
+    let relay2 = relay.clone();
+    let filter = Filter::new().ids([ev.id()]).expect("filter");
+    let fetch =
+        tokio::spawn(async move { relay2.fetch(vec![filter], Duration::from_secs(5)).await });
+    let req = mock
+        .wait_for_frame("REQ", Duration::from_secs(2))
+        .await
+        .expect("REQ frame");
+    let id = req_id(&req).to_owned();
+    mock.send_raw_batch(vec![format!(r#"["EVENT","{}",{}]"#, id, ev.to_json())]);
+    let outcome = fetch.await.expect("join").expect("fetch");
+    assert_eq!(outcome.events.len(), 1);
+    assert_eq!(outcome.end, FetchEnd::Limit);
+    assert!(
+        mock.wait_for_frame("CLOSE", Duration::from_secs(2))
+            .await
+            .is_some(),
+        "no CLOSE after reaching the bound"
+    );
+}
+
+#[tokio::test]
+async fn fetch_zero_limit_completes_without_req() {
+    let (mut mock, relay) = mock_and_relay().await;
+    let outcome = relay
+        .fetch(vec![Filter::new().limit(0)], Duration::from_secs(5))
+        .await
+        .expect("fetch");
+    assert!(
+        outcome.events.is_empty(),
+        "zero-bound fetch returned events"
+    );
+    assert_eq!(outcome.end, FetchEnd::Limit, "zero-bound fetch end");
+    assert!(
+        mock.wait_for_frame("REQ", Duration::from_millis(100))
+            .await
+            .is_none(),
+        "zero-bound fetch sent a REQ"
+    );
+}
+
+#[tokio::test]
+async fn fetch_replaceable_completes_at_bound() {
+    let (mut mock, relay) = mock_and_relay().await;
+    mock.set_hold(true);
+    let a = keyed_event(21, "profile a", 0);
+    let b = keyed_event(22, "profile b", 0);
+    let filter = Filter::new()
+        .kinds([Kind::new(0)])
+        .expect("kinds")
+        .authors([a.pubkey(), b.pubkey()])
+        .expect("authors");
+    let relay2 = relay.clone();
+    let fetch =
+        tokio::spawn(async move { relay2.fetch(vec![filter], Duration::from_secs(5)).await });
+    let req = mock
+        .wait_for_frame("REQ", Duration::from_secs(2))
+        .await
+        .expect("REQ frame");
+    let id = req_id(&req).to_owned();
+    mock.send_raw_batch(vec![
+        format!(r#"["EVENT","{}",{}]"#, id, a.to_json()),
+        format!(r#"["EVENT","{}",{}]"#, id, b.to_json()),
+    ]);
+    let outcome = fetch.await.expect("join").expect("fetch");
+    assert_eq!(outcome.events.len(), 2);
+    assert_eq!(outcome.end, FetchEnd::Limit);
+}
+
+#[tokio::test]
+async fn fetch_over_cap_is_an_error() {
+    let (mut mock, relay) = mock_and_relay_with(|o| {
+        o.max_fetch_events = 5;
+    })
+    .await;
+    mock.set_hold(true);
+    let relay2 = relay.clone();
+    let fetch = tokio::spawn(async move {
+        relay2
+            .fetch(
+                vec![Filter::new().kinds([Kind::new(1)]).expect("filter")],
+                Duration::from_secs(5),
+            )
+            .await
+    });
+    let req = mock
+        .wait_for_frame("REQ", Duration::from_secs(2))
+        .await
+        .expect("REQ frame");
+    let id = req_id(&req).to_owned();
+    let frames = (0..6)
+        .map(|i| {
+            format!(
+                r#"["EVENT","{}",{}]"#,
+                id,
+                event(&format!("event-{i}"), 1).to_json()
+            )
+        })
+        .collect();
+    mock.send_raw_batch(frames);
+    let err = fetch.await.expect("join").expect_err("cap must fail");
+    assert!(matches!(err, nk::relay::Error::TooManyEvents), "{err:?}");
+    assert!(
+        mock.wait_for_frame("CLOSE", Duration::from_secs(2))
+            .await
+            .is_some(),
+        "no CLOSE after the cap"
+    );
+}
+
+fn article(seed: u8, d: &str) -> Event {
+    let keys = Keys::new(SecretKey::from_bytes([seed; 32]).expect("key"));
+    keys.sign_event(
+        EventBuilder::new(Kind::new(30023), "article")
+            .tags([nk_core::Tag::custom("d", [d])])
+            .build_at(keys.public_key(), Timestamp::from_secs(1_700_000_000)),
+        &mut nk_core::rand_core::UnwrapErr(nk_core::SysRng),
+    )
+    .expect("sign")
+}
+
+#[tokio::test]
+async fn fetch_addressable_without_d_is_unbounded() {
+    let (mock, relay) = mock_and_relay().await;
+    let a = article(31, "a");
+    let b = article(31, "b");
+    mock.store().put(&a).expect("seed a");
+    mock.store().put(&b).expect("seed b");
+    let outcome = relay
+        .fetch(
+            vec![
+                Filter::new()
+                    .kinds([Kind::new(30023)])
+                    .expect("kinds")
+                    .authors([a.pubkey()])
+                    .expect("authors"),
+            ],
+            Duration::from_secs(5),
+        )
+        .await
+        .expect("fetch");
+    assert_eq!(outcome.events.len(), 2);
+    assert_eq!(outcome.end, FetchEnd::Eose);
 }
 
 #[tokio::test]
@@ -188,22 +381,33 @@ async fn drop_sends_close() {
 
 #[tokio::test]
 async fn lagged_consumer_closed() {
-    let (mock, relay) = mock_and_relay().await;
+    let (mut mock, relay) = mock_and_relay().await;
     let relay2 = Relay::new(&mock.url(), {
         let mut o = RelayOptions::default();
         o.subscription_capacity = 1;
         o
     });
     let mut sub = relay2.subscribe(vec![Filter::new()]).await.expect("sub");
-    // Flood the bounded channel without consuming: capacity 1 + EOSE →
-    // the second event lags.
-    for i in 0..8 {
-        mock.send_raw(&format!(
-            r#"["EVENT","{}",{}]"#,
-            sub.id().as_str(),
-            event(&format!("flood-{i}"), 1).to_json()
-        ));
-    }
+    // Flood the bounded channel without consuming: capacity 1 already has
+    // EOSE, so the first burst event lags the stream.
+    let frames = (0..8)
+        .map(|i| {
+            format!(
+                r#"["EVENT","{}",{}]"#,
+                sub.id().as_str(),
+                event(&format!("flood-{i}"), 1).to_json()
+            )
+        })
+        .collect();
+    mock.send_raw_batch(frames);
+    // The driver proves it observed the lag by sending its local CLOSE;
+    // only then start consuming, without relying on wall-clock sleep.
+    assert!(
+        mock.wait_for_frame(r#"["CLOSE""#, Duration::from_secs(2))
+            .await
+            .is_some(),
+        "lagged stream did not send CLOSE"
+    );
     let mut saw_lagged = false;
     for _ in 0..16 {
         match tokio::time::timeout(Duration::from_secs(2), sub.next()).await {
@@ -435,6 +639,45 @@ async fn pong_deadline_reconnects() {
 }
 
 #[tokio::test]
+async fn reconnect_backoff_grows_when_relay_closes_at_once() {
+    let (mock, relay) = mock_and_relay_with(|o| {
+        o.reconnect_min = Duration::from_secs(1);
+        o.reconnect_max = Duration::from_secs(60);
+    })
+    .await;
+    mock.close_on_connect(true);
+    let _sub = relay
+        .subscribe(vec![Filter::new().kinds([Kind::new(1)]).expect("filter")])
+        .await
+        .expect("sub");
+    // Finish the real loopback handshake/close exchange before pausing
+    // time; a paused clock can otherwise outrun the real connection task.
+    tokio::time::timeout(Duration::from_secs(5), mock.wait_for_accepted(1))
+        .await
+        .expect("first connection was never accepted");
+    let down = std::time::Instant::now() + Duration::from_secs(2);
+    while relay.status() != RelayStatus::Disconnected {
+        assert!(std::time::Instant::now() < down, "never disconnected");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    tokio::time::pause();
+    // Advance in small virtual steps and yield after each one so the
+    // loopback close exchange can keep up with the clock.
+    let start = tokio::time::Instant::now();
+    while start.elapsed() < Duration::from_secs(120) {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+    }
+    assert!(
+        mock.accepted() <= 10,
+        "too many connections: {}",
+        mock.accepted()
+    );
+}
+
+#[tokio::test]
 async fn drops_during_backoff_do_not_delay_reconnect() {
     // R1: a dropped Subscription sends CLOSE through the driver; on a
     // down socket that write must be a no-op — otherwise every drop
@@ -552,6 +795,40 @@ async fn auth_subscribe_with_signer() {
         }
     }
     assert!(saw, "no event after auth retry");
+}
+
+#[tokio::test(start_paused = true)]
+async fn unanswered_auth_closes_subscription_with_relay_reason() {
+    let (mut mock, relay) = mock_and_relay_with(|o| {
+        o.signer = Some(Arc::new(Keys::generate().expect("keys")));
+        o.request_timeout = Duration::from_secs(1);
+    })
+    .await;
+    mock.require_auth(true);
+    mock.ignore_auth(true);
+    let mut sub = relay
+        .subscribe(vec![Filter::new().kinds([Kind::new(1)]).expect("filter")])
+        .await
+        .expect("sub");
+    // Paused time can otherwise jump over the request timeout before the
+    // loopback handshake and signer task have run. Wait for the client
+    // AUTH itself: at that point the exchange's earlier deadline is armed
+    // and must fire before the test's later one.
+    loop {
+        let frame = mock.next_client_frame().await.expect("mock closed");
+        if frame.starts_with(r#"["AUTH""#) {
+            break;
+        }
+    }
+    let item = tokio::time::timeout(Duration::from_secs(5), sub.next())
+        .await
+        .expect("subscription never settled");
+    match item {
+        Some(SubscriptionEvent::Closed(CloseReason::Relay(reason))) => {
+            assert!(reason.starts_with("auth-required:"), "{reason}");
+        }
+        other => panic!("expected auth-required close, got {other:?}"),
+    }
 }
 
 #[tokio::test]
@@ -876,6 +1153,121 @@ async fn fetch_large_burst_is_complete() {
     assert_eq!(out.events.len(), 400);
 }
 
+async fn spin_counter(
+    counter: Arc<std::sync::atomic::AtomicUsize>,
+    stop: Arc<std::sync::atomic::AtomicBool>,
+) {
+    while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+        counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        tokio::task::yield_now().await;
+    }
+}
+
+#[tokio::test]
+async fn frame_burst_yields_between_frames() {
+    // Small default-size events are deliberate: the whole 100-frame burst
+    // fits in one socket read/codec buffer, so `Transport::next` keeps
+    // returning ready frames without an I/O yield. Near-maximum frames do
+    // not discriminate this regression because large socket reads yield on
+    // their own.
+    let (mut mock, relay) = mock_and_relay_with(|o| {
+        o.subscription_capacity = 128;
+    })
+    .await;
+    mock.set_hold(true);
+    let counter = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let spinner_stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let spinner = tokio::spawn(spin_counter(
+        Arc::clone(&counter),
+        Arc::clone(&spinner_stop),
+    ));
+    let mut sub = relay
+        .subscribe(vec![Filter::new().kinds([Kind::new(1)]).expect("filter")])
+        .await
+        .expect("sub");
+    let req = mock
+        .wait_for_frame("REQ", Duration::from_secs(2))
+        .await
+        .expect("REQ frame");
+    let id = req_id(&req).to_owned();
+    let frames = (0..100)
+        .map(|i| {
+            format!(
+                r#"["EVENT","{}",{}]"#,
+                id,
+                event(&format!("burst-{i}"), 1).to_json()
+            )
+        })
+        .collect();
+    mock.send_raw_batch(frames);
+    let mut counts = Vec::new();
+    for _ in 0..100 {
+        match tokio::time::timeout(Duration::from_secs(2), sub.next()).await {
+            Ok(Some(SubscriptionEvent::Event(_))) => {
+                counts.push(counter.load(std::sync::atomic::Ordering::Relaxed));
+            }
+            other => panic!("missing burst event: {other:?}"),
+        }
+    }
+    spinner_stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    drop(spinner.await);
+    let equal_pairs = counts.windows(2).filter(|pair| pair[0] == pair[1]).count();
+    // Fixed runs produce zero equal pairs; five leaves room for scheduler noise.
+    assert!(
+        equal_pairs <= 5,
+        "spinner did not run between frames: {equal_pairs} equal pairs"
+    );
+}
+
+fn hostile_frame(id: &str, keys: usize) -> String {
+    use std::fmt::Write as _;
+    let mut frame = String::from(r#"["EVENT",""#);
+    frame.push_str(id);
+    frame.push_str(r#"",{"#);
+    for i in 0..keys {
+        write!(frame, r#""k{i:06}":0,"#).expect("write");
+    }
+    frame.push_str(r#""kind":1}]"#);
+    frame
+}
+
+async fn hostile_roundtrip(keys: usize) -> Duration {
+    let (mut mock, relay) = mock_and_relay().await;
+    mock.set_hold(true);
+    let relay2 = relay.clone();
+    let fetch = tokio::spawn(async move {
+        relay2
+            .fetch(
+                vec![Filter::new().kinds([Kind::new(1)]).expect("filter")],
+                Duration::from_secs(30),
+            )
+            .await
+    });
+    let req = mock
+        .wait_for_frame("REQ", Duration::from_secs(2))
+        .await
+        .expect("REQ frame");
+    let id = req_id(&req).to_owned();
+    let hostile = hostile_frame(&id, keys);
+    assert!(hostile.len() < 1024 * 1024, "hostile frame is over cap");
+    let start = std::time::Instant::now();
+    mock.send_raw_batch(vec![hostile, format!(r#"["EOSE","{id}"]"#)]);
+    let outcome = fetch.await.expect("join").expect("fetch");
+    assert_eq!(outcome.end, FetchEnd::Eose, "hostile probe fetch end");
+    start.elapsed()
+}
+
+#[tokio::test]
+async fn hostile_frame_does_not_stall_runtime() {
+    let small = hostile_roundtrip(10_000).await;
+    let large = hostile_roundtrip(80_000).await;
+    let ratio = large.as_secs_f64() / small.as_secs_f64();
+    assert!(
+        ratio < 24.0,
+        "hostile-frame scaling is quadratic: {small:?} vs {large:?} ({ratio:.1}x)"
+    );
+}
+
 #[tokio::test]
 async fn fetch_fails_fast_when_unreachable() {
     // Dead port + reconnect on: the fetch surfaces the connect error
@@ -986,16 +1378,61 @@ impl nk_core::NostrSigner for PanicSigner {
     }
 }
 
+/// A signer whose backend returns an ordinary error.
+struct ErrorSigner(nk_core::PublicKey);
+
+impl std::fmt::Debug for ErrorSigner {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ErrorSigner").finish_non_exhaustive()
+    }
+}
+
+impl nk_core::NostrSigner for ErrorSigner {
+    fn public_key(
+        &self,
+    ) -> nk_core::BoxFuture<'_, Result<nk_core::PublicKey, nk_core::SignerError>> {
+        let key = self.0;
+        Box::pin(async move { Ok(key) })
+    }
+
+    fn sign_event(
+        &self,
+        _unsigned: nk_core::UnsignedEvent,
+    ) -> nk_core::BoxFuture<'_, Result<Event, nk_core::SignerError>> {
+        Box::pin(async { Err(nk_core::SignerError::Unsupported) })
+    }
+}
+
 #[tokio::test]
-async fn panicking_signer_fails_fast() {
+async fn signer_error_fails_waiters_with_relay_reason() {
+    let keys = Keys::generate().expect("keys");
+    let (mock, relay) = mock_and_relay_with(|o| {
+        o.signer = Some(Arc::new(ErrorSigner(keys.public_key())));
+    })
+    .await;
+    mock.require_auth(true);
+    let mut sub = relay
+        .subscribe(vec![Filter::new().kinds([Kind::new(1)]).expect("filter")])
+        .await
+        .expect("sub");
+    match tokio::time::timeout(Duration::from_secs(2), sub.next()).await {
+        Ok(Some(SubscriptionEvent::Closed(CloseReason::Relay(reason)))) => {
+            assert!(reason.starts_with("auth-required:"), "{reason}");
+        }
+        other => panic!("expected signer-error fallback, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn panicking_signer_exchange_times_out() {
     let (mock, relay) = mock_and_relay_with(|o| {
         o.signer = Some(Arc::new(PanicSigner));
         o.request_timeout = Duration::from_millis(500);
     })
     .await;
     mock.require_auth(true);
-    // The sign task panics — the JoinSet reports it, `sign_failed` runs,
-    // and the subscribe ends `Closed` with the original refusal reason.
+    // The sign task panics; the exchange deadline ends the subscribe with
+    // the original refusal reason rather than wedging AUTH.
     let mut sub = relay
         .subscribe(vec![Filter::new().kinds([Kind::new(1)]).expect("filter")])
         .await
@@ -1013,11 +1450,11 @@ async fn panicking_signer_fails_fast() {
         }
         other => panic!("expected Closed(Relay(auth-required:..)), got {other:?}"),
     }
-    // A following count answers promptly — AUTH is not wedged.
+    // A following count still terminates instead of wedging. Its own
+    // request deadline was armed before the later AUTH deadline, so it
+    // surfaces as Timeout.
     match relay.count(vec![Filter::new()]).await {
-        Err(nk::relay::Error::Refused(reason)) => {
-            assert!(reason.starts_with("auth-required:"), "{reason}");
-        }
-        other => panic!("expected Refused(auth-required:..), got {other:?}"),
+        Err(nk::relay::Error::Timeout) => {}
+        other => panic!("expected Timeout, got {other:?}"),
     }
 }

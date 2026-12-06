@@ -2,7 +2,7 @@
 
 use super::*;
 use nk::gossip::{Gossip, GossipOptions};
-use nk::pool::{PoolEvent, RelayPool};
+use nk::pool::{PoolEvent, PoolOptions, RelayPool};
 use nk::relay::{Error as RelayError, Reconciliation};
 use nk_core::rand_core::UnwrapErr;
 use nk_core::{EventBuilder, SecretKey, SysRng, Tag, Timestamp};
@@ -14,7 +14,9 @@ async fn pool(f: impl Fn(&mut RelayOptions)) -> (MockRelay, MockRelay, RelayPool
     let mock_b = MockRelay::start().await.expect("mock b");
     let mut options = RelayOptions::default();
     f(&mut options);
-    (mock_a, mock_b, RelayPool::new(options))
+    let mut pool_options = PoolOptions::default();
+    pool_options.relay = options;
+    (mock_a, mock_b, RelayPool::new(pool_options))
 }
 
 fn urls(a: &MockRelay, b: &MockRelay) -> [nk_core::RelayUrl; 2] {
@@ -29,8 +31,8 @@ async fn relay_is_shared_per_url() {
     let upper =
         nk_core::RelayUrl::parse(&base.as_str().to_uppercase().replacen("WS://", "ws://", 1))
             .expect("upper url");
-    let r1 = pool.relay(&base);
-    let r2 = pool.relay(&upper);
+    let r1 = pool.relay(&base).expect("relay");
+    let r2 = pool.relay(&upper).expect("relay");
     r1.connect().await.expect("connect");
     r2.connect().await.expect("connect2");
     assert_eq!(mock.connections(), 1);
@@ -39,9 +41,9 @@ async fn relay_is_shared_per_url() {
 #[tokio::test]
 async fn closed_relay_is_replaced() {
     let (mock, _mock_b, pool) = pool(|_| {}).await;
-    let first = pool.relay(&mock.url());
+    let first = pool.relay(&mock.url()).expect("relay");
     first.close().await;
-    let second = pool.relay(&mock.url());
+    let second = pool.relay(&mock.url()).expect("relay");
     let out = second.publish(&event("after", 1)).await.expect("publish");
     assert!(out.accepted);
 }
@@ -256,12 +258,10 @@ async fn subscribe_opens_relays_concurrently() {
     // ~300ms; sequential would be >= 600ms.
     let (url_a, _hold_a) = blackhole_url().await;
     let (url_b, _hold_b) = blackhole_url().await;
-    let pool = RelayPool::new({
-        let mut o = RelayOptions::default();
-        o.reconnect = false;
-        o.connect_timeout = Duration::from_millis(300);
-        o
-    });
+    let mut pool_options = PoolOptions::default();
+    pool_options.relay.reconnect = false;
+    pool_options.relay.connect_timeout = Duration::from_millis(300);
+    let pool = RelayPool::new(pool_options);
     let start = std::time::Instant::now();
     let mut sub = pool
         .subscribe(&[url_a, url_b], vec![Filter::new()])
@@ -508,6 +508,7 @@ async fn gossip_route_drives_routed_fetch() {
     let mut g = Gossip::new({
         let mut o = GossipOptions::default();
         o.allow_insecure = true;
+        o.allow_private_hosts = true;
         o
     });
     assert!(g.ingest(&list));

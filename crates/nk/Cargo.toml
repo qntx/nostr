@@ -21,6 +21,13 @@ workspace = true
 name              = "it"
 required-features = ["test-util"]
 
+# test-util stays in the documented feature set because MockRelay/MockHttp
+# are supported public API for downstream integration tests; the doc(cfg)
+# badge marks their feature gate.
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
 [features]
 sqlite    = ["nk-store/sqlite"]
 test-util = ["hyper/server", "hyper/http1", "hyper-util/server", "hyper-util/tokio", "dep:http-body-util", "tokio/net", "tokio/io-util", "tokio/rt-multi-thread"]
@@ -38,6 +45,8 @@ tokio-util   = { workspace = true }
 tracing      = { workspace = true }
 thiserror    = { workspace = true }
 url          = { workspace = true }
+subtle       = { workspace = true }
+zeroize      = { workspace = true }
 
 nk-store = { workspace = true }
 
@@ -54,5 +63,6 @@ nk           = { path = ".", features = ["test-util"] }
 nk-core      = { workspace = true, features = ["std", "clock", "os-rng", "nip44"] }
 nk-store     = { workspace = true }
 base64ct     = { workspace = true }
+serde_json   = { workspace = true }
 futures-util = { workspace = true }
 tokio        = { workspace = true, features = ["rt-multi-thread", "test-util"] }

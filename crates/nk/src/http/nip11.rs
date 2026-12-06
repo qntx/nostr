@@ -3,7 +3,7 @@
 use nk_core::RelayUrl;
 use nk_core::nips::nip11::RelayInformation;
 
-use super::{Error, HttpClient, Response, Result, utf8};
+use super::{Error, HttpClient, MAX_DOCUMENT_SIZE, Response, Result, utf8};
 
 impl HttpClient {
     /// `GET`s the relay's NIP-11 document (`Accept:
@@ -27,6 +27,7 @@ impl HttpClient {
                 &url,
                 &[("Accept", "application/nostr+json")],
                 None,
+                MAX_DOCUMENT_SIZE,
             )
             .await?;
         if !(200..300).contains(&status) {
