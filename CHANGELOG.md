@@ -113,18 +113,6 @@ A `vX.Y.Z` tag runs `publish-npm.yml` (publishing `packages/nostr`, `packages/no
 - `getToken`/`validateAuthEvent` (TS NIP-98) no longer accept arbitrary objects as the `payload`: anything that was not a string or `Uint8Array` — notably an `ArrayBuffer` or `Blob` — was hashed as `JSON.stringify(payload)`, so binary request bodies silently hashed as `"{}"` and a token could validate against a body it was never bound to. The payload is now `string | Uint8Array` (strings hash as UTF-8, bytes as-is) and anything else throws `TypeError`.
 - nk-core NIP-47: `PayInvoiceParams`/`MakeInvoiceParams` `metadata` was spliced into the request JSON verbatim, so a metadata string like `{},"invoice":"lnbc1evil"` injected a duplicate `invoice` key — a last-duplicate-wins parser (JS `JSON.parse`) would pay the attacker's invoice. The fields now take the new `nips::nip47::Metadata` type, which can only be built by `Metadata::parse` validating and canonicalizing a JSON object (unique member names at every depth, member order preserved, strings re-escaped, wire-profile numbers).
 - nk-core: duplicate object-key detection in the strict wire-JSON parser (`Event`, `UnsignedEvent`, `Filter`, `COUNT` and relay-message decoding) was quadratic in the number of object members — a sub-1MiB relay frame with tens of thousands of keys took seconds to reject. Detection is now linear-log (`BTreeSet`), and the duplicate-key error no longer echoes the key text.
-- Every TS event store and nk-store backend now honours NIP-40 expiration: expired events are
-  refused without deletion/replacement side effects, never surface in reads, and are physically
-  purged at the start of write batches. This is the store-layer privacy enforcement needed by
-  NIP-17 disappearing messages; relay-layer delivery remains outside store scope, and deletion
-  tombstones outlive an expired deletion event.
-
-- NIP-09 pending deletion entries are now keyed by `(target id, deleter pubkey)` and bounded at
-  `MAX_PENDING_DELETIONS` (100,000) with fair-share victim selection in every TS and nk-store
-  backend. A third party's deletion of an unseen id no longer covers the target author's later
-  event, and a flooding deleter evicts its own oldest entries before small accounts. SQLite stores
-  move to schema version 4 with a persistent `pending_deletions` table; IndexedDB stores move to
-  version 7 and replay pending entries in insertion order. Direct tombstones share the same bound; the old FIFO `maxTombstones` knobs are removed.
 - nk gossip now admits relay URLs learned from untrusted event data through one policy before they can
   influence routing or publishing: plain `ws://` remains limited to opt-in or `.onion`, and loopback,
   private, link-local, and local-resolution hosts (`localhost`, `*.localhost`, `*.local`) are refused by
@@ -237,7 +225,6 @@ A `vX.Y.Z` tag runs `publish-npm.yml` (publishing `packages/nostr`, `packages/no
 - **BREAKING:** `createFakeNip46Signer` rejects a `connect` whose secret differs from the new
   `secret` option, and the fake relay rejects AUTH events outside NIP-42's ten-minute
   `created_at` window. Consumer action: pass `secret` in tests that connect with one.
-  \=======
 - **BREAKING (nk-core):** `JsonError` is now a struct with `kind()`, `line()` and `column()` accessors over the new `JsonErrorKind` enum (`Syntax`/`Data`/`Eof`/`LoneSurrogate`); the tuple variant wrapping `serde_json::Error` is gone, so `source()` no longer yields the serde error (its message quoted input text).
 - **BREAKING (nk-core):** `message::Error::UnknownType` is a unit variant — it no longer carries the offending type string.
 - **BREAKING (nk-core):** nip19 `Error::UnknownPrefix` is a unit variant (no embedded prefix), `DecodeError::Bech32` is a unit variant with no `bech32` source error, and the `hrp` mismatch text is reported as `found: &'static str` instead of echoing the input.
