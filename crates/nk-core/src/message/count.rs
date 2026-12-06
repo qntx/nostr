@@ -1,5 +1,6 @@
 //! NIP-45 `COUNT` payloads: the result object and the `HyperLogLog` sketch.
 
+use alloc::collections::BTreeSet;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt;
@@ -233,7 +234,7 @@ impl<'de> Deserialize<'de> for CountResult {
                 reason = "a strict visitor is a loop over tagged fields"
             )]
             fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<CountResult, M::Error> {
-                let mut seen = Vec::new();
+                let mut seen = BTreeSet::new();
                 let mut count = None;
                 let mut approximate = None;
                 let mut hll = None;

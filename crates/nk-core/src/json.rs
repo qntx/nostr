@@ -7,6 +7,7 @@
 //! are unique, and unknown fields are ignored.
 
 use alloc::borrow::Cow;
+use alloc::collections::BTreeSet;
 use alloc::vec::Vec;
 use core::fmt;
 
@@ -46,15 +47,15 @@ impl From<serde_json::Error> for JsonError {
 pub(crate) type Result<T> = core::result::Result<T, JsonError>;
 
 /// Records `key` in `seen`, failing on a duplicate object key — known and
-/// unknown keys share the one set (objects have unique keys).
+/// unknown keys share the one set (objects have unique keys). The set is a
+/// `BTreeSet` so duplicate detection stays linear-log in the key count.
 pub(crate) fn unique_key<'de, E: DeError>(
-    seen: &mut Vec<Cow<'de, str>>,
+    seen: &mut BTreeSet<Cow<'de, str>>,
     key: Cow<'de, str>,
 ) -> core::result::Result<(), E> {
-    if seen.contains(&key) {
-        return Err(E::custom(alloc::format!("duplicate key `{key}`")));
+    if !seen.insert(key) {
+        return Err(E::custom("duplicate key"));
     }
-    seen.push(key);
     Ok(())
 }
 
@@ -186,7 +187,7 @@ impl<'de> Deserialize<'de> for WireTags {
 /// is read (unique keys only; the error fires on the key, not the value).
 pub(crate) fn next_key<'de, M: MapAccess<'de>>(
     map: &mut M,
-    seen: &mut Vec<Cow<'de, str>>,
+    seen: &mut BTreeSet<Cow<'de, str>>,
 ) -> core::result::Result<Option<Cow<'de, str>>, M::Error> {
     match map.next_key::<Cow<'de, str>>()? {
         Some(key) => {

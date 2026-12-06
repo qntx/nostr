@@ -15,8 +15,8 @@ pub use kind::{Kind, KindClass};
 pub use tag::{Coordinate, Tag, Tags};
 pub use unsigned::UnsignedEvent;
 
+use alloc::collections::BTreeSet;
 use alloc::string::String;
-use alloc::vec::Vec;
 use core::cmp::Ordering;
 use core::fmt;
 
@@ -355,7 +355,7 @@ impl<'de> Deserialize<'de> for Event {
                 reason = "a strict visitor is a loop over tagged fields"
             )]
             fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Event, M::Error> {
-                let mut seen = Vec::new();
+                let mut seen = BTreeSet::new();
                 let mut id = None;
                 let mut pubkey = None;
                 let mut created_at = None;

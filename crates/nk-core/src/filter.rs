@@ -6,6 +6,7 @@
 //! searches them and allocates nothing.
 
 use alloc::boxed::Box;
+use alloc::collections::BTreeSet;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -605,7 +606,7 @@ impl<'de> Deserialize<'de> for Filter {
                 reason = "a strict visitor is a loop over tagged fields"
             )]
             fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Filter, M::Error> {
-                let mut seen = Vec::new();
+                let mut seen = BTreeSet::new();
                 let mut filter = Filter::default();
                 while let Some(key) = json::next_key(&mut map, &mut seen)? {
                     match key.as_ref() {

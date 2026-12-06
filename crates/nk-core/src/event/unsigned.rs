@@ -1,7 +1,7 @@
 //! The unsigned event: `pubkey`, `created_at`, `kind`, `tags`, `content`.
 
+use alloc::collections::BTreeSet;
 use alloc::string::String;
-use alloc::vec::Vec;
 use core::fmt;
 
 use serde::de::{MapAccess, Visitor};
@@ -170,7 +170,7 @@ impl<'de> Deserialize<'de> for UnsignedEvent {
                 reason = "a strict visitor is a loop over tagged fields"
             )]
             fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<UnsignedEvent, M::Error> {
-                let mut seen = Vec::new();
+                let mut seen = BTreeSet::new();
                 let mut pubkey = None;
                 let mut created_at = None;
                 let mut kind = None;

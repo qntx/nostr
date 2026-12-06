@@ -846,3 +846,59 @@ fn builder() {
         }
     }
 }
+
+/// Regression for audit F-01: duplicate-key detection must not be
+/// quadratic in the number of object members. Parsing is timed at two
+/// sizes measured in the same test; quadratic growth at 8x the input
+/// would be ~64x the time, linear-log stays well under the factor 24.
+#[test]
+fn duplicate_key_detection_scales_linearly() {
+    use core::fmt::Write as _;
+    use std::time::Instant;
+
+    fn frame(n: usize) -> String {
+        let mut out = String::with_capacity(n * 12 + 64);
+        out.push_str("[\"EVENT\",\"s\",{");
+        for i in 0..n {
+            write!(out, "\"k{i:06}\":0,").unwrap();
+        }
+        out.push_str("\"kind\":1}]");
+        out
+    }
+
+    fn best_of_three(n: usize) -> core::time::Duration {
+        let frame = frame(n);
+        let mut best = core::time::Duration::MAX;
+        for _ in 0..3 {
+            let start = Instant::now();
+            let _ = RelayMessage::from_json(&frame);
+            best = best.min(start.elapsed());
+        }
+        best
+    }
+
+    let small = best_of_three(10_000);
+    let large = best_of_three(80_000);
+    eprintln!("10k keys: {small:?}, 80k keys: {large:?}");
+    assert!(
+        large.as_secs_f64() < 24.0 * small.as_secs_f64(),
+        "8x the keys took {:?} vs {:?} (quadratic would be ~64x)",
+        large,
+        small,
+    );
+}
+
+#[test]
+fn duplicate_keys_are_rejected() {
+    use core::fmt::Write as _;
+
+    let adjacent = "[\"EVENT\",\"s\",{\"kind\":1,\"kind\":1}]";
+    assert!(RelayMessage::from_json(adjacent).is_err());
+
+    let mut out = String::from("[\"EVENT\",\"s\",{");
+    for i in 0..1_000usize {
+        write!(out, "\"k{i:06}\":0,").unwrap();
+    }
+    out.push_str("\"kind\":1,\"kind\":2}]");
+    assert!(RelayMessage::from_json(&out).is_err());
+}
