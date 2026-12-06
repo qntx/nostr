@@ -971,3 +971,30 @@ fn lone_surrogate_escapes_are_invalid_json() {
     assert!(Filter::from_json("{\"kinds\":[1],\"x\":\"\\ud800\"}").is_err());
     assert!(Filter::from_json("{\"kinds\":[1]}").is_ok());
 }
+
+#[test]
+fn escape_scan_never_indexes_past_or_inside_a_character() {
+    use nk_core::message::{ClientMessage, RelayMessage};
+    use nk_core::{Event, Filter};
+
+    // A trailing backslash ends the text one byte into the escape; a
+    // backslash before a multi-byte character ends the two-byte escape
+    // inside that character. Both are malformed JSON, never a panic.
+    for raw in [
+        "\"\\",
+        "\\",
+        "[\"NOTICE\",\"\\",
+        "[\"NOTICE\",\"\\\u{e9}\"]",
+        "[\"NOTICE\",\"\\\u{20ac}\"]",
+        "[\"NOTICE\",\"\\\u{1f600}\"]",
+        "[\"NOTICE\",\"\\u\u{e9}\"]",
+        "[\"NOTICE\",\"\\ud83d\\\u{e9}\"]",
+        "[\"NOTICE\",\"\\ud83d\\u\u{20ac}\"]",
+        "[\"NOTICE\",\"\\ud83d\\",
+    ] {
+        assert!(RelayMessage::from_json(raw).is_err(), "{raw:?}");
+        assert!(ClientMessage::from_json(raw).is_err(), "{raw:?}");
+        assert!(Event::from_json(raw).is_err(), "{raw:?}");
+        assert!(Filter::from_json(raw).is_err(), "{raw:?}");
+    }
+}

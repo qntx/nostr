@@ -112,10 +112,17 @@ impl From<serde_json::Error> for JsonError {
 /// members, which serde decodes through `IgnoredAny` without decoding
 /// escapes.
 pub(crate) fn check_surrogates(raw: &str) -> Result<()> {
+    // Scans bytes, not `str` slices: an escape's length is counted in bytes
+    // and may end past the text or inside a multi-byte character, where a
+    // `str` index would panic. `\\` is ASCII, so it never occurs inside one.
+    let bytes = raw.as_bytes();
     let mut index = 0;
-    while let Some(offset) = raw[index..].find('\\') {
+    while let Some(offset) = bytes
+        .get(index..)
+        .and_then(|rest| rest.iter().position(|byte| *byte == b'\\'))
+    {
         index += offset;
-        let step = scan_escape(raw.as_bytes(), index).map_err(|()| surrogate_error(raw, index))?;
+        let step = scan_escape(bytes, index).map_err(|()| surrogate_error(raw, index))?;
         index += step;
     }
     Ok(())
