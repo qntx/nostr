@@ -8,7 +8,9 @@ export {
 } from "./error.ts";
 export type { WebSocketConstructor, WebSocketLike } from "./websocket.ts";
 export { isInsecureRelayUrl } from "./url.ts";
-export { Relay, RelayStatus } from "./relay.ts";
+export { Relay, RelayStatus, STABLE_CONNECTION_MS } from "./relay.ts";
+export { MAX_AUTH_SIGNATURES_PER_CONNECTION } from "./auth.ts";
+export { RecentIds, RECENT_EVENT_IDS } from "./recent-ids.ts";
 export type {
   RelayOptions,
   RelayEventMap,

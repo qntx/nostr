@@ -101,6 +101,12 @@ export type PoolEventMap = {
    * URL, `raw` the frame text, `error` the parse failure.
    */
   invalidmessage: { readonly url: string; readonly raw: string; readonly error: Error };
+  /**
+   * A relay exhausted its per-connection NIP-42 AUTH signature budget: `url` is the normalized
+   * relay URL, `limit` the budget. Fired once per connection; later challenges on that connection
+   * are ignored.
+   */
+  authlimit: { readonly url: string; readonly limit: number };
 };
 
 /** Per-relay publish outcome: the relay's OK verdict or a transport-level failure. */
@@ -127,6 +133,10 @@ export type PoolSubscribeOptions = Omit<
   "onEvent" | "onEventSeen" | "onEose" | "onClose"
 > & {
   onEvent?: ((event: Event, relayUrl: string) => void) | undefined;
+  /**
+   * Every verified, filter-matching receipt from every relay, including duplicates skipped by
+   * dedupe.
+   */
   onEventSeen?: ((id: string, relayUrl: string) => void) | undefined;
   /**
    * Fired once when every participating relay EOSE'd. The pool's aggregate EOSE carries no
@@ -408,6 +418,9 @@ export class Pool {
       });
       created.on("invalidmessage", ({ raw, error }) => {
         this.#events.emit("invalidmessage", { url: norm, raw, error });
+      });
+      created.on("authlimit", ({ limit }) => {
+        this.#events.emit("authlimit", { url: norm, limit });
       });
       if (signFn) {
         created.on("auth", () => {

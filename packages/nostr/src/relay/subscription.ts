@@ -20,11 +20,15 @@ export type SubscriptionHandlers = {
    * and transport closes.
    */
   onClose?: ((reason: string, params?: string) => void) | undefined;
-  /** Skip verify + onEvent when true. Evaluated after parse, before verify. */
+  /**
+   * Skip delivery when true. Verification is skipped as well unless `onEventSeen` is set — the seen
+   * notification only fires for verified events.
+   */
   alreadyHaveEvent?: ((id: string) => boolean) | undefined;
   /**
-   * Fired for every EVENT id this sub sees, including duplicates and alreadyHaveEvent hits, after
-   * parse and before the verify skip.
+   * Fired for every EVENT that matched the filters and verified, including duplicates skipped by
+   * alreadyHaveEvent/watermark. Duplicates are verified only when this handler is set; without it
+   * they are dropped before verification.
    */
   onEventSeen?: ((id: string) => void) | undefined;
 };
@@ -192,7 +196,12 @@ export class Subscription {
     this.#authRetried = false;
   }
 
-  /** `onEventSeen` for every EVENT id, before watermark/alreadyHaveEvent/verify. */
+  /** True when this subscription observes every verified matching EVENT, duplicates included. */
+  get wantsSeen(): boolean {
+    return this.#handlers.onEventSeen !== undefined;
+  }
+
+  /** `onEventSeen` for a verified, filter-matching EVENT id, duplicates included. */
   notifyReceived(id: string): void {
     invokeSafely(() => this.#handlers.onEventSeen?.(id));
   }

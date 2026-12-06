@@ -16,7 +16,7 @@ import { verifyEvent } from "../core/verifier.ts";
 import type { EventVerifier } from "../core/verifier.ts";
 import { isAuthRequired } from "../nips/nip42.ts";
 import type { NegentropyStorageVector } from "../nips/nip77.ts";
-import { RelayAuth } from "./auth.ts";
+import { MAX_AUTH_SIGNATURES_PER_CONNECTION, RelayAuth } from "./auth.ts";
 import { CountTracker } from "./count-tracker.ts";
 import {
   RelayClosedError,
@@ -99,10 +99,17 @@ export type RelayEventMap = {
    */
   invalidmessage: { readonly raw: string; readonly error: Error };
   /**
-   * Fired once when the event verifier throws: the verifier is considered dead and every later
-   * EVENT is dropped silently instead of letting the exception escape the socket listener.
+   * Fired once when the event verifier throws or returns a non-boolean result: the verifier is
+   * considered dead and every later EVENT is dropped silently instead of letting the exception
+   * escape the socket listener or treating a truthy non-`true` value as acceptance.
    */
   verifiererror: Error;
+  /**
+   * Fired once per connection when the NIP-42 AUTH signature budget
+   * ({@link MAX_AUTH_SIGNATURES_PER_CONNECTION}) is exhausted; later challenges on that connection
+   * are ignored.
+   */
+  authlimit: { readonly limit: number };
 };
 
 type SocketHandlers = {
@@ -115,6 +122,13 @@ type SocketHandlers = {
 
 export const DEFAULT_REQUEST_TIMEOUT_MS = 4400;
 export const DEFAULT_CONNECT_TIMEOUT_MS = 5000;
+
+/**
+ * How long a connection must stay open before the reconnect backoff resets. Without it a relay that
+ * accepts and immediately closes is retried at the first backoff step forever, holding the
+ * reconnect rate (and with it a fresh AUTH budget per socket) at its maximum.
+ */
+export const STABLE_CONNECTION_MS = 10_000;
 
 const DEFAULT_BACKOFF = [1000, 2000, 5000, 10_000, 20_000, 30_000, 60_000];
 
@@ -154,6 +168,8 @@ export class Relay {
   #manualStop = false;
   #reconnectAttempts = 0;
   #reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Delays the backoff reset until the connection has stayed open STABLE_CONNECTION_MS. */
+  #stabilityTimer: ReturnType<typeof setTimeout> | undefined;
   readonly #enablePing: boolean;
   readonly #ping: PingLoop;
   readonly #events = new Emitter<RelayEventMap>();
@@ -208,6 +224,9 @@ export class Relay {
           send: () => this.#send(["AUTH", event]),
         }),
       defaultTimeoutMs: this.#publishTimeoutMs,
+      onBudgetExhausted: () => {
+        this.#events.emit("authlimit", { limit: MAX_AUTH_SIGNATURES_PER_CONNECTION });
+      },
     });
     this.#ensureAuthed = this.#authState.ensureAuthed.bind(this.#authState, this.#authSigner);
   }
@@ -290,6 +309,7 @@ export class Relay {
     const gen = ++this.#gen;
     this.#manualStop = false;
     this.#clearReconnectTimer();
+    this.#clearStabilityTimer();
     this.#setStatus(RelayStatus.Connecting);
 
     const timeoutMs = opts?.timeoutMs ?? this.#connectTimeoutMs;
@@ -398,7 +418,13 @@ export class Relay {
         }
         return;
       }
-      this.#reconnectAttempts = 0;
+      this.#clearStabilityTimer();
+      this.#stabilityTimer = setTimeout(() => {
+        this.#stabilityTimer = undefined;
+        if (gen === this.#gen && this.#isOpen()) {
+          this.#reconnectAttempts = 0;
+        }
+      }, STABLE_CONNECTION_MS);
       if (this.#enablePing) {
         this.#ping.start();
       } else {
@@ -471,6 +497,7 @@ export class Relay {
     this.#setStatus(RelayStatus.Closed);
     this.#manualStop = true;
     this.#clearReconnectTimer();
+    this.#clearStabilityTimer();
     if (this.#connectTimer !== undefined) {
       clearTimeout(this.#connectTimer);
       this.#connectTimer = undefined;
@@ -497,6 +524,7 @@ export class Relay {
     this.#setStatus(RelayStatus.Disconnected);
     this.#manualStop = true;
     this.#clearReconnectTimer();
+    this.#clearStabilityTimer();
     if (this.#connectTimer !== undefined) {
       clearTimeout(this.#connectTimer);
       this.#connectTimer = undefined;
@@ -524,6 +552,13 @@ export class Relay {
     }
   }
 
+  #clearStabilityTimer(): void {
+    if (this.#stabilityTimer !== undefined) {
+      clearTimeout(this.#stabilityTimer);
+      this.#stabilityTimer = undefined;
+    }
+  }
+
   #failPending(err: Error): void {
     this.#ok.rejectAll(err);
     this.#countRequests.rejectAll(err);
@@ -538,6 +573,7 @@ export class Relay {
     // Stale-gen guards retire every later event from this socket (error+close pairs collapse).
     this.#gen += 1;
     this.#ping.stop();
+    this.#clearStabilityTimer();
     this.#detachSocketHandlers();
     this.#ws = undefined;
     this.#failPending(new RelayClosedError(reason, this.url));
@@ -739,11 +775,22 @@ export class Relay {
       return false;
     }
     try {
-      const ok = this.#verify(event);
-      if (!ok) {
-        this.#events.emit("invalidevent", undefined);
+      const verdict: unknown = this.#verify(event);
+      if (verdict === true) {
+        return true;
       }
-      return ok;
+      if (verdict === false) {
+        this.#events.emit("invalidevent", undefined);
+        return false;
+      }
+      // A truthy non-boolean (Promise, object, 1…) is a broken verifier, not an
+      // acceptance: treat it like a throw and drop every later EVENT silently.
+      this.#verifyDead = true;
+      this.#events.emit(
+        "verifiererror",
+        new RelayError("event verifier returned a non-boolean result", this.url),
+      );
+      return false;
     } catch (error) {
       this.#verifyDead = true;
       this.#events.emit("verifiererror", toError(error));

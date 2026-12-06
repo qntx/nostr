@@ -156,8 +156,12 @@ export {
 } from "./nips/nip65.ts";
 
 export {
+  MAX_AUTH_SIGNATURES_PER_CONNECTION,
   Pool,
+  RECENT_EVENT_IDS,
+  RecentIds,
   Relay,
+  STABLE_CONNECTION_MS,
   RelayClosedError,
   RelayConnectionError,
   RelayError,
@@ -195,6 +199,7 @@ export {
   type FetchPrivateMessagesOptions,
   type SubscribePrivateMessagesOptions,
   SyncDirection,
+  SYNC_MAX_NEED_PER_RELAY,
   type SyncDirectionName,
   type SyncOptions,
   type SyncSummary,
