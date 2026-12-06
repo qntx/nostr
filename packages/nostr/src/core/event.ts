@@ -55,11 +55,11 @@ export function isMarkedFailed(event: Event): boolean {
 }
 
 /**
- * Structural validation of an unsigned event, without the surrogate scans — for callers that
- * already validated the whole JSON text the object was parsed from (the frame parsers). Objects
- * that never were JSON text must use {@link validateEvent}.
+ * Structural validation of an unsigned event, without the surrogate scans. {@link validateEvent}
+ * adds the surrogate scans for objects that never were JSON text; {@link acceptWireEvent} is the
+ * frame-path counterpart.
  */
-export function isEventShape(event: unknown): event is UnsignedEvent {
+function isEventShape(event: unknown): event is UnsignedEvent {
   if (!isRecord(event)) {
     return false;
   }
@@ -115,11 +115,8 @@ export function validateEvent(event: unknown): event is UnsignedEvent {
   return true;
 }
 
-/**
- * Shape of a full event including id and sig hex, without the surrogate scans — the frame-path
- * counterpart of {@link isEventShape}.
- */
-export function isSignedEventShape(event: unknown): event is Event {
+/** Shape of a full event including id and sig hex, without the surrogate scans. */
+function isSignedEventShape(event: unknown): event is Event {
   if (!isEventShape(event)) {
     return false;
   }
@@ -130,6 +127,21 @@ export function isSignedEventShape(event: unknown): event is Event {
     typeof e["sig"] === "string" &&
     isHex64(e["sig"])
   );
+}
+
+/**
+ * Wire-frame event acceptance for the frame parsers, which already proved every string in the frame
+ * well-formed by rejecting the raw text on any lone surrogate: the surrogate scans of
+ * {@link validateSignedEvent} would re-check what the frame check covers, so the object is fully
+ * validated here and enters the same identity cache, making the verifier's later
+ * {@link validateSignedEvent} call a cache hit instead of a re-scan.
+ */
+export function acceptWireEvent(event: unknown): event is Event {
+  if (!isSignedEventShape(event)) {
+    return false;
+  }
+  validatedEvents.add(event);
+  return true;
 }
 
 /** Structural validation of a full event including id and sig hex shape. */

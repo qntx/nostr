@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vite-plus/test";
 
+import { validateSignedEvent } from "../src/core/event.ts";
 import { parseRelayMessage } from "../src/core/message.ts";
 
 const HEX = "ab".repeat(32);
@@ -44,6 +45,22 @@ export const mix: string[] = [
   event4k,
   okFrame,
 ];
+
+// End-to-end relay ingest: parse the frame, then validate the event the way
+// the verifier does before crypto. On base the parse populated the validation
+// cache; the fixed frame path must keep it a cache hit.
+export function runIngest(corpus: string[], iterations: number): number {
+  const t0 = performance.now();
+  for (let i = 0; i < iterations; i++) {
+    for (const raw of corpus) {
+      const msg = parseRelayMessage(raw);
+      if (msg[0] === "EVENT") {
+        validateSignedEvent(msg[2]);
+      }
+    }
+  }
+  return performance.now() - t0;
+}
 
 export function run(corpus: string[], iterations: number): number {
   const t0 = performance.now();
