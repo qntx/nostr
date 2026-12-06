@@ -356,6 +356,32 @@ export const eventStoreConformanceCases: ReadonlyArray<EventStoreConformanceCase
     },
   },
   {
+    name: "negentropy limit keeps the newest rows across chunked author plans",
+    async run(store) {
+      const authorsKeys = Array.from({ length: 600 }, (_, i) =>
+        Keys.fromSecretKey((i + 1).toString(16).padStart(64, "0")),
+      ).sort((a, b) => a.publicKey.localeCompare(b.publicKey));
+      const events = authorsKeys.map((keys, i) => note(keys, `author ${i}`, i + 1));
+      await store.putMany(events);
+      const filter = { authors: authorsKeys.map((keys) => keys.publicKey), limit: 5 };
+      const queried = ids(await store.query([filter]));
+      eq(
+        queried,
+        events
+          .slice(-5)
+          .reverse()
+          .map((event) => event.id),
+        "query keeps the newest five",
+      );
+      const items = await store.negentropyItems(filter);
+      eq(
+        items.map((item) => item.id),
+        [...queried].reverse(),
+        "negentropy keeps the same newest five ascending",
+      );
+    },
+  },
+  {
     name: "outbox bounds roundtrip",
     async run(store) {
       eq(await store.getOutboxBound(alice().publicKey, 1), undefined, "unset bound");

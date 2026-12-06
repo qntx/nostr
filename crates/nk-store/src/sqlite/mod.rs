@@ -597,14 +597,20 @@ impl SqliteStore {
             .map_err(backend)
     }
 
-    /// One filter's rows: compiled plans, each run newest-first with
-    /// `LIMIT`, merged deduped newest-first, truncated to `limit`.
-    fn filter_rows(conn: &Connection, filter: &Filter) -> Result<Vec<Event>> {
+    /// Rows for every compiled plan of one filter, merged newest-first,
+    /// deduplicated by id, and only then truncated to `limit`. `select` is a
+    /// trusted internal column list interpreted by `read_row`, which returns
+    /// the row's id, `created_at`, and payload.
+    fn plan_rows<R>(
+        conn: &Connection,
+        filter: &Filter,
+        select: &str,
+        read_row: impl Fn(&rusqlite::Row<'_>) -> rusqlite::Result<(String, i64, R)>,
+    ) -> Result<Vec<(NegentropyItem, R)>> {
         let plans = compile_filter(filter);
         let limit = filter.get_limit();
         let tail = " ORDER BY created_at DESC, id ASC";
-        let mut seen: HashSet<EventId> = HashSet::new();
-        let mut merged: Vec<Event> = Vec::new();
+        let mut rows_all: Vec<(NegentropyItem, R)> = Vec::new();
         for plan in &plans {
             let where_clause = if plan.wheres.is_empty() {
                 String::new()
@@ -612,9 +618,9 @@ impl SqliteStore {
                 format!(" WHERE {}", plan.wheres.join(" AND "))
             };
             let sql = if limit.is_some() {
-                format!("SELECT * FROM events{where_clause}{tail} LIMIT ?")
+                format!("SELECT {select} FROM events{where_clause}{tail} LIMIT ?")
             } else {
-                format!("SELECT * FROM events{where_clause}{tail}")
+                format!("SELECT {select} FROM events{where_clause}{tail}")
             };
             let mut stmt = conn.prepare_cached(&sql).map_err(backend)?;
             let params: Vec<Value> = limit.map_or_else(
@@ -626,80 +632,64 @@ impl SqliteStore {
                 },
             );
             let rows = stmt
-                .query_map(params_from_iter(params), |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, i64>(3)?,
-                        row.get::<_, i64>(2)?,
-                        row.get::<_, String>(5)?,
-                        row.get::<_, String>(4)?,
-                        row.get::<_, String>(6)?,
-                    ))
-                })
+                .query_map(params_from_iter(params), &read_row)
                 .map_err(backend)?;
             for row in rows {
-                let (id, pubkey, created_at, kind, tags, content, sig) = row.map_err(backend)?;
-                let event =
-                    decode_event_row(&id, &pubkey, kind, created_at, &content, &tags, &sig)?;
-                merged.extend(seen.insert(event.id()).then_some(event));
+                let (id_hex, created_at, payload) = row.map_err(backend)?;
+                let id = EventId::from_hex(&id_hex).map_err(|_| Error::Corrupt("events.id"))?;
+                rows_all.push((
+                    NegentropyItem {
+                        created_at: ts_from_i64(created_at),
+                        id,
+                    },
+                    payload,
+                ));
             }
         }
-        merged.sort_by(Event::cmp_newest_first);
+        rows_all.sort_by(|a, b| {
+            b.0.created_at
+                .cmp(&a.0.created_at)
+                .then_with(|| a.0.id.cmp(&b.0.id))
+        });
+        let mut seen: HashSet<EventId> = HashSet::new();
+        let mut merged: Vec<(NegentropyItem, R)> = Vec::new();
+        for row in rows_all {
+            if seen.insert(row.0.id) {
+                merged.push(row);
+            }
+        }
         if let Some(limit) = limit {
             merged.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
         }
         Ok(merged)
     }
 
-    /// `(created_at, id)` items — same selection as `filter_rows` without
-    /// decoding the events.
+    /// One filter's rows: compiled plans merged deduped newest-first,
+    /// truncated to `limit`, then decoded.
+    fn filter_rows(conn: &Connection, filter: &Filter) -> Result<Vec<Event>> {
+        let rows = Self::plan_rows(
+            conn,
+            filter,
+            "id, pubkey, kind, created_at, content, tags, sig",
+            |row| {
+                let cols = Self::row_to_cols(row)?;
+                Ok((cols.0.clone(), cols.3, cols))
+            },
+        )?;
+        rows.into_iter()
+            .map(|(_, (id, pubkey, kind, created_at, content, tags, sig))| {
+                decode_event_row(&id, &pubkey, kind, created_at, &content, &tags, &sig)
+            })
+            .collect()
+    }
+
+    /// `(created_at, id)` items — the same selection and truncation as
+    /// `filter_rows` without decoding the events.
     fn negentropy_rows(conn: &Connection, filter: &Filter) -> Result<Vec<NegentropyItem>> {
-        let plans = compile_filter(filter);
-        let limit = filter.get_limit();
-        let mut seen: HashSet<EventId> = HashSet::new();
-        let mut items: Vec<NegentropyItem> = Vec::new();
-        for plan in &plans {
-            let where_clause = if plan.wheres.is_empty() {
-                String::new()
-            } else {
-                format!(" WHERE {}", plan.wheres.join(" AND "))
-            };
-            let sql = if limit.is_some() {
-                format!(
-                    "SELECT id, created_at FROM events{where_clause} ORDER BY created_at DESC, id ASC LIMIT ?"
-                )
-            } else {
-                format!(
-                    "SELECT id, created_at FROM events{where_clause} ORDER BY created_at DESC, id ASC"
-                )
-            };
-            let mut stmt = conn.prepare_cached(&sql).map_err(backend)?;
-            let params: Vec<Value> = limit.map_or_else(
-                || plan.params.clone(),
-                |l| {
-                    let mut p = plan.params.clone();
-                    p.push(Value::from(i64::try_from(l).unwrap_or(i64::MAX)));
-                    p
-                },
-            );
-            let rows = stmt
-                .query_map(params_from_iter(params), |row| {
-                    Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
-                })
-                .map_err(backend)?;
-            for row in rows {
-                let (id_hex, created_at) = row.map_err(backend)?;
-                let id = EventId::from_hex(&id_hex).map_err(|_| Error::Corrupt("events.id"))?;
-                items.extend(seen.insert(id).then_some(NegentropyItem {
-                    created_at: ts_from_i64(created_at),
-                    id,
-                }));
-            }
-        }
-        if let Some(limit) = limit {
-            items.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
-        }
+        let rows = Self::plan_rows(conn, filter, "id, created_at", |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, ()))
+        })?;
+        let mut items: Vec<NegentropyItem> = rows.into_iter().map(|row| row.0).collect();
         items.sort();
         Ok(items)
     }

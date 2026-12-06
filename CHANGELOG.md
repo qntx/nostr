@@ -22,6 +22,12 @@ A `vX.Y.Z` tag runs `publish-npm.yml` (publishing `packages/nostr`, `packages/no
   SQLite deletion lookups deduplicate `a` tags in linear time. Deletion cost no longer grows with
   the number of unrelated stored events.
 
+- nk-store `SqliteStore::negentropy_items` now merges every compiled SQL plan newest-first and
+  deduplicates before applying the filter `limit`. A filter whose IN lists compile to multiple
+  statements (for example more than 500 authors) previously kept the newest rows of the first
+  statement and could drop newer rows from later statements; it now returns the same newest rows as
+  `query`.
+
 ## [0.18.0] - 2026-11-28
 
 ### Added

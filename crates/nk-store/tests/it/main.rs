@@ -36,7 +36,9 @@
 
 mod common;
 
-use nk_core::{Coordinate, Event, EventId, Filter, Kind, SingleLetterTag, Tag, Timestamp};
+use nk_core::{
+    Coordinate, Event, EventId, Filter, Kind, SecretKey, SingleLetterTag, Tag, Timestamp,
+};
 #[cfg(feature = "sqlite")]
 use nk_store::SqliteStore;
 use nk_store::{EventStore, MemoryStore, PutOutcome};
@@ -494,6 +496,53 @@ fn conformance(store: &impl EventStore) {
             "{label} negentropy",
         );
     }
+    store.clear().unwrap_or_else(|e| panic!("{e}"));
+
+    // "negentropy limit keeps the newest rows across chunked author plans"
+    let mut author_keys: Vec<Keys> = (0..600u64)
+        .map(|i| {
+            let mut bytes = [0u8; 32];
+            bytes[24..].copy_from_slice(&(i + 1).to_be_bytes());
+            Keys::new(SecretKey::from_bytes(bytes).unwrap_or_else(|e| panic!("{e}")))
+        })
+        .collect();
+    author_keys.sort_by_key(Keys::public_key);
+    let author_events: Vec<Event> = author_keys
+        .iter()
+        .enumerate()
+        .map(|(i, keys)| note(keys, &format!("author {i}"), i as u64 + 1, vec![]))
+        .collect();
+    store
+        .put_many(&author_events)
+        .unwrap_or_else(|e| panic!("{e}"));
+    let chunked = Filter::new()
+        .authors(author_keys.iter().map(Keys::public_key))
+        .expect("filter")
+        .limit(5);
+    let queried = ids(&store
+        .query(std::slice::from_ref(&chunked))
+        .unwrap_or_else(|e| panic!("{e}")));
+    assert_eq!(
+        queried,
+        author_events[595..]
+            .iter()
+            .rev()
+            .map(Event::id)
+            .collect::<Vec<_>>(),
+        "query keeps the newest five",
+    );
+    let mut ascending = queried.clone();
+    ascending.reverse();
+    assert_eq!(
+        store
+            .negentropy_items(&chunked)
+            .unwrap_or_else(|e| panic!("{e}"))
+            .iter()
+            .map(|item| item.id)
+            .collect::<Vec<_>>(),
+        ascending,
+        "negentropy keeps the same newest five ascending",
+    );
     store.clear().unwrap_or_else(|e| panic!("{e}"));
 
     // "remove deletes by id and tombstones"
