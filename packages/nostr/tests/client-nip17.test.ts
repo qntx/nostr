@@ -946,7 +946,7 @@ describe("Client NIP-17", () => {
       },
     } as unknown as Pool;
     const deps: DmDeps = {
-      pool,
+      dialer: pool,
       gossip,
       hydrateGossip: async () => Promise.resolve(),
       ingest: () => {},
@@ -1001,7 +1001,7 @@ describe("Client NIP-17", () => {
       },
     } as unknown as Pool;
     const deps: DmDeps = {
-      pool,
+      dialer: pool,
       gossip,
       hydrateGossip: async () => Promise.resolve(),
       ingest: () => {},

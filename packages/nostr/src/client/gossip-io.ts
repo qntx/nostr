@@ -1,9 +1,8 @@
 import type { Event } from "../core/event.ts";
 import type { Filter } from "../core/filter.ts";
 import type { Gossip } from "../gossip/gossip.ts";
-import { fanIn, fetchRouted } from "../relay/fan-in.ts";
-import type { FanInOptions, RoutedJob } from "../relay/fan-in.ts";
-import type { Pool } from "../relay/pool.ts";
+import type { AdmittedRelayUrl } from "../nips/relay-admission.ts";
+import type { AdmittedRoutedJob, PoolSubscribeOptions, RelayDialer } from "../relay/pool.ts";
 import type { Closer } from "../relay/subscription.ts";
 import { ClientError } from "./types.ts";
 
@@ -11,12 +10,12 @@ import { ClientError } from "./types.ts";
 export function jobsForFilters(
   gossip: Gossip,
   filters: ReadonlyArray<Filter>,
-  defaultRelays: () => ReadonlyArray<string>,
-): RoutedJob[] {
+  defaultRelays: () => ReadonlyArray<AdmittedRelayUrl>,
+): AdmittedRoutedJob[] {
   const routed = filters.map((f) => gossip.route(f));
   const needsDefaults = routed.some((r) => r.remainder !== undefined);
   const defaults = needsDefaults ? defaultRelays() : undefined;
-  const jobs: RoutedJob[] = [];
+  const jobs: AdmittedRoutedJob[] = [];
   for (const r of routed) {
     for (const [url, sub] of r.perRelay) {
       jobs.push({ urls: [url], filters: [sub] });
@@ -32,17 +31,17 @@ export function jobsForFilters(
 }
 
 export async function fetchGossip(
-  pool: Pool,
+  dialer: RelayDialer,
   gossip: Gossip,
   filters: ReadonlyArray<Filter>,
-  defaultRelays: () => ReadonlyArray<string>,
+  defaultRelays: () => ReadonlyArray<AdmittedRelayUrl>,
   opts?: {
     timeoutMs?: number | undefined;
     signal?: AbortSignal | undefined;
     onEvent?: ((event: Event, relayUrl: string) => void) | undefined;
   },
 ): Promise<Event[]> {
-  return fetchRouted(pool, jobsForFilters(gossip, filters, defaultRelays), {
+  return dialer.fetchRouted(jobsForFilters(gossip, filters, defaultRelays), {
     timeoutMs: opts?.timeoutMs,
     signal: opts?.signal,
     onEvent: opts?.onEvent,
@@ -50,11 +49,11 @@ export async function fetchGossip(
 }
 
 export function subscribeGossip(
-  pool: Pool,
+  dialer: RelayDialer,
   gossip: Gossip,
   filters: ReadonlyArray<Filter>,
-  defaultRelays: () => ReadonlyArray<string>,
-  opts: FanInOptions,
+  defaultRelays: () => ReadonlyArray<AdmittedRelayUrl>,
+  opts: PoolSubscribeOptions,
 ): Closer {
   const jobs = jobsForFilters(gossip, filters, defaultRelays);
   if (jobs.length === 0) {
@@ -65,5 +64,5 @@ export function subscribeGossip(
       },
     };
   }
-  return fanIn(pool, jobs, opts);
+  return dialer.subscribeRouted(jobs, opts);
 }

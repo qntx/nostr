@@ -7,6 +7,8 @@ import type { Filter } from "../core/filter.ts";
 import { assertSubscriptionId } from "../core/message.ts";
 import type { CountResult } from "../core/message.ts";
 import { normalizeURL } from "../core/util.ts";
+import { admitRelayUrls } from "../nips/relay-admission.ts";
+import type { AdmittedRelayUrl } from "../nips/relay-admission.ts";
 import { RelayConnectionError, RelayPublishError, RelaySuspendedError } from "./error.ts";
 import { fanIn, fetchRouted } from "./fan-in.ts";
 import { Relay, RelayStatus } from "./relay.ts";
@@ -47,6 +49,77 @@ function insecureOrigins(entries: ReadonlyArray<string>): Set<string> {
   );
 }
 
+/**
+ * Default soft cap on connected non-pinned relays — see {@link PoolOptions.maxRelays} for the
+ * reasoning. Pass `Number.POSITIVE_INFINITY` to disable.
+ */
+export const DEFAULT_MAX_RELAYS = 64;
+
+/** One fan-in job whose URLs are admitted (dialable) relay URLs. */
+export type AdmittedRoutedJob = {
+  urls: ReadonlyArray<AdmittedRelayUrl>;
+  filters: ReadonlyArray<Filter>;
+  id?: string | undefined;
+};
+
+/**
+ * The relay-dialing surface SDK layers above relay (loaders, client, signer) use. Every URL
+ * parameter is an {@link AdmittedRelayUrl} — untrusted input must pass through `admit` (or
+ * `configuredRelayUrls` for caller-configured relays) before any dial. {@link Pool} satisfies this
+ * structurally.
+ */
+export type RelayDialer = {
+  admit: (urls: Iterable<unknown>, max?: number) => AdmittedRelayUrl[];
+  connectedUrls: () => AdmittedRelayUrl[];
+  ensureRelay: (
+    url: AdmittedRelayUrl,
+    opts?: { signal?: AbortSignal | undefined; timeoutMs?: number | undefined },
+  ) => Promise<Relay>;
+  fetch: (
+    relays: ReadonlyArray<AdmittedRelayUrl>,
+    filters: ReadonlyArray<Filter>,
+    opts?: {
+      timeoutMs?: number | undefined;
+      signal?: AbortSignal | undefined;
+      onEvent?: ((event: Event, relayUrl: string) => void) | undefined;
+    },
+  ) => Promise<Event[]>;
+  fetchEach: (
+    relays: ReadonlyArray<AdmittedRelayUrl>,
+    filters: ReadonlyArray<Filter>,
+    opts?: { timeoutMs?: number | undefined; signal?: AbortSignal | undefined },
+  ) => Promise<PoolFetchResult[]>;
+  subscribe: (
+    relays: ReadonlyArray<AdmittedRelayUrl>,
+    filters: ReadonlyArray<Filter>,
+    opts?: PoolSubscribeOptions,
+  ) => Closer;
+  publish: (
+    relays: ReadonlyArray<AdmittedRelayUrl>,
+    event: Event,
+    opts?: { timeoutMs?: number | undefined },
+  ) => Promise<PoolPublishResult[]>;
+  publishAny: (
+    relays: ReadonlyArray<AdmittedRelayUrl>,
+    event: Event,
+    opts?: { timeoutMs?: number | undefined },
+  ) => Promise<Extract<PoolPublishResult, { status: "ok" }>>;
+  count: (
+    relays: ReadonlyArray<AdmittedRelayUrl>,
+    filters: ReadonlyArray<Filter>,
+    opts?: { timeoutMs?: number | undefined; signal?: AbortSignal | undefined },
+  ) => Promise<PoolCountResult[]>;
+  fetchRouted: (
+    jobs: ReadonlyArray<AdmittedRoutedJob>,
+    opts?: {
+      timeoutMs?: number | undefined;
+      signal?: AbortSignal | undefined;
+      onEvent?: ((event: Event, relayUrl: string) => void) | undefined;
+    },
+  ) => Promise<Event[]>;
+  subscribeRouted: (jobs: ReadonlyArray<AdmittedRoutedJob>, opts?: PoolSubscribeOptions) => Closer;
+};
+
 /** Pool-wide options applied to every managed relay. */
 export type PoolOptions = Omit<RelayOptions, "authSigner"> & {
   /**
@@ -73,9 +146,19 @@ export type PoolOptions = Omit<RelayOptions, "authSigner"> & {
    * Soft cap on connected non-pinned relays. When `ensureRelay` would create a new non-pinned relay
    * at the cap, the least-recently-used idle one is closed first (idle = no subscriptions and no
    * in-flight requests). If none is idle the connect proceeds anyway — the cap never fails a
-   * request.
+   * request. Default {@link DEFAULT_MAX_RELAYS} (64): the cap is soft — it only closes idle
+   * non-pinned relays and never fails a request; 64 leaves room for a client's default relays
+   * (typically ≤ 8) plus outbox routing for a following list of a few hundred authors at ≤ 3–4
+   * relays each, where real-world distinct write relays concentrate on a few dozen; beyond it idle
+   * connections are recycled instead of accumulating. Pass `Number.POSITIVE_INFINITY` to disable.
    */
   maxRelays?: number | undefined;
+  /**
+   * Admission of relay URLs learned from untrusted data ({@link Pool.admit}): when false (default),
+   * private/loopback hosts are dropped. Caller-configured relays are never filtered — this only
+   * governs `admit`.
+   */
+  allowPrivateHosts?: boolean | undefined;
   /** Normalized URLs never closed by idle cleanup or `maxRelays` eviction. */
   pinnedUrls?: ReadonlyArray<string> | undefined;
   /**
@@ -181,13 +264,14 @@ export class Pool {
   readonly #relays = new Map<string, Relay>();
   readonly #relayOptions: Omit<RelayOptions, "authSigner">;
   readonly #automaticallyAuth: PoolOptions["automaticallyAuth"];
-  readonly #maxRelays: number | undefined;
+  readonly #maxRelays: number;
   readonly #invalidEventPolicy: InvalidEventPolicy | undefined;
   readonly #events = new Emitter<PoolEventMap>();
   readonly #lastActivity = new Map<string, number>();
   readonly #idleTimeoutMs: number;
   #idleTimer: ReturnType<typeof setInterval> | undefined;
   #allowInsecure: boolean;
+  readonly #allowPrivateHosts: boolean;
   #trustedInsecure: Set<string>;
   #pinned: Set<string>;
   /** Per-relay timestamps of verification failures inside the sliding window. */
@@ -200,6 +284,7 @@ export class Pool {
     const {
       automaticallyAuth,
       allowInsecure,
+      allowPrivateHosts,
       trustedInsecureOrigins,
       idleTimeoutMs,
       idleCleanupIntervalMs,
@@ -210,9 +295,10 @@ export class Pool {
     } = opts;
     this.#relayOptions = relayOptions;
     this.#automaticallyAuth = automaticallyAuth;
-    this.#maxRelays = maxRelays;
+    this.#maxRelays = maxRelays ?? DEFAULT_MAX_RELAYS;
     this.#invalidEventPolicy = invalidEventPolicy;
     this.#allowInsecure = allowInsecure ?? false;
+    this.#allowPrivateHosts = allowPrivateHosts ?? false;
     this.#trustedInsecure = insecureOrigins(trustedInsecureOrigins ?? []);
     this.#pinned = new Set((pinnedUrls ?? []).map(normalizeURL));
     this.#idleTimeoutMs = idleTimeoutMs ?? 0;
@@ -362,7 +448,7 @@ export class Pool {
    */
   #enforceMaxRelays(incoming: string): void {
     const cap = this.#maxRelays;
-    if (cap === undefined || this.#pinned.has(incoming)) {
+    if (cap === Number.POSITIVE_INFINITY || this.#pinned.has(incoming)) {
       return;
     }
     let count = 0;
@@ -678,13 +764,64 @@ export class Pool {
   }
 
   /** Currently connected URLs. Unlike listRelays(), excludes reconnecting/disconnected entries. */
-  connectedUrls(): string[] {
-    const urls: string[] = [];
+  connectedUrls(): AdmittedRelayUrl[] {
+    const urls: AdmittedRelayUrl[] = [];
     for (const [url, relay] of this.#relays) {
       if (relay.connected) {
-        urls.push(url);
+        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a URL already pooled is dialable by construction
+        urls.push(url as AdmittedRelayUrl);
       }
     }
     return urls;
+  }
+
+  /**
+   * Admit relay URLs learned from untrusted data through this pool's policy — the current
+   * `allowInsecure` plus the construction-time `allowPrivateHosts`. See {@link admitRelayUrls}.
+   */
+  admit(urls: Iterable<unknown>, max?: number): AdmittedRelayUrl[] {
+    return admitRelayUrls(
+      urls,
+      { allowInsecure: this.#allowInsecure, allowPrivateHosts: this.#allowPrivateHosts },
+      max,
+    );
+  }
+
+  /**
+   * Execute routed jobs as one fan-in subscription: dedupe by event id across every job's URLs.
+   * Routing itself (Gossip) is the caller's job.
+   */
+  subscribeRouted(jobs: ReadonlyArray<AdmittedRoutedJob>, opts: PoolSubscribeOptions = {}): Closer {
+    if (opts.id !== undefined) {
+      assertSubscriptionId(opts.id);
+    }
+    return fanIn(this, jobs, {
+      onEvent: opts.onEvent,
+      onEose: opts.onEose,
+      onClose: opts.onClose,
+      signal: opts.signal,
+      eoseTimeoutMs: opts.eoseTimeoutMs,
+      alreadyHaveEvent: opts.alreadyHaveEvent,
+      onEventSeen: opts.onEventSeen,
+      closeOnEose: opts.closeOnEose,
+      connectTimeoutMs: this.#relayOptions.connectTimeoutMs,
+    });
+  }
+
+  /** One-shot fetch over routed jobs; dedupe by id across every job's URLs. */
+  async fetchRouted(
+    jobs: ReadonlyArray<AdmittedRoutedJob>,
+    opts?: {
+      timeoutMs?: number | undefined;
+      signal?: AbortSignal | undefined;
+      onEvent?: ((event: Event, relayUrl: string) => void) | undefined;
+    },
+  ): Promise<Event[]> {
+    return fetchRouted(this, jobs, {
+      timeoutMs: opts?.timeoutMs,
+      signal: opts?.signal,
+      connectTimeoutMs: this.#relayOptions.connectTimeoutMs,
+      onEvent: opts?.onEvent,
+    });
   }
 }

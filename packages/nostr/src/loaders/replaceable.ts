@@ -49,10 +49,13 @@ export function createReplaceableLoader(ctx: LoaderContext, kind: number): Repla
   const loader = new DataLoader<Key, ReplaceableLoadResult, string>(
     async (keys) => {
       const authors = [...new Set(keys.map((k) => k.pubkey))];
-      const relays = [...new Set([...keys.flatMap((k) => k.hints ?? []), ...ctx.relays])];
+      // per-key hints are untrusted: at most MAX_RELAY_HINTS_PER_SOURCE admitted URLs per key
+      const relays = [
+        ...new Set([...keys.flatMap((k) => ctx.dialer.admit(k.hints ?? [])), ...ctx.relays]),
+      ];
       if (relays.length > 0) {
         const filter: Filter = { kinds: [kind], authors };
-        await ctx.pool.fetch(relays, [filter], {
+        await ctx.dialer.fetch(relays, [filter], {
           timeoutMs: ctx.fetchTimeoutMs,
           onEvent: (event, relayUrl) => ctx.ingest(event, relayUrl),
         });

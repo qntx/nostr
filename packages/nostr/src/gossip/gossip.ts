@@ -4,19 +4,21 @@ import { isReplaceableWinner } from "../core/event.ts";
 import type { Filter } from "../core/filter.ts";
 import { canonicalizeFilter } from "../core/filter.ts";
 import { Kind } from "../core/kind.ts";
-import { normalizeRelayUrls, normalizeURL, nowSeconds } from "../core/util.ts";
+import { nowSeconds } from "../core/util.ts";
 import { parseDmRelayList } from "../nips/nip17.ts";
 import { parseRelayList } from "../nips/nip65.ts";
 import type { RelayListItem } from "../nips/nip65.ts";
+import { DEFAULT_RELAY_ADMISSION, admitRelayUrls } from "../nips/relay-admission.ts";
+import type { AdmittedRelayUrl, RelayAdmissionPolicy } from "../nips/relay-admission.ts";
 
 /** Relay routing state for one pubkey: NIP-65 outbox/inbox plus NIP-17 DM relays. */
 export type PubkeyRoutes = {
-  /** Relays the user writes to (outbox). NIP-65. */
-  readonly write: ReadonlyArray<string>;
-  /** Relays the user reads from (inbox). NIP-65. */
-  readonly read: ReadonlyArray<string>;
-  /** Relays for NIP-17 gift-wrap delivery. Kind 10050. */
-  readonly dm: ReadonlyArray<string>;
+  /** Relays the user writes to (outbox). NIP-65. Admitted at ingest — dialable. */
+  readonly write: ReadonlyArray<AdmittedRelayUrl>;
+  /** Relays the user reads from (inbox). NIP-65. Admitted at ingest — dialable. */
+  readonly read: ReadonlyArray<AdmittedRelayUrl>;
+  /** Relays for NIP-17 gift-wrap delivery. Kind 10050. Admitted at ingest — dialable. */
+  readonly dm: ReadonlyArray<AdmittedRelayUrl>;
   /** `created_at` of the last accepted kind:10002 list. */
   readonly updatedAt: number;
   /** `created_at` of the last accepted kind:10050 list. */
@@ -29,8 +31,8 @@ export type PubkeyRoutes = {
 
 /** A filter split by gossip routes: per-relay narrowed filters plus the unrouted remainder. */
 export type RoutedFilter = {
-  /** Url → already-narrowed filter. Empty when nothing routed. */
-  readonly perRelay: ReadonlyMap<string, Filter>;
+  /** Admitted url → already-narrowed filter. Empty when nothing routed. */
+  readonly perRelay: ReadonlyMap<AdmittedRelayUrl, Filter>;
   /**
    * Unrouted work for the caller:
    *
@@ -53,6 +55,11 @@ export type GossipOptions = {
    * inserting beyond the cap drops the oldest entry. Default 10_000.
    */
   maxPubkeys?: number | undefined;
+  /**
+   * Admission policy for relay URLs learned from list events: private hosts and plaintext `ws://`
+   * (non-.onion) are dropped by default. Default {@link DEFAULT_RELAY_ADMISSION}.
+   */
+  admission?: RelayAdmissionPolicy | undefined;
 };
 
 function emptyRoutes(): PubkeyRoutes {
@@ -73,10 +80,12 @@ export class Gossip {
   readonly #routes = new Map<string, PubkeyRoutes>();
   readonly #maxRelays: number;
   readonly #maxPubkeys: number;
+  readonly #admission: RelayAdmissionPolicy;
 
   constructor(opts: GossipOptions = {}) {
     this.#maxRelays = opts.maxRelaysPerPubkey ?? 4;
     this.#maxPubkeys = opts.maxPubkeys ?? 10_000;
+    this.#admission = opts.admission ?? DEFAULT_RELAY_ADMISSION;
   }
 
   /**
@@ -132,13 +141,13 @@ export class Gossip {
       return false;
     }
 
-    const write: string[] = [];
-    const read: string[] = [];
+    const write: AdmittedRelayUrl[] = [];
+    const read: AdmittedRelayUrl[] = [];
     for (const item of items) {
-      let url: string;
-      try {
-        url = normalizeURL(item.url);
-      } catch {
+      // list entries are untrusted: explicit ws(s) scheme as written, no private hosts,
+      // no plaintext outside .onion — admission normalizes exactly like the loop it replaces
+      const [url] = admitRelayUrls([item.url], this.#admission, Number.POSITIVE_INFINITY);
+      if (url === undefined) {
         continue;
       }
       if (item.marker !== "read" && !write.includes(url)) {
@@ -184,7 +193,7 @@ export class Gossip {
       return false;
     }
 
-    const dm = normalizeRelayUrls(relays);
+    const dm = admitRelayUrls(relays, this.#admission, Number.POSITIVE_INFINITY);
 
     this.#put(pk, {
       write: prev.write,
@@ -202,16 +211,16 @@ export class Gossip {
     return this.#lookup(pubkey.toLowerCase());
   }
 
-  outboxRelays(pubkey: string): ReadonlyArray<string> {
+  outboxRelays(pubkey: string): ReadonlyArray<AdmittedRelayUrl> {
     return this.#lookup(pubkey.toLowerCase())?.write ?? [];
   }
 
-  inboxRelays(pubkey: string): ReadonlyArray<string> {
+  inboxRelays(pubkey: string): ReadonlyArray<AdmittedRelayUrl> {
     return this.#lookup(pubkey.toLowerCase())?.read ?? [];
   }
 
   /** NIP-17 kind:10050 delivery relays for gift-wraps. */
-  dmRelays(pubkey: string): ReadonlyArray<string> {
+  dmRelays(pubkey: string): ReadonlyArray<AdmittedRelayUrl> {
     return this.#lookup(pubkey.toLowerCase())?.dm ?? [];
   }
 
@@ -258,7 +267,7 @@ export class Gossip {
 
     // both authors and #p: send full filter to union of routes
     const unionKeys = new Set([...(authors ?? []), ...(pTags ?? [])]);
-    const relays = new Set<string>();
+    const relays = new Set<AdmittedRelayUrl>();
     let anyUnrouted = false;
     for (const pk of unionKeys) {
       const r = this.#lookup(pk);
@@ -274,7 +283,7 @@ export class Gossip {
     if (relays.size === 0) {
       return { perRelay: new Map(), remainder: filter };
     }
-    const map = new Map<string, Filter>();
+    const map = new Map<AdmittedRelayUrl, Filter>();
     for (const url of relays) {
       map.set(url, { ...filter });
     }
@@ -290,7 +299,7 @@ export class Gossip {
       authors: pks,
     }),
   ): RoutedFilter {
-    const perRelay = new Map<string, string[]>();
+    const perRelay = new Map<AdmittedRelayUrl, string[]>();
     const unrouted: string[] = [];
     let anyRoute = false;
 
@@ -313,7 +322,7 @@ export class Gossip {
       return { perRelay: new Map(), remainder: filter };
     }
 
-    const map = new Map<string, Filter>();
+    const map = new Map<AdmittedRelayUrl, Filter>();
     for (const [url, pks] of perRelay) {
       map.set(url, narrow(filter, pks));
     }

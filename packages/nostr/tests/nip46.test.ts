@@ -8,6 +8,7 @@ import {
   Kind,
   Nip46Signer,
   Pool,
+  configuredRelayUrls,
   finalizeEvent,
   getPublicKey,
   verifyEvent,
@@ -552,6 +553,8 @@ describe("Nip46Signer", () => {
         {
           clientSigner: clientSigner(),
           createPool: () => ({
+            admit: (urls) =>
+              configuredRelayUrls([...urls].filter((u): u is string => typeof u === "string")),
             subscribe: () => ({
               close: () => {
                 subClosed = true;
@@ -678,7 +681,7 @@ describe("Nip46Signer", () => {
         }),
         { clientSigner: clientSigner(), createPool: testPool, timeoutMs: 3000 },
       );
-      expect(signer.bunker.relays).toStrictEqual(["wss://new.example"]);
+      expect(signer.bunker.relays).toStrictEqual(["wss://new.example/"]);
       await signer.logout();
     } finally {
       remote.close();
@@ -955,6 +958,8 @@ describe("issue #130", () => {
       {
         clientSigner: clientSigner(),
         createPool: () => ({
+          admit: (urls) =>
+            configuredRelayUrls([...urls].filter((u): u is string => typeof u === "string")),
           subscribe: () => ({ close: () => {} }),
           publish: async () => {
             await Promise.resolve();
@@ -1045,6 +1050,8 @@ describe("Nip46Signer.fromNostrConnectURI hardening", () => {
       subs.at(-1)?.opts?.onEvent?.(resp);
     };
     const transport: Nip46Transport = {
+      admit: (urls) =>
+        configuredRelayUrls([...urls].filter((u): u is string => typeof u === "string")),
       subscribe: (_relays, _filters, o) => {
         const entry: CapturedSub = { opts: o, closes: [] };
         subs.push(entry);

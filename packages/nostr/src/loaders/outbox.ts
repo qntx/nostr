@@ -6,9 +6,12 @@ import type { Filter } from "../core/filter.ts";
 import { Kind } from "../core/kind.ts";
 import { invokeSafely } from "../core/report.ts";
 import type { Mutable } from "../core/util.ts";
-import { normalizeRelayUrls, nowSeconds } from "../core/util.ts";
+import { nowSeconds } from "../core/util.ts";
 import type { Gossip } from "../gossip/gossip.ts";
-import type { Pool } from "../relay/pool.ts";
+import { configuredRelayUrls } from "../nips/relay-admission.ts";
+import type { AdmittedRelayUrl } from "../nips/relay-admission.ts";
+import type { RelayDialer } from "../relay/pool.ts";
+import { RecentIds } from "../relay/recent-ids.ts";
 import { DEFAULT_REQUEST_TIMEOUT_MS } from "../relay/relay.ts";
 import type { Closer } from "../relay/subscription.ts";
 import { toStorageError } from "../storage/error.ts";
@@ -27,10 +30,14 @@ export const BOUND_FLUSH_MS = 1000;
 
 /** Options for {@link OutboxFeed}. */
 export type OutboxFeedOptions = {
-  pool: Pool;
+  /** The relay dialer every fetch/subscribe goes through ({@link LoaderContextOptions.dialer}). */
+  dialer: RelayDialer;
   gossip: Gossip;
   storage: EventStore;
-  /** Fallback relays when an author has no known outbox routes. */
+  /**
+   * Fallback relays when an author has no known outbox routes. Caller-configured: branded with
+   * {@link configuredRelayUrls} (normalized, never filtered).
+   */
   discoveryRelays: ReadonlyArray<string>;
   authors: ReadonlyArray<string>;
   /** Event kinds to fetch. Default `[Kind.TextNote]`. */
@@ -64,24 +71,26 @@ export type OutboxFeedOptions = {
 export function groupAuthorsByOutboxRelay(
   authors: ReadonlyArray<string>,
   gossip: Gossip,
-  discoveryRelays: ReadonlyArray<string>,
+  discoveryRelays: ReadonlyArray<AdmittedRelayUrl>,
   maxRelaysPerAuthor = 3,
-  prefer: ReadonlyArray<string> = [],
-): Map<string, string[]> {
+  prefer: ReadonlyArray<AdmittedRelayUrl> = [],
+): Map<AdmittedRelayUrl, string[]> {
   const leftover = new Set(
     (gossip.route({ authors: authors.map((a) => a.toLowerCase()) }).remainder?.authors ?? []).map(
       (a) => a.toLowerCase(),
     ),
   );
-  const preferSet = new Set(normalizeRelayUrls(prefer));
-  const discovery = normalizeRelayUrls(discoveryRelays);
-  const map = new Map<string, string[]>();
+  const preferSet = new Set<string>(prefer);
+  const discovery = discoveryRelays;
+  const map = new Map<AdmittedRelayUrl, string[]>();
 
   for (const author of authors) {
     const pk = author.toLowerCase();
-    const urls = leftover.has(pk) ? discovery : gossip.outboxRelays(pk);
-    const preferred: string[] = [];
-    const rest: string[] = [];
+    const urls: ReadonlyArray<AdmittedRelayUrl> = leftover.has(pk)
+      ? discovery
+      : gossip.outboxRelays(pk);
+    const preferred: AdmittedRelayUrl[] = [];
+    const rest: AdmittedRelayUrl[] = [];
     for (const url of urls) {
       if (preferSet.has(url)) {
         preferred.push(url);
@@ -105,10 +114,10 @@ export function groupAuthorsByOutboxRelay(
  * relays (with discovery fallback).
  */
 export class OutboxFeed {
-  readonly #pool: Pool;
+  readonly #dialer: RelayDialer;
   readonly #gossip: Gossip;
   readonly #storage: EventStore;
-  readonly #discovery: string[];
+  readonly #discovery: AdmittedRelayUrl[];
   readonly #kinds: number[];
   readonly #maxRelays: number;
   readonly #timeoutMs: number;
@@ -128,10 +137,10 @@ export class OutboxFeed {
   #closed = false;
 
   constructor(opts: OutboxFeedOptions) {
-    this.#pool = opts.pool;
+    this.#dialer = opts.dialer;
     this.#gossip = opts.gossip;
     this.#storage = opts.storage;
-    this.#discovery = [...opts.discoveryRelays];
+    this.#discovery = configuredRelayUrls(opts.discoveryRelays);
     this.#authors = [...new Set(opts.authors.map((a) => a.toLowerCase()))];
     this.#kinds = [...(opts.kinds ?? [Kind.TextNote])];
     this.#maxRelays = opts.maxRelaysPerAuthor ?? 3;
@@ -193,7 +202,7 @@ export class OutboxFeed {
       this.#gossip,
       this.#discovery,
       this.#maxRelays,
-      this.#pool.connectedUrls(),
+      this.#dialer.connectedUrls(),
     );
 
     if (byRelay.size === 0) {
@@ -207,7 +216,7 @@ export class OutboxFeed {
 
         const filters = this.#syncFilters(authors, opts);
         try {
-          const batch = await this.#pool.fetch([url], filters, {
+          const batch = await this.#dialer.fetch([url], filters, {
             timeoutMs: this.#timeoutMs,
             signal: opts?.signal,
             onEvent: (event, relayUrl) => invokeSafely(() => this.#seen?.(event, relayUrl)),
@@ -260,10 +269,11 @@ export class OutboxFeed {
       this.#gossip,
       this.#discovery,
       this.#maxRelays,
-      this.#pool.connectedUrls(),
+      this.#dialer.connectedUrls(),
     );
 
-    const seen = new Set<string>();
+    // bounded dedupe (F14 sibling): an unbounded Set here grows forever on a long-lived feed
+    const seen = new RecentIds();
     const closers: Closer[] = [];
     const since = opts?.since ?? nowSeconds() - 60;
 
@@ -274,7 +284,7 @@ export class OutboxFeed {
         since,
       };
       closers.push(
-        this.#pool.subscribe([url], [filter], {
+        this.#dialer.subscribe([url], [filter], {
           signal: opts?.signal,
           onEvent: (event, relayUrl) => {
             invokeSafely(() => this.#seen?.(event, relayUrl));

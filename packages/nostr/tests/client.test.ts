@@ -1263,7 +1263,7 @@ describe("Client", () => {
     await client.shutdown();
   });
 
-  test("gossip publish caps e/a hints at 5 unique URLs", async () => {
+  test("gossip publish caps e/a hints at 3 unique URLs", async () => {
     const author = new KeysSigner(SK);
     const client = new Client({
       signer: author,
@@ -1284,7 +1284,8 @@ describe("Client", () => {
     const eventUrls = MockWebSocket.instances
       .filter((ws) => ws.sent.some((s) => (JSON.parse(s) as unknown[])[0] === "EVENT"))
       .map((ws) => ws.url);
-    expect(eventUrls.filter((u) => u.includes("hint"))).toHaveLength(5);
+    expect(eventUrls.filter((u) => u.includes("hint"))).toHaveLength(3);
+    expect(eventUrls.some((u) => u.includes("hint3.example"))).toBe(false);
     expect(eventUrls.some((u) => u.includes("hint5.example"))).toBe(false);
     expect(eventUrls.some((u) => u.includes("default.example"))).toBe(false);
 

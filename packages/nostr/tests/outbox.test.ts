@@ -9,6 +9,7 @@ import {
   MemoryEventStore,
   OutboxFeed,
   StorageError,
+  configuredRelayUrls,
   groupAuthorsByOutboxRelay,
   relayListEventBuilder,
   normalizeURL,
@@ -253,7 +254,7 @@ describe("groupAuthorsByOutboxRelay", () => {
     const map = groupAuthorsByOutboxRelay(
       [a.publicKey, b.publicKey],
       gossip,
-      ["wss://discovery.example"],
+      configuredRelayUrls(["wss://discovery.example"]),
       4,
     );
 
@@ -274,9 +275,13 @@ describe("groupAuthorsByOutboxRelay", () => {
       { url: "wss://d.example", marker: "both" },
     ]);
 
-    const map = groupAuthorsByOutboxRelay([a.publicKey], gossip, ["wss://discovery.example"], 3, [
-      normalizeURL("wss://d.example"),
-    ]);
+    const map = groupAuthorsByOutboxRelay(
+      [a.publicKey],
+      gossip,
+      configuredRelayUrls(["wss://discovery.example"]),
+      3,
+      configuredRelayUrls(["wss://d.example"]),
+    );
 
     const urls = [...map.keys()];
     expect(urls).toHaveLength(3);
@@ -296,10 +301,13 @@ describe("groupAuthorsByOutboxRelay", () => {
     ]);
 
     const extra = normalizeURL("wss://connected-other.example");
-    const map = groupAuthorsByOutboxRelay([a.publicKey], gossip, ["wss://discovery.example"], 3, [
-      extra,
-      normalizeURL("wss://b.example"),
-    ]);
+    const map = groupAuthorsByOutboxRelay(
+      [a.publicKey],
+      gossip,
+      configuredRelayUrls(["wss://discovery.example"]),
+      3,
+      configuredRelayUrls(["wss://connected-other.example", "wss://b.example"]),
+    );
 
     const urls = [...map.keys()];
     expect(urls).toHaveLength(2);
@@ -312,11 +320,20 @@ describe("groupAuthorsByOutboxRelay", () => {
   test("discovery fallback prefers a connected URL after canonicalize", () => {
     const gossip = new Gossip();
     const a = Keys.fromSecretKey(SK_A);
-    const discovery = ["wss://a.example", "wss://b.example", "wss://c.example", "wss://d.example"];
-
-    const withSlash = groupAuthorsByOutboxRelay([a.publicKey], gossip, discovery, 3, [
-      normalizeURL("wss://d.example"),
+    const discovery = configuredRelayUrls([
+      "wss://a.example",
+      "wss://b.example",
+      "wss://c.example",
+      "wss://d.example",
     ]);
+
+    const withSlash = groupAuthorsByOutboxRelay(
+      [a.publicKey],
+      gossip,
+      discovery,
+      3,
+      configuredRelayUrls(["wss://d.example"]),
+    );
     const slashed = [...withSlash.keys()];
     expect(slashed).toHaveLength(3);
     expect(slashed[0]).toBe(normalizeURL("wss://d.example"));
@@ -324,9 +341,13 @@ describe("groupAuthorsByOutboxRelay", () => {
     expect(slashed).toContain(normalizeURL("wss://b.example"));
     expect(slashed.some((u) => u.includes("c.example"))).toBe(false);
 
-    const withoutSlash = groupAuthorsByOutboxRelay([a.publicKey], gossip, discovery, 3, [
-      "wss://d.example",
-    ]);
+    const withoutSlash = groupAuthorsByOutboxRelay(
+      [a.publicKey],
+      gossip,
+      discovery,
+      3,
+      configuredRelayUrls(["wss://d.example"]),
+    );
     expect([...withoutSlash.keys()][0]).toBe(normalizeURL("wss://d.example"));
     expect([...withoutSlash.keys()]).toStrictEqual(slashed);
   });
@@ -400,7 +421,7 @@ describe("OutboxFeed", () => {
     await client.connect();
     const got: string[] = [];
     const feed = new OutboxFeed({
-      pool: client.pool,
+      dialer: client.pool,
       gossip,
       storage: client.storage,
       discoveryRelays: client.relays,
@@ -434,7 +455,7 @@ describe("OutboxFeed", () => {
 
     const client = await feedClient({ store, gossip });
     const feed = new OutboxFeed({
-      pool: client.pool,
+      dialer: client.pool,
       gossip,
       storage: store,
       discoveryRelays: client.relays,
@@ -472,7 +493,7 @@ describe("OutboxFeed", () => {
 
     const client = await feedClient({ store, gossip });
     const feed = new OutboxFeed({
-      pool: client.pool,
+      dialer: client.pool,
       gossip,
       storage: store,
       discoveryRelays: client.relays,
@@ -516,7 +537,7 @@ describe("OutboxFeed", () => {
 
     await client.connect();
     const feed = new OutboxFeed({
-      pool: client.pool,
+      dialer: client.pool,
       gossip,
       storage: store,
       discoveryRelays: client.relays,
@@ -562,7 +583,7 @@ describe("OutboxFeed", () => {
 
     await client.connect();
     const feed = new OutboxFeed({
-      pool: client.pool,
+      dialer: client.pool,
       gossip,
       storage: store,
       discoveryRelays: client.relays,
@@ -611,7 +632,7 @@ describe("OutboxFeed", () => {
 
     await client.connect();
     const feed = new OutboxFeed({
-      pool: client.pool,
+      dialer: client.pool,
       gossip,
       storage: store,
       discoveryRelays: client.relays,
@@ -665,7 +686,7 @@ describe("OutboxFeed", () => {
     await client.pool.ensureRelay("wss://out-d.example");
 
     const feed = new OutboxFeed({
-      pool: client.pool,
+      dialer: client.pool,
       gossip,
       storage: client.storage,
       discoveryRelays: client.relays,
@@ -707,7 +728,7 @@ describe("OutboxFeed", () => {
     await client.pool.ensureRelay("wss://other.example");
 
     const feed = new OutboxFeed({
-      pool: client.pool,
+      dialer: client.pool,
       gossip,
       storage: client.storage,
       discoveryRelays: client.relays,
@@ -741,7 +762,7 @@ describe("OutboxFeed", () => {
 
     const client = await feedClient({ store, gossip });
     const feed = new OutboxFeed({
-      pool: client.pool,
+      dialer: client.pool,
       gossip,
       storage: store,
       discoveryRelays: client.relays,
@@ -834,7 +855,7 @@ describe("OutboxFeed", () => {
 
     const client = await feedClient({ store, gossip });
     const feed = new OutboxFeed({
-      pool: client.pool,
+      dialer: client.pool,
       gossip,
       storage: store,
       discoveryRelays: client.relays,
@@ -993,7 +1014,7 @@ describe("OutboxFeed", () => {
 
     const client = await feedClient({ store, gossip });
     const feed = new OutboxFeed({
-      pool: client.pool,
+      dialer: client.pool,
       gossip,
       storage: store,
       discoveryRelays: client.relays,
@@ -1048,7 +1069,7 @@ describe("OutboxFeed sync since clamp", () => {
 
     await client.connect();
     const feed = new OutboxFeed({
-      pool: client.pool,
+      dialer: client.pool,
       gossip,
       storage: store,
       discoveryRelays: client.relays,

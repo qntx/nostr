@@ -68,7 +68,7 @@ function idsOf(filters: ReadonlyArray<Filter>): string[] {
 
 function makeCtx(pool: Pool, relays: string[] = [RELAY]): LoaderContext {
   return new LoaderContext({
-    pool,
+    dialer: pool,
     relays,
     index: new ReactiveEventStore(),
     fetchTimeoutMs: FETCH_TIMEOUT_MS,
@@ -160,10 +160,10 @@ describe("createEventLoader overlapping fetches", () => {
     const hint = "wss://hint.example";
     await expect(loader.load({ id: ID1, relays: [hint] })).resolves.toBeUndefined();
     expect(fetchCalls).toBe(1);
-    expect(seen).toStrictEqual([[hint, RELAY]]);
+    expect(seen).toStrictEqual([[`${hint}/`, `${RELAY}/`]]);
     await expect(loader.load(ID1)).resolves.toBeUndefined();
     expect(fetchCalls).toBe(2);
-    expect(seen).toStrictEqual([[hint, RELAY], [RELAY]]);
+    expect(seen).toStrictEqual([[`${hint}/`, `${RELAY}/`], [`${RELAY}/`]]);
   });
 
   test("a miss does not block a later fetch from resolving", async () => {
@@ -239,7 +239,7 @@ describe("createEventLoader overlapping fetches", () => {
     const loader = createEventLoader(makeCtx(pool, []));
     const hint = "wss://hint.example";
     await expect(loader.load({ id: ID1, relays: [hint] })).resolves.toBeUndefined();
-    expect(seen).toStrictEqual([[hint]]);
+    expect(seen).toStrictEqual([[`${hint}/`]]);
   });
 
   test("index winner selection: newer version of an addressable ref wins", async () => {

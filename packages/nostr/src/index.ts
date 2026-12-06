@@ -238,3 +238,12 @@ export {
   type OutboxFeedOptions,
 } from "./loaders/index.ts";
 export { Gossip, type RoutedFilter, type PubkeyRoutes } from "./gossip/index.ts";
+export {
+  admitRelayUrls,
+  configuredRelayUrls,
+  isPrivateRelayHost,
+  DEFAULT_RELAY_ADMISSION,
+  MAX_RELAY_HINTS_PER_SOURCE,
+  type AdmittedRelayUrl,
+  type RelayAdmissionPolicy,
+} from "./nips/relay-admission.ts";

@@ -13,8 +13,10 @@ import type { Loaders } from "../loaders/index.ts";
 import type { Recipient } from "../nips/nip17.ts";
 import { isGiftWrapKind, requireNip59Crypto } from "../nips/nip59.ts";
 import type { Nip59Crypto } from "../nips/nip59.ts";
+import { MAX_RELAY_HINTS_PER_SOURCE, configuredRelayUrls } from "../nips/relay-admission.ts";
+import type { AdmittedRelayUrl } from "../nips/relay-admission.ts";
 import { Pool } from "../relay/pool.ts";
-import type { PoolFetchResult, PoolPublishResult } from "../relay/pool.ts";
+import type { RelayDialer, PoolFetchResult, PoolPublishResult } from "../relay/pool.ts";
 import type { Closer } from "../relay/subscription.ts";
 import { NoSignerError } from "../signer/error.ts";
 import type { NostrSigner } from "../signer/types.ts";
@@ -59,6 +61,17 @@ function toFilterList(filter: Filter | ReadonlyArray<Filter>): Filter[] {
   return canonicalizeFilters(isFilterList(filter) ? filter : [filter]);
 }
 
+/** Raw `e`/`a` tag relay hints of an event, in tag order (untrusted input for `dialer.admit`). */
+function hintsOf(event: Event): string[] {
+  const hints: string[] = [];
+  for (const tag of event.tags) {
+    if ((tag[0] === "e" || tag[0] === "a") && tag[2] !== undefined) {
+      hints.push(tag[2]);
+    }
+  }
+  return hints;
+}
+
 /** Layer-5 facade: signer + default relays + pool + loaders + gossip + event store. */
 export class Client {
   readonly pool: Pool;
@@ -67,7 +80,8 @@ export class Client {
   readonly storage: EventStore;
   readonly index: ReactiveEventStore;
   #signer: NostrSigner | undefined;
-  #relays: string[];
+  #relays: AdmittedRelayUrl[];
+  readonly #dialer: RelayDialer;
   #shutdown = false;
   readonly #persistEvents: boolean;
   readonly #persistQueue: Event[] = [];
@@ -80,14 +94,18 @@ export class Client {
     const { signer, relays, automaticAuth, gossip, storage, index, persistEvents, ...poolOptions } =
       opts;
     this.#signer = signer;
-    this.#relays = [];
-    for (const raw of relays ?? []) {
-      const url = normalizeURL(raw);
-      if (!this.#relays.includes(url)) {
-        this.#relays.push(url);
-      }
-    }
-    this.gossip = gossip ?? new Gossip();
+    // Client-configured relays are trusted input: branded without filtering.
+    this.#relays = configuredRelayUrls(relays ?? []);
+    // The admission policy is frozen into the default Gossip at construction — a later
+    // pool.setAllowInsecure() does not change an existing Gossip's policy.
+    this.gossip =
+      gossip ??
+      new Gossip({
+        admission: {
+          allowInsecure: poolOptions.allowInsecure ?? false,
+          allowPrivateHosts: poolOptions.allowPrivateHosts ?? false,
+        },
+      });
     this.storage = storage ?? new MemoryEventStore();
     this.index = index ?? new ReactiveEventStore();
     this.#persistEvents = persistEvents ?? true;
@@ -109,14 +127,15 @@ export class Client {
             }
           : undefined,
     });
+    this.#dialer = this.pool;
     this.loaders = createLoaders({
-      pool: this.pool,
+      dialer: this.#dialer,
       relays: this.#relays,
       index: this.index,
       ingest: (event, relayUrl) => this.#ingest(event, relayUrl),
     });
     this.#dmDeps = {
-      pool: this.pool,
+      dialer: this.#dialer,
       gossip: this.gossip,
       hydrateGossip: async (pubkeys) => this.hydrateGossip(pubkeys),
       ingest: (event, relayUrl) => this.#ingest(event, relayUrl),
@@ -128,7 +147,7 @@ export class Client {
       publish: async (eventOrBuilder, opts) => this.publish(eventOrBuilder, opts),
     };
     this.#syncDeps = {
-      pool: this.pool,
+      dialer: this.#dialer,
       storage: this.storage,
       persistEvents: this.#persistEvents,
       assertAlive: () => this.#assertAlive(),
@@ -159,7 +178,8 @@ export class Client {
   }
 
   addRelay(url: string): void {
-    const normalized = normalizeURL(url);
+    // oxlint-disable-next-line typescript/no-non-null-assertion -- exactly one valid input always yields exactly one entry
+    const normalized = configuredRelayUrls([url])[0]!;
     if (!this.#relays.includes(normalized)) {
       this.#relays.push(normalized);
       this.loaders.addRelay(normalized);
@@ -177,7 +197,7 @@ export class Client {
   async connect(opts?: { signal?: AbortSignal | undefined }): Promise<void> {
     this.#assertAlive();
     await Promise.allSettled(
-      this.#relays.map(async (url) => this.pool.ensureRelay(url, { signal: opts?.signal })),
+      this.#relays.map(async (url) => this.#dialer.ensureRelay(url, { signal: opts?.signal })),
     );
   }
 
@@ -210,12 +230,20 @@ export class Client {
     }
   }
 
-  #defaultRelays(urls?: ReadonlyArray<string>): ReadonlyArray<string> {
-    const list = urls ?? this.#relays;
-    if (list.length === 0) {
+  // `urls` overrides are caller-configured (trust site); the client default relays were
+  // branded at construction. Output is always dialable.
+  #defaultRelays(urls?: ReadonlyArray<string>): ReadonlyArray<AdmittedRelayUrl> {
+    if (urls !== undefined) {
+      const list = configuredRelayUrls(urls);
+      if (list.length === 0) {
+        throw new ClientError("no relays configured");
+      }
+      return list;
+    }
+    if (this.#relays.length === 0) {
       throw new ClientError("no relays configured");
     }
-    return list;
+    return this.#relays;
   }
 
   /**
@@ -348,7 +376,7 @@ export class Client {
   }): OutboxFeed {
     this.#assertAlive();
     return new OutboxFeed({
-      pool: this.pool,
+      dialer: this.#dialer,
       gossip: this.gossip,
       storage: this.storage,
       discoveryRelays: this.#relays,
@@ -422,12 +450,12 @@ export class Client {
         ? await this.signEventBuilder(eventOrBuilder)
         : eventOrBuilder;
 
-    let relays = opts?.relays;
+    let relays: ReadonlyArray<string> | ReadonlyArray<AdmittedRelayUrl> | undefined = opts?.relays;
     if (!relays && isGiftWrapKind(event.kind)) {
       relays = giftWrapRelays(this.gossip, event);
     } else if (!relays && opts?.gossip === true) {
-      const urls: string[] = [];
-      const add = (list: ReadonlyArray<string>) => {
+      const urls: AdmittedRelayUrl[] = [];
+      const add = (list: ReadonlyArray<AdmittedRelayUrl>) => {
         for (const url of list) {
           if (!urls.includes(url)) {
             urls.push(url);
@@ -440,29 +468,13 @@ export class Client {
           add(this.gossip.inboxRelays(tag[1]));
         }
       }
-      let hintCount = 0;
-      for (const tag of event.tags) {
-        if (hintCount >= 5) {
-          break;
-        }
-        if ((tag[0] !== "e" && tag[0] !== "a") || tag[2] === undefined) {
-          continue;
-        }
-        try {
-          const url = normalizeURL(tag[2]);
-          if (!urls.includes(url)) {
-            urls.push(url);
-            hintCount += 1;
-          }
-        } catch {
-          // not a relay URL
-        }
-      }
+      // e/a tag relay hints are untrusted data: admission caps at MAX_RELAY_HINTS_PER_SOURCE
+      add(this.#dialer.admit(hintsOf(event), MAX_RELAY_HINTS_PER_SOURCE));
       if (urls.length > 0) {
         relays = urls;
       }
     }
-    const results = await this.pool.publish(this.#defaultRelays(relays), event, {
+    const results = await this.#dialer.publish(this.#defaultRelays(relays), event, {
       timeoutMs: opts?.timeoutMs,
     });
 
@@ -521,12 +533,12 @@ export class Client {
 
     const batch =
       opts?.gossip !== true || opts.relays !== undefined
-        ? await this.pool.fetch(this.#defaultRelays(opts?.relays), filters, {
+        ? await this.#dialer.fetch(this.#defaultRelays(opts?.relays), filters, {
             timeoutMs: opts?.timeoutMs,
             signal: opts?.signal,
             onEvent,
           })
-        : await fetchGossip(this.pool, this.gossip, filters, () => this.#defaultRelays(), {
+        : await fetchGossip(this.#dialer, this.gossip, filters, () => this.#defaultRelays(), {
             timeoutMs: opts?.timeoutMs,
             signal: opts?.signal,
             onEvent,
@@ -565,7 +577,7 @@ export class Client {
   ): Promise<PoolFetchResult[]> {
     this.#assertAlive();
     const filters = toFilterList(filter);
-    const results = await this.pool.fetchEach(this.#defaultRelays(opts?.relays), filters, {
+    const results = await this.#dialer.fetchEach(this.#defaultRelays(opts?.relays), filters, {
       timeoutMs: opts?.timeoutMs,
       signal: opts?.signal,
     });
@@ -617,7 +629,7 @@ export class Client {
     };
 
     if (opts?.gossip !== true || opts.relays !== undefined) {
-      return this.pool.subscribe(this.#defaultRelays(opts?.relays), filters, {
+      return this.#dialer.subscribe(this.#defaultRelays(opts?.relays), filters, {
         onEvent: wrapEvent,
         onEventSeen: wrapReceived,
         onEose: opts?.onEose,
@@ -628,7 +640,7 @@ export class Client {
       });
     }
 
-    return subscribeGossip(this.pool, this.gossip, filters, () => this.#defaultRelays(), {
+    return subscribeGossip(this.#dialer, this.gossip, filters, () => this.#defaultRelays(), {
       onEvent: wrapEvent,
       onEventSeen: wrapReceived,
       onEose: opts?.onEose,

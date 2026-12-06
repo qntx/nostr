@@ -18,6 +18,8 @@ import {
   parseNostrConnectURI,
 } from "../nips/nip46.ts";
 import type { BunkerPointer, ClientMetadata, Nip46Request } from "../nips/nip46.ts";
+import { configuredRelayUrls } from "../nips/relay-admission.ts";
+import type { AdmittedRelayUrl } from "../nips/relay-admission.ts";
 import type { NostrSigner } from "./types.ts";
 
 /** Subscribe options used by NIP-46 transport (structural subset of Pool). */
@@ -32,13 +34,19 @@ export type Nip46SubscribeOptions = {
  * constructed above the signer layer so `signer` never imports `relay` (see AGENTS.md).
  */
 export type Nip46Transport = {
+  /**
+   * Admit relay URLs learned from untrusted data (bunker pointers, `switch_relays` results).
+   * Caller-configured relays use `configuredRelayUrls` instead.
+   * {@link import("../relay/pool.ts").Pool} satisfies this with its own policy.
+   */
+  admit: (urls: Iterable<unknown>, max?: number) => AdmittedRelayUrl[];
   subscribe: (
-    relays: ReadonlyArray<string>,
+    relays: ReadonlyArray<AdmittedRelayUrl>,
     filters: ReadonlyArray<Filter>,
     opts?: Nip46SubscribeOptions,
   ) => { close: (reason?: string) => void };
   publish: (
-    relays: ReadonlyArray<string>,
+    relays: ReadonlyArray<AdmittedRelayUrl>,
     event: Event,
   ) => Promise<
     ReadonlyArray<{
@@ -60,8 +68,8 @@ export type Nip46SignerOptions = {
    */
   createPool?: (() => Nip46Transport) | undefined;
   /**
-   * Relays used when the bunker pointer has none, and merged uniquely onto a nonempty pointer
-   * (pointer first).
+   * Relays used when the bunker pointer admits none, and merged uniquely onto an admitted pointer
+   * (pointer first). Caller-configured: branded with `configuredRelayUrls`, never filtered.
    */
   relays?: ReadonlyArray<string> | undefined;
   /** Bunker connection secret when the pointer or bunker:// URL has none. */
@@ -144,7 +152,16 @@ function resolveTransport(opts: Nip46SignerOptions): { pool: Nip46Transport; own
   );
 }
 
-function applyPointerOpts(pointer: BunkerPointer, opts: Nip46SignerOptions): BunkerPointer {
+/**
+ * Resolve the dialable relay set for a bunker connection. The pointer's relays are untrusted —
+ * admitted through the transport (capped per source); `opts.relays` is caller-configured and never
+ * filtered. Pointer first, unique merge.
+ */
+function applyPointerOpts(
+  pointer: BunkerPointer,
+  opts: Nip46SignerOptions,
+  transport: Nip46Transport,
+): { pointer: BunkerPointer; relays: AdmittedRelayUrl[] } {
   let next: BunkerPointer = {
     pubkey: pointer.pubkey.toLowerCase(),
     relays: [...pointer.relays],
@@ -154,20 +171,18 @@ function applyPointerOpts(pointer: BunkerPointer, opts: Nip46SignerOptions): Bun
     next = { ...next, secret: opts.secret };
   }
 
-  const relays = next.relays.length > 0 ? next.relays : [...(opts.relays ?? [])];
+  const admitted = transport.admit(next.relays);
+  const configured = configuredRelayUrls(opts.relays ?? []);
+  const relays: AdmittedRelayUrl[] = [...admitted];
+  for (const url of configured) {
+    if (!relays.includes(url)) {
+      relays.push(url);
+    }
+  }
   if (relays.length === 0) {
     throw new Nip46Error("no relays for bunker connection");
   }
-  if (next.relays.length > 0 && opts.relays !== undefined && opts.relays.length > 0) {
-    const merged = [...next.relays];
-    for (const r of opts.relays) {
-      if (!merged.includes(r)) {
-        merged.push(r);
-      }
-    }
-    return { ...next, relays: merged };
-  }
-  return { ...next, relays };
+  return { pointer: next, relays };
 }
 
 function resolveBunkerPointer(input: string | BunkerPointer): BunkerPointer {
@@ -213,8 +228,8 @@ type PendingRequest = {
  * remote user's secret key. Network I/O is injected via {@link Nip46Transport} (no relay import).
  */
 export class Nip46Signer implements NostrSigner {
-  readonly #pool: Nip46Transport;
-  readonly #ownsPool: boolean;
+  readonly #transport: Nip46Transport;
+  readonly #ownsTransport: boolean;
   readonly #clientSigner: ClientSigner;
   readonly #clientPubkey: string;
   readonly #pointer: BunkerPointer;
@@ -223,7 +238,7 @@ export class Nip46Signer implements NostrSigner {
   readonly #timeoutMs: number;
   readonly #perms: ReadonlyArray<string> | undefined;
   readonly #metadata: ClientMetadata | undefined;
-  #relays: string[];
+  #relays: AdmittedRelayUrl[];
   readonly #listeners = new Map<string, PendingRequest>();
   #sub: { close: (reason?: string) => void } | undefined;
   #open = false;
@@ -235,11 +250,12 @@ export class Nip46Signer implements NostrSigner {
     clientSigner: ClientSigner,
     clientPubkey: string,
     pointer: BunkerPointer,
-    pool: Nip46Transport,
-    ownsPool: boolean,
+    relays: AdmittedRelayUrl[],
+    transport: Nip46Transport,
+    ownsTransport: boolean,
     opts: Nip46SignerOptions,
   ) {
-    if (pointer.relays.length === 0) {
+    if (relays.length === 0) {
       throw new Nip46Error("bunker pointer has no relays");
     }
     this.#clientSigner = clientSigner;
@@ -249,9 +265,9 @@ export class Nip46Signer implements NostrSigner {
       relays: [...pointer.relays],
       secret: pointer.secret,
     };
-    this.#relays = [...pointer.relays];
-    this.#pool = pool;
-    this.#ownsPool = ownsPool;
+    this.#relays = [...relays];
+    this.#transport = transport;
+    this.#ownsTransport = ownsTransport;
     this.#onAuthUrl = opts.onAuthUrl;
     this.#onError = opts.onError;
     this.#timeoutMs = opts.timeoutMs ?? 30_000;
@@ -279,9 +295,17 @@ export class Nip46Signer implements NostrSigner {
   static async fromBunker(pointer: BunkerPointer, opts: Nip46SignerOptions): Promise<Nip46Signer> {
     const clientSigner = requireClientSigner(opts);
     const clientPubkey = await clientPublicKeyOf(clientSigner);
-    const resolved = applyPointerOpts(pointer, opts);
     const { pool, ownsPool } = resolveTransport(opts);
-    const signer = new Nip46Signer(clientSigner, clientPubkey, resolved, pool, ownsPool, opts);
+    const resolved = applyPointerOpts(pointer, opts, pool);
+    const signer = new Nip46Signer(
+      clientSigner,
+      clientPubkey,
+      resolved.pointer,
+      resolved.relays,
+      pool,
+      ownsPool,
+      opts,
+    );
     signer.#startSubscription();
     return signer;
   }
@@ -385,8 +409,10 @@ export class Nip46Signer implements NostrSigner {
         }
       })();
 
+      // the nostrconnect URI is built by the caller — its relays are caller-configured
+      const configured = configuredRelayUrls(params.relays);
       sub = pool.subscribe(
-        params.relays,
+        configured,
         [{ kinds: [Kind.NostrConnect], "#p": [params.clientPubkey], limit: 0 }],
         {
           signal: opts.signal,
@@ -417,6 +443,7 @@ export class Nip46Signer implements NostrSigner {
                   clientSigner,
                   clientPubkey,
                   pointer,
+                  configured,
                   pool,
                   ownsPool,
                   opts,
@@ -456,7 +483,7 @@ export class Nip46Signer implements NostrSigner {
       return;
     }
     this.#sub?.close();
-    this.#sub = this.#pool.subscribe(
+    this.#sub = this.#transport.subscribe(
       this.#relays,
       [
         {
@@ -570,9 +597,15 @@ export class Nip46Signer implements NostrSigner {
     ) {
       throw new Nip46Error("invalid switch_relays result");
     }
-    this.#relays = parsed;
+    // the list is remote-controlled: admit through the transport policy; a bunker that answers
+    // with only inadmissible relays keeps the current set instead of stranding the session
+    const admitted = this.#transport.admit(parsed, Number.POSITIVE_INFINITY);
+    if (admitted.length === 0) {
+      throw new Nip46Error("switch_relays returned no admissible relay");
+    }
+    this.#relays = admitted;
     this.#startSubscription();
-    return parsed;
+    return admitted;
   }
 
   /** Courtesy session teardown. Always closes the local signer afterwards. */
@@ -663,8 +696,8 @@ export class Nip46Signer implements NostrSigner {
     this.#listeners.clear();
     this.#sub?.close("signer closed");
     this.#sub = undefined;
-    if (this.#ownsPool) {
-      this.#pool.close();
+    if (this.#ownsTransport) {
+      this.#transport.close();
     }
   }
 
@@ -717,7 +750,7 @@ export class Nip46Signer implements NostrSigner {
         }
         let replies;
         try {
-          replies = await this.#pool.publish(this.#relays, event);
+          replies = await this.#transport.publish(this.#relays, event);
         } catch (error) {
           const listener = this.#dropRequest(id);
           listener?.reject(error instanceof Error ? error : new Nip46Error("publish failed"));

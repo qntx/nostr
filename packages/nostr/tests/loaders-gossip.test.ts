@@ -283,7 +283,7 @@ describe("Loaders", () => {
 
     const pool = new Pool({ websocketImplementation: MockWebSocketCtor });
     const loaders = createLoaders({
-      pool,
+      dialer: pool,
       relays: ["wss://idx.example"],
       index: new ReactiveEventStore(),
     });
@@ -320,7 +320,7 @@ describe("Loaders", () => {
 
     const pool = new Pool({ websocketImplementation: MockWebSocketCtor });
     const loaders = createLoaders({
-      pool,
+      dialer: pool,
       relays: ["wss://idx.example"],
       index: new ReactiveEventStore(),
     });
@@ -346,7 +346,7 @@ describe("Loaders", () => {
 
     const pool = new Pool({ websocketImplementation: MockWebSocketCtor });
     const loaders = createLoaders({
-      pool,
+      dialer: pool,
       relays: ["wss://idx.example"],
       index: new ReactiveEventStore(),
     });
@@ -373,7 +373,7 @@ describe("Loaders", () => {
 
     const pool = new Pool({ websocketImplementation: MockWebSocketCtor });
     const loaders = createLoaders({
-      pool,
+      dialer: pool,
       relays: ["wss://idx.example"],
       index: new ReactiveEventStore(),
     });
@@ -400,7 +400,7 @@ describe("Loaders", () => {
 
     const pool = new Pool({ websocketImplementation: MockWebSocketCtor });
     const loaders = createLoaders({
-      pool,
+      dialer: pool,
       relays: ["wss://idx.example"],
       index: new ReactiveEventStore(),
     });
@@ -549,7 +549,7 @@ describe("loaders on the reactive index (issue #136)", () => {
       const keys = Keys.fromSecretKey(SK);
       const reqs = () => net.relay("wss://idx.example").clientMessages().filter(isReq).length;
 
-      const loaders = createLoaders({ pool, relays: ["wss://idx.example"], index });
+      const loaders = createLoaders({ dialer: pool, relays: ["wss://idx.example"], index });
       const miss = await loaders.profile(keys.publicKey);
       expect(miss.event).toBeUndefined();
       expect(miss.fresh).toBe(true);
@@ -565,7 +565,7 @@ describe("loaders on the reactive index (issue #136)", () => {
 
       // an expired record refetches: staleAfterSec 0 never counts as fresh
       const stale = createLoaders({
-        pool,
+        dialer: pool,
         relays: ["wss://idx.example"],
         index,
         staleAfterSec: 0,
@@ -600,7 +600,7 @@ describe("loaders on the reactive index (issue #136)", () => {
       net.relay("wss://idx.example").seed([servers]);
 
       const loaders = createLoaders({
-        pool,
+        dialer: pool,
         relays: ["wss://idx.example"],
         index: new ReactiveEventStore(),
       });
@@ -624,7 +624,7 @@ describe("loaders on the reactive index (issue #136)", () => {
       net.relay("wss://idx.example").seed([meta]);
       const reqs = () => net.relay("wss://idx.example").clientMessages().filter(isReq).length;
 
-      const loaders = createLoaders({ pool, relays: ["wss://idx.example"], index });
+      const loaders = createLoaders({ dialer: pool, relays: ["wss://idx.example"], index });
       const first = await loaders.profile(keys.publicKey);
       expect(first.event?.id).toBe(meta.id);
       expect(reqs()).toBe(1);

@@ -177,7 +177,8 @@ export async function wrapDirectMessage(
   return out;
 }
 
-export function requireDmRelays(pubkey: string, relays: ReadonlyArray<string>): string[] {
+// generic so an AdmittedRelayUrl input keeps its brand — no filtering happens here
+export function requireDmRelays<T extends string>(pubkey: string, relays: ReadonlyArray<T>): T[] {
   if (relays.length === 0) {
     throw new Nip17Error(`pubkey ${pubkey} is not ready to receive DMs (no kind 10050)`);
   }

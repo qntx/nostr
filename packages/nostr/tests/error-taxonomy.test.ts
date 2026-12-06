@@ -72,7 +72,7 @@ describe("event loader nsec/npub", () => {
     const nsec = nsecEncode(keys.secretKey.bytes);
     expect(nsec.startsWith("nsec1")).toBe(true);
     const loaders = createLoaders({
-      pool: new Pool(),
+      dialer: new Pool(),
       relays: [],
       index: new ReactiveEventStore(),
     });
@@ -88,7 +88,7 @@ describe("event loader nsec/npub", () => {
     const npub = npubEncode(keys.publicKey);
     expect(npub.startsWith("npub1")).toBe(true);
     const loaders = createLoaders({
-      pool: new Pool(),
+      dialer: new Pool(),
       relays: [],
       index: new ReactiveEventStore(),
     });
@@ -104,7 +104,7 @@ describe("OutboxFeed closed", () => {
   test("start after close throws OutboxError via sync assertOpen", async () => {
     const keys = Keys.fromSecretKey(SK);
     const feed = new OutboxFeed({
-      pool: new Pool({ websocketImplementation: MockWebSocketCtor }),
+      dialer: new Pool({ websocketImplementation: MockWebSocketCtor }),
       gossip: new Gossip(),
       storage: new MemoryEventStore(),
       discoveryRelays: ["wss://discovery.example"],

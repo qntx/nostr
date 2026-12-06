@@ -34,6 +34,12 @@ A `vX.Y.Z` tag runs `publish-npm.yml` (publishing `packages/nostr`, `packages/no
   (sign, publicKey, ecdhX) wipes its entire scratch region — input copies, outputs, spill — once
   results are copied out, closing secret-residue retention in linear memory; the native
   `ecdhX` failure path wipes the output buffer before throwing.
+- **F7:** relay URLs learned from untrusted data (NIP-19 relay hints, e/a/p tag hints, NIP-65/10050
+  lists, bunker pointers, `switch_relays` results) now go through one admission function before any
+  socket is opened: at most 3 hints per source, plaintext `ws://` is dropped unless the host is a
+  `.onion` or `allowInsecure` is set, and loopback/RFC1918/link-local/ULA hosts are dropped unless
+  `allowPrivateHosts` is set. The pool gains a soft default connection cap of 64 relays
+  (`DEFAULT_MAX_RELAYS`; idle non-pinned connections beyond it are recycled, requests never fail).
 
 ### Changed
 
@@ -55,9 +61,26 @@ A `vX.Y.Z` tag runs `publish-npm.yml` (publishing `packages/nostr`, `packages/no
 - NIP-49 error messages no longer echo the input: a corrupted `ncryptsec` drops its scure
   `cause` (which quoted the input) and the wrong-prefix error is a fixed string.
 
+- **BREAKING:** relay admission — `LoaderContextOptions.pool` and `OutboxFeedOptions.pool` are now
+  `dialer: RelayDialer`; `Nip46Transport` requires an `admit` method and branded
+  `AdmittedRelayUrl` relay parameters; `Gossip` route URLs and `Pool.connectedUrls()` are branded
+  `AdmittedRelayUrl`; the pool's `maxRelays` now defaults to 64 (`Infinity` disables);
+  `publish({ gossip: true })` caps e/a tag relay hints at 3 per event (was 5); untrusted
+  `ws://` and private-host relay URLs are dropped unless `allowInsecure`/`allowPrivateHosts` is set
+  on the Pool/Client — development setups on loopback must now pass both
+  (`allowInsecure: true, allowPrivateHosts: true`). `Client` passes its policy to the `Gossip` it
+  constructs; `pool.setAllowInsecure` afterwards does not change an existing gossip instance.
+- `DmDeps.pool`/`SyncDeps.pool` are now `dialer` (breaking for direct users of those modules).
+
 ### Added
 
 - `NwcCancelledError` with `code` `"not-sent" | "outcome-unknown"`.
+- Relay admission: `admitRelayUrls`, `configuredRelayUrls`, `isPrivateRelayHost`,
+  `AdmittedRelayUrl`, `RelayAdmissionPolicy`, `DEFAULT_RELAY_ADMISSION`, `MAX_RELAY_HINTS_PER_SOURCE`
+  (exported from the package root and `@qntx/nostr/relay`); `DEFAULT_MAX_RELAYS`, `Pool.admit`,
+  `Pool.fetchRouted`/`subscribeRouted`, `RelayDialer`, `AdmittedRoutedJob`,
+  `PoolOptions.allowPrivateHosts`, `GossipOptions.admission`.
+
 - `Nip46SignerOptions.onError` for non-fatal protocol violations by the remote signer.
 - `createFakeNip46Signer` options `secret` and `authUrlRepeat`; `AUTH_CREATED_AT_WINDOW_SECONDS`
   in the testing relay core.

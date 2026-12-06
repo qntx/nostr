@@ -118,11 +118,12 @@ export function createEventLoader(ctx: LoaderContext): EventLoader {
       }
       const p = (async (): Promise<Event | undefined> => {
         try {
-          const relays = [...new Set([...parsed.hints, ...ctx.relays])];
+          // pointer hints are untrusted: at most MAX_RELAY_HINTS_PER_SOURCE admitted URLs
+          const relays = [...new Set([...ctx.dialer.admit(parsed.hints), ...ctx.relays])];
           if (relays.length === 0) {
             return undefined;
           }
-          await ctx.pool.fetch(relays, [parsed.filter], {
+          await ctx.dialer.fetch(relays, [parsed.filter], {
             timeoutMs: ctx.fetchTimeoutMs,
             onEvent: (event, relayUrl) => ctx.ingest(event, relayUrl),
           });

@@ -1,12 +1,18 @@
 import type { Event } from "../core/event.ts";
 import { nowSeconds } from "../core/util.ts";
-import type { Pool } from "../relay/pool.ts";
+import { configuredRelayUrls } from "../nips/relay-admission.ts";
+import type { AdmittedRelayUrl } from "../nips/relay-admission.ts";
+import type { RelayDialer } from "../relay/pool.ts";
 import { DEFAULT_REQUEST_TIMEOUT_MS } from "../relay/relay.ts";
 import type { ReactiveEventStore } from "../store/reactive.ts";
 
 export type LoaderContextOptions = {
-  pool: Pool;
-  /** Fallback / discovery relays when no per-user routing is known. */
+  /** The relay dialer every fetch goes through; untrusted hints are admitted via `dialer.admit`. */
+  dialer: RelayDialer;
+  /**
+   * Fallback / discovery relays when no per-user routing is known. Caller-configured: branded with
+   * {@link configuredRelayUrls} (normalized, never filtered).
+   */
   relays: ReadonlyArray<string>;
   /** The reactive index loaders read from and feed fetched events into. */
   index: ReactiveEventStore;
@@ -22,16 +28,16 @@ export type LoaderContextOptions = {
 
 /** Internal dependency bag for loaders — never a module-level singleton. */
 export class LoaderContext {
-  readonly pool: Pool;
+  readonly dialer: RelayDialer;
   readonly index: ReactiveEventStore;
   readonly ingest: (event: Event, relayUrl: string) => void;
   readonly staleAfterSec: number;
   readonly fetchTimeoutMs: number;
-  #relays: string[];
+  #relays: AdmittedRelayUrl[];
 
   constructor(opts: LoaderContextOptions) {
-    this.pool = opts.pool;
-    this.#relays = [...opts.relays];
+    this.dialer = opts.dialer;
+    this.#relays = configuredRelayUrls(opts.relays);
     this.index = opts.index;
     this.ingest = opts.ingest ?? ((event, relayUrl) => this.index.add(event, relayUrl));
     this.staleAfterSec = opts.staleAfterSec ?? 60 * 60 * 24 * 2;
@@ -39,13 +45,14 @@ export class LoaderContext {
   }
 
   /** Snapshot of discovery/fallback relays. */
-  get relays(): ReadonlyArray<string> {
+  get relays(): ReadonlyArray<AdmittedRelayUrl> {
     return this.#relays;
   }
 
   addRelay(url: string): void {
-    if (!this.#relays.includes(url)) {
-      this.#relays.push(url);
+    const [admitted] = configuredRelayUrls([url]);
+    if (admitted !== undefined && !this.#relays.includes(admitted)) {
+      this.#relays.push(admitted);
     }
   }
 
@@ -54,7 +61,7 @@ export class LoaderContext {
   }
 
   setRelays(urls: ReadonlyArray<string>): void {
-    this.#relays = [...urls];
+    this.#relays = configuredRelayUrls(urls);
   }
 
   isFresh(fetchedAt: number, now: number = nowSeconds()): boolean {
