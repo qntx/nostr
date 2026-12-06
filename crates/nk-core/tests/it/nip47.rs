@@ -4,8 +4,9 @@
 use core::str::FromStr;
 
 use nk_core::nips::nip47::{
-    self, ErrorCode, ListTransactionsParams, LookupInvoiceParams, MakeInvoiceParams, Method,
-    Notification, NwcResult, NwcUri, PayInvoiceParams, Request, Transaction, TransactionType,
+    self, ErrorCode, ListTransactionsParams, LookupInvoiceParams, MakeInvoiceParams, Metadata,
+    Method, Notification, NwcResult, NwcUri, PayInvoiceParams, Request, Transaction,
+    TransactionType,
 };
 use nk_core::{Event, Kind};
 use serde_json::{Value, json};
@@ -31,12 +32,17 @@ fn opt_u64(obj: &Value, key: &str) -> Option<u64> {
     obj.get(key).and_then(Value::as_u64)
 }
 
-fn request(value: &Value) -> Request {
+fn request(case: &Value) -> Request {
+    let value = &case["request"];
     let method = value["method"].as_str().unwrap();
     let params = &value["params"];
-    let metadata = params
-        .get("metadata")
-        .map(|value| serde_json::to_string(value).unwrap());
+    // The vector carries the exact metadata text (`metadata_json`) because a
+    // serde `Value` cannot preserve the member order the canonical form
+    // keeps.
+    let metadata = params.get("metadata").map(|_| {
+        Metadata::parse(case["metadata_json"].as_str().unwrap())
+            .unwrap_or_else(|e| panic!("vector metadata must parse: {e}"))
+    });
     match method {
         "pay_invoice" => Request::PayInvoice(PayInvoiceParams {
             invoice: params["invoice"].as_str().unwrap().to_owned(),
@@ -269,8 +275,16 @@ fn nip47_info_vectors() {
 #[test]
 fn nip47_request_vectors() {
     for case in doc()["request"].as_array().unwrap() {
+        if case.get("error").and_then(Value::as_bool) == Some(true) {
+            assert!(
+                Metadata::parse(case["metadata_json"].as_str().unwrap()).is_err(),
+                "{}",
+                case["name"]
+            );
+            continue;
+        }
         assert_eq!(
-            request(&case["request"]).to_json(),
+            request(case).to_json(),
             case["json"].as_str().unwrap(),
             "{}",
             case["name"]

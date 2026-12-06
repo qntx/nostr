@@ -350,7 +350,31 @@
           }
         }
       },
-      "json": "{\"method\":\"pay_invoice\",\"params\":{\"invoice\":\"lnbcrt1x\",\"amount\":123,\"metadata\":{\"a\":1}}}"
+      "json": "{\"method\":\"pay_invoice\",\"params\":{\"invoice\":\"lnbcrt1x\",\"amount\":123,\"metadata\":{\"a\":1}}}",
+      "metadata_json": "{\"a\":1}"
+    },
+    {
+      "name": "pay-invoice-metadata-injection",
+      "request": {
+        "method": "pay_invoice",
+        "params": {
+          "invoice": "lnbcrt1x",
+          "metadata": {
+            "note": "\",\"invoice\":\"x",
+            "n": 1,
+            "nested": {
+              "b": [
+                1,
+                2.5,
+                "s"
+              ],
+              "a": null
+            }
+          }
+        }
+      },
+      "json": "{\"method\":\"pay_invoice\",\"params\":{\"invoice\":\"lnbcrt1x\",\"metadata\":{\"note\":\"\\\",\\\"invoice\\\":\\\"x\",\"n\":1,\"nested\":{\"b\":[1,2.5,\"s\"],\"a\":null}}}}",
+      "metadata_json": "{\"note\":\"\\\",\\\"invoice\\\":\\\"x\",\"n\":1,\"nested\":{\"b\":[1,2.5,\"s\"],\"a\":null}}"
     },
     {
       "name": "make-invoice",
@@ -366,7 +390,8 @@
           }
         }
       },
-      "json": "{\"method\":\"make_invoice\",\"params\":{\"amount\":2100,\"description\":\"coffee\",\"description_hash\":\"abababababababababababababababababababababababababababababababab\",\"expiry\":3600,\"metadata\":{\"zap\":true}}}"
+      "json": "{\"method\":\"make_invoice\",\"params\":{\"amount\":2100,\"description\":\"coffee\",\"description_hash\":\"abababababababababababababababababababababababababababababababab\",\"expiry\":3600,\"metadata\":{\"zap\":true}}}",
+      "metadata_json": "{\"zap\":true}"
     },
     {
       "name": "lookup-invoice-hash",
@@ -416,6 +441,32 @@
         "params": {}
       },
       "json": "{\"method\":\"get_budget\",\"params\":{}}"
+    },
+    {
+      "name": "pay-invoice-metadata-array",
+      "request": {
+        "method": "pay_invoice",
+        "params": {
+          "invoice": "lnbcrt1x",
+          "metadata": [
+            1
+          ]
+        }
+      },
+      "metadata_json": "[1]",
+      "error": true
+    },
+    {
+      "name": "pay-invoice-metadata-string",
+      "request": {
+        "method": "pay_invoice",
+        "params": {
+          "invoice": "lnbcrt1x",
+          "metadata": "x"
+        }
+      },
+      "metadata_json": "\"x\"",
+      "error": true
     }
   ],
   "response": [

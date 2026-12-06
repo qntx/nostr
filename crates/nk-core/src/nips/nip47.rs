@@ -51,6 +51,9 @@ pub enum Error {
     /// The payload fails validation (JSON shape, result type, strings, integers, budget rules).
     #[error("invalid NIP-47 payload")]
     Payload,
+    /// NWC `metadata` is not the canonical JSON object the wire format requires.
+    #[error("invalid NWC metadata: expected a JSON object")]
+    Metadata,
 }
 
 /// `nip47` result alias.
@@ -326,6 +329,236 @@ impl Method {
     }
 }
 
+/// Canonical compact JSON text of a metadata object, for the `pay_invoice`
+/// and `make_invoice` params.
+///
+/// Constructing a `Metadata` is the only way to write metadata into a
+/// request, and construction validates: [`Metadata::parse`] accepts only a
+/// JSON object with unique member names at every depth, re-escapes strings
+/// (the `JSON.stringify` escapes), writes integers in `0..=2^53-1` as plain
+/// integers and finite non-integral numbers in `serde_json`'s f64 formatting,
+/// and preserves the input's member order. Integral-valued floats (`1.0`,
+/// `1e3`, `-0`) and integers outside the safe range are rejected — they are
+/// the wire profile's non-canonical forms. Splicing unvalidated text into
+/// the request JSON is therefore impossible.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Metadata(String);
+
+impl Metadata {
+    /// Validates and canonicalizes a metadata JSON object; see the type docs.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Metadata`] when the text is not a valid canonicalizable
+    /// JSON object.
+    pub fn parse(text: &str) -> Result<Self> {
+        metadata_json::canonicalize(text)
+            .map(Self)
+            .ok_or(Error::Metadata)
+    }
+
+    /// The canonical compact JSON text.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for Metadata {
+    type Err = Error;
+
+    fn from_str(text: &str) -> Result<Self> {
+        Self::parse(text)
+    }
+}
+
+mod metadata_json {
+    use alloc::borrow::Cow;
+    use alloc::collections::BTreeSet;
+    use alloc::string::{String, ToString};
+    use core::fmt;
+    use core::result::Result;
+
+    use serde::de::{DeserializeSeed, Error as DeError, MapAccess, SeqAccess, Visitor};
+    use serde::Deserializer as _;
+
+    use crate::limits::MAX_SAFE_INTEGER;
+
+    /// Validates `text` as a JSON object and writes the canonical compact
+    /// form (see [`super::Metadata`]); `None` on any violation or trailing
+    /// text. `serde_json`'s own recursion limit caps nesting depth.
+    pub(super) fn canonicalize(text: &str) -> Option<String> {
+        let mut out = String::with_capacity(text.len());
+        let mut de = serde_json::Deserializer::from_str(text);
+        (&mut de)
+            .deserialize_any(TopWriter { out: &mut out })
+            .ok()?;
+        de.end().ok()?;
+        Some(out)
+    }
+
+    fn push_str<E: DeError>(out: &mut String, value: &str) -> Result<(), E> {
+        let encoded = serde_json::to_string(value).map_err(E::custom)?;
+        out.push_str(&encoded);
+        Ok(())
+    }
+
+    fn push_u64<E: DeError>(out: &mut String, value: u64) -> Result<(), E> {
+        if value > MAX_SAFE_INTEGER {
+            return Err(E::custom("integer out of range"));
+        }
+        out.push_str(&value.to_string());
+        Ok(())
+    }
+
+    fn push_i64<E: DeError>(out: &mut String, value: i64) -> Result<(), E> {
+        if value.unsigned_abs() > MAX_SAFE_INTEGER {
+            return Err(E::custom("integer out of range"));
+        }
+        out.push_str(&value.to_string());
+        Ok(())
+    }
+
+    fn push_f64<E: DeError>(out: &mut String, value: f64) -> Result<(), E> {
+        // Integral-valued floats (`1.0`, `1e3`, `-0`) are non-canonical:
+        // `JSON.parse` would erase the distinction from the integer.
+        if !value.is_finite() || value.fract() == 0.0 {
+            return Err(E::custom("non-canonical number"));
+        }
+        let encoded = serde_json::to_string(&value).map_err(E::custom)?;
+        out.push_str(&encoded);
+        Ok(())
+    }
+
+    /// Writes `{key:value,...}` preserving order, rejecting duplicate keys.
+    fn write_map<'de, A: MapAccess<'de>>(out: &mut String, mut map: A) -> Result<(), A::Error> {
+        out.push('{');
+        let mut seen = BTreeSet::new();
+        let mut first = true;
+        while let Some(key) = map.next_key::<Cow<'de, str>>()? {
+            if !seen.insert(key.clone()) {
+                return Err(DeError::custom("duplicate key"));
+            }
+            if !first {
+                out.push(',');
+            }
+            first = false;
+            push_str::<A::Error>(out, &key)?;
+            out.push(':');
+            map.next_value_seed(ValueSeed { out: &mut *out })?;
+        }
+        out.push('}');
+        Ok(())
+    }
+
+    /// The top-level visitor: only an object is accepted.
+    struct TopWriter<'a> {
+        out: &'a mut String,
+    }
+
+    impl<'de> Visitor<'de> for TopWriter<'_> {
+        type Value = ();
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("a JSON object")
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<(), A::Error> {
+            write_map(self.out, map)
+        }
+    }
+
+    struct ValueSeed<'a> {
+        out: &'a mut String,
+    }
+
+    impl<'de> DeserializeSeed<'de> for ValueSeed<'_> {
+        type Value = ();
+
+        fn deserialize<D: serde::Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
+            deserializer.deserialize_any(ValueWriter { out: self.out })
+        }
+    }
+
+    /// An array element seed: serde invokes it only when the element exists,
+    /// so the seed itself writes the separating comma. The value is the
+    /// `first` state for the next iteration.
+    struct ElementSeed<'a> {
+        out: &'a mut String,
+        first: bool,
+    }
+
+    impl<'de> DeserializeSeed<'de> for ElementSeed<'_> {
+        type Value = bool;
+
+        fn deserialize<D: serde::Deserializer<'de>>(
+            self,
+            deserializer: D,
+        ) -> Result<bool, D::Error> {
+            if !self.first {
+                self.out.push(',');
+            }
+            deserializer.deserialize_any(ValueWriter { out: self.out })?;
+            Ok(false)
+        }
+    }
+
+    struct ValueWriter<'a> {
+        out: &'a mut String,
+    }
+
+    impl<'de> Visitor<'de> for ValueWriter<'_> {
+        type Value = ();
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("a JSON value")
+        }
+
+        fn visit_bool<E: DeError>(self, value: bool) -> Result<(), E> {
+            self.out.push_str(if value { "true" } else { "false" });
+            Ok(())
+        }
+
+        fn visit_i64<E: DeError>(self, value: i64) -> Result<(), E> {
+            push_i64(self.out, value)
+        }
+
+        fn visit_u64<E: DeError>(self, value: u64) -> Result<(), E> {
+            push_u64(self.out, value)
+        }
+
+        fn visit_f64<E: DeError>(self, value: f64) -> Result<(), E> {
+            push_f64(self.out, value)
+        }
+
+        fn visit_str<E: DeError>(self, value: &str) -> Result<(), E> {
+            push_str(self.out, value)
+        }
+
+        fn visit_unit<E: DeError>(self) -> Result<(), E> {
+            self.out.push_str("null");
+            Ok(())
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
+            self.out.push('[');
+            let mut first = true;
+            while let Some(next) = seq.next_element_seed(ElementSeed {
+                out: &mut *self.out,
+                first,
+            })? {
+                first = next;
+            }
+            self.out.push(']');
+            Ok(())
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<(), A::Error> {
+            write_map(self.out, map)
+        }
+    }
+}
+
 /// `pay_invoice` parameters.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PayInvoiceParams {
@@ -333,8 +566,8 @@ pub struct PayInvoiceParams {
     pub invoice: String,
     /// Optional amount in msats.
     pub amount: Option<u64>,
-    /// Optional metadata as compact JSON text.
-    pub metadata: Option<String>,
+    /// Optional metadata; validated canonical JSON, see [`Metadata`].
+    pub metadata: Option<Metadata>,
 }
 
 /// `make_invoice` parameters.
@@ -348,8 +581,8 @@ pub struct MakeInvoiceParams {
     pub description_hash: Option<String>,
     /// Optional expiry in seconds.
     pub expiry: Option<u64>,
-    /// Optional metadata as compact JSON text.
-    pub metadata: Option<String>,
+    /// Optional metadata; validated canonical JSON, see [`Metadata`].
+    pub metadata: Option<Metadata>,
 }
 
 /// `lookup_invoice` parameters; at least one selector must be present.
@@ -447,7 +680,7 @@ impl Request {
                     first = false;
                 }
                 if let Some(metadata) = &params.metadata {
-                    push_json_prop(&mut out, first, "metadata", metadata);
+                    push_json_prop(&mut out, first, "metadata", metadata.as_str());
                 }
             }
             Self::MakeInvoice(params) => {
@@ -466,7 +699,7 @@ impl Request {
                     first = false;
                 }
                 if let Some(metadata) = &params.metadata {
-                    push_json_prop(&mut out, first, "metadata", metadata);
+                    push_json_prop(&mut out, first, "metadata", metadata.as_str());
                 }
             }
             Self::LookupInvoice(params) => {
@@ -1047,4 +1280,101 @@ pub fn is_response_to(response: &Event, request: &Event) -> bool {
         .filter_map(|value| PublicKey::from_wire_hex(value).ok())
         .any(|pubkey| pubkey == request.pubkey());
     references_request && addresses_client
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, reason = "tests fail by panicking")]
+
+    use super::*;
+
+    #[test]
+    fn metadata_rejects_injection_text() {
+        // The audit F-03 proof shape: spliced verbatim this text injects an
+        // `invoice` key into the params object.
+        assert_eq!(
+            Metadata::parse("{} ,\"invoice\":\"lnbc1evil\""),
+            Err(Error::Metadata)
+        );
+        assert_eq!(
+            Metadata::parse("{},\"invoice\":\"lnbc1evil\""),
+            Err(Error::Metadata)
+        );
+    }
+
+    #[test]
+    fn metadata_requires_an_object() {
+        for text in ["[1]", "\"x\"", "1", "true", "null", "", "{"] {
+            assert_eq!(Metadata::parse(text), Err(Error::Metadata), "{text}");
+        }
+    }
+
+    #[test]
+    fn metadata_rejects_duplicate_keys_at_any_depth() {
+        assert_eq!(
+            Metadata::parse("{\"a\":1,\"a\":2}"),
+            Err(Error::Metadata)
+        );
+        assert_eq!(
+            Metadata::parse("{\"a\":{\"b\":1,\"b\":2}}"),
+            Err(Error::Metadata)
+        );
+        assert_eq!(
+            Metadata::parse("{\"a\":[{\"b\":1},{\"b\":true,\"b\":null}]}"),
+            Err(Error::Metadata)
+        );
+    }
+
+    #[test]
+    fn metadata_rejects_non_canonical_numbers() {
+        for text in [
+            "{\"n\":1.0}",
+            "{\"n\":1e3}",
+            "{\"n\":-0}",
+            "{\"n\":-0.0}",
+            "{\"n\":9007199254740993}",
+        ] {
+            assert_eq!(Metadata::parse(text), Err(Error::Metadata), "{text}");
+        }
+    }
+
+    #[test]
+    fn metadata_preserves_member_order_and_canonicalizes() {
+        let parsed = Metadata::parse(
+            "{ \"note\":\"x\", \"n\":1, \"nested\":{\"b\":[1, 2.5, \"s\"],\"a\":null} }",
+        )
+        .unwrap();
+        assert_eq!(
+            parsed.as_str(),
+            "{\"note\":\"x\",\"n\":1,\"nested\":{\"b\":[1,2.5,\"s\"],\"a\":null}}"
+        );
+    }
+
+    #[test]
+    fn metadata_vector_round_trip() {
+        let text = "{\"note\":\"\\\",\\\"invoice\\\":\\\"x\",\"n\":1,\"nested\":{\"b\":[1,2.5,\"s\"],\"a\":null}}";
+        let parsed = Metadata::parse(text).unwrap();
+        assert_eq!(parsed.as_str(), text);
+        let request = Request::PayInvoice(PayInvoiceParams {
+            invoice: "lnbcrt1x".to_owned(),
+            amount: None,
+            metadata: Some(parsed),
+        });
+        assert_eq!(
+            request.to_json(),
+            "{\"method\":\"pay_invoice\",\"params\":{\"invoice\":\"lnbcrt1x\",\"metadata\":{\"note\":\"\\\",\\\"invoice\\\":\\\"x\",\"n\":1,\"nested\":{\"b\":[1,2.5,\"s\"],\"a\":null}}}}"
+        );
+    }
+
+    #[test]
+    fn metadata_numbers_match_the_wire_profile() {
+        let parsed = Metadata::parse(
+            "{\"a\":1.5,\"b\":-2.5e-10,\"c\":123.456,\"d\":9007199254740991}",
+        )
+        .unwrap();
+        assert_eq!(
+            parsed.as_str(),
+            "{\"a\":1.5,\"b\":-2.5e-10,\"c\":123.456,\"d\":9007199254740991}"
+        );
+    }
 }

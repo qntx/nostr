@@ -375,24 +375,34 @@ impl Filter {
             let hint = usize::try_from(hint).unwrap_or(usize::MAX);
             limit = Some(limit.map_or(hint, |cur| cur.min(hint)));
         }
-        if let (Some(kinds), Some(authors)) = (&self.kinds, &self.authors) {
-            let replaceable = kinds.iter().filter(|kind| kind.is_replaceable()).count();
-            let addressable = kinds.iter().filter(|kind| kind.is_addressable()).count();
-            if replaceable + addressable == kinds.len() {
-                let d_tags = self.tag_values(SingleLetterTag(b'd'));
-                if addressable == 0 || d_tags.is_some() {
-                    let d_count = if addressable == 0 {
-                        0
-                    } else {
-                        d_tags.map_or(0, <[_]>::len)
-                    };
-                    let per_author = replaceable.saturating_add(addressable.saturating_mul(d_count));
-                    let bound = authors.len().saturating_mul(per_author);
-                    limit = Some(limit.map_or(bound, |cur| cur.min(bound)));
-                }
-            }
+        if let (Some(kinds), Some(authors)) = (&self.kinds, &self.authors)
+            && let Some(bound) = self.kind_bound(kinds, authors)
+        {
+            limit = Some(limit.map_or(bound, |cur| cur.min(bound)));
         }
         limit
+    }
+
+    /// The kind-bound component of [`Filter::limit_bound`]: `Some` only when
+    /// every kind is replaceable or addressable and `#d` is present whenever
+    /// a kind is addressable.
+    fn kind_bound(&self, kinds: &[Kind], authors: &[PublicKey]) -> Option<usize> {
+        let replaceable = kinds.iter().filter(|kind| kind.is_replaceable()).count();
+        let addressable = kinds.iter().filter(|kind| kind.is_addressable()).count();
+        if replaceable + addressable != kinds.len() {
+            return None;
+        }
+        let d_tags = self.tag_values(SingleLetterTag(b'd'));
+        if addressable > 0 && d_tags.is_none() {
+            return None;
+        }
+        let d_count = if addressable == 0 {
+            0
+        } else {
+            d_tags.map_or(0, <[_]>::len)
+        };
+        let per_author = replaceable.saturating_add(addressable.saturating_mul(d_count));
+        Some(authors.len().saturating_mul(per_author))
     }
 
     /// The canonical serialization: keys in UTF-16 sort order (`#`

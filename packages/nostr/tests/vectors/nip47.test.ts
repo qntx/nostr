@@ -36,7 +36,13 @@ type Codec = {
     };
     error?: boolean;
   }>;
-  request: Array<{ name: string; request: NwcRequest; json: string }>;
+  request: Array<{
+    name: string;
+    request: NwcRequest;
+    json?: string;
+    metadata_json?: string;
+    error?: boolean;
+  }>;
   response: Array<{
     name: string;
     method: NwcMethod;
@@ -134,6 +140,10 @@ describe("vectors/nip47/codec.json", () => {
   });
 
   test.each(codec.request)("request json: $name", (c) => {
+    if (c.error === true) {
+      expect(() => encodeRequestPayload(c.request)).toThrow(NwcError);
+      return;
+    }
     expect(encodeRequestPayload(c.request)).toBe(c.json);
   });
 

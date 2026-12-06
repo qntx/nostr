@@ -146,11 +146,28 @@ const txExpected = {
   settled_at: 1_700_000_100,
 };
 
+type RequestCase =
+  | { name: string; request: NwcRequest; json: string; metadata_json?: string; error?: never }
+  | { name: string; request: unknown; metadata_json: string; error: true; json?: never };
+
 const requests: Array<[string, NwcRequest, string]> = [
   [
     "pay-invoice",
     { method: "pay_invoice", params: { invoice: "lnbcrt1x", amount: 123, metadata: { a: 1 } } },
     '{"method":"pay_invoice","params":{"invoice":"lnbcrt1x","amount":123,"metadata":{"a":1}}}',
+  ],
+  [
+    // Metadata is validated canonical JSON: the injection text appears only
+    // as escaped string data, and the input member order is preserved.
+    "pay-invoice-metadata-injection",
+    {
+      method: "pay_invoice",
+      params: {
+        invoice: "lnbcrt1x",
+        metadata: { note: '","invoice":"x', n: 1, nested: { b: [1, 2.5, "s"], a: null } },
+      },
+    },
+    String.raw`{"method":"pay_invoice","params":{"invoice":"lnbcrt1x","metadata":{"note":"\",\"invoice\":\"x","n":1,"nested":{"b":[1,2.5,"s"],"a":null}}}}`,
   ],
   [
     "make-invoice",
@@ -183,6 +200,31 @@ const requests: Array<[string, NwcRequest, string]> = [
   ],
   ["get-budget", { method: "get_budget", params: {} }, '{"method":"get_budget","params":{}}'],
 ];
+
+// Non-object metadata is rejected in both languages: TS `encodeRequestPayload`
+// throws, nk-core `Metadata::parse` errors.
+const metadataRejections: Array<[string, unknown]> = [
+  ["pay-invoice-metadata-array", [1]],
+  ["pay-invoice-metadata-string", "x"],
+];
+
+const requestCases: RequestCase[] = requests.map(([name, request, json]) => {
+  const { params } = request as { params?: Record<string, unknown> };
+  const metadata = params?.["metadata"];
+  const entry: RequestCase = { name, request, json };
+  if (metadata !== undefined) {
+    entry.metadata_json = JSON.stringify(metadata);
+  }
+  return entry;
+});
+for (const [name, metadata] of metadataRejections) {
+  requestCases.push({
+    name,
+    request: { method: "pay_invoice", params: { invoice: "lnbcrt1x", metadata } },
+    metadata_json: JSON.stringify(metadata),
+    error: true,
+  });
+}
 
 const errorCodes = [
   "RATE_LIMITED",
@@ -391,7 +433,7 @@ const doc = {
     },
     { name: "wrong-kind", event: { ...specInfoEvent, kind: 1 }, error: true },
   ],
-  request: requests.map(([name, request, json]) => ({ name, request, json })),
+  request: requestCases,
   response: [
     {
       name: "pay-invoice",

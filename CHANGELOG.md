@@ -16,6 +16,12 @@ A `vX.Y.Z` tag runs `publish-npm.yml` (publishing `packages/nostr`, `packages/no
   as `JSON.stringify(payload)`, so binary request bodies silently hashed as `"{}"` and a token
   could validate against a body it was never bound to. The payload is now `string | Uint8Array`
   (strings hash as UTF-8, bytes as-is) and anything else throws `TypeError`.
+- nk-core NIP-47: `PayInvoiceParams`/`MakeInvoiceParams` `metadata` was spliced into the request
+  JSON verbatim, so a metadata string like `{},"invoice":"lnbc1evil"` injected a duplicate
+  `invoice` key — a last-duplicate-wins parser (JS `JSON.parse`) would pay the attacker's invoice.
+  The fields now take the new `nips::nip47::Metadata` type, which can only be built by
+  `Metadata::parse` validating and canonicalizing a JSON object (unique member names at every
+  depth, member order preserved, strings re-escaped, wire-profile numbers).
 - nk-core: duplicate object-key detection in the strict wire-JSON parser (`Event`, `UnsignedEvent`,
   `Filter`, `COUNT` and relay-message decoding) was quadratic in the number of object members —
   a sub-1MiB relay frame with tens of thousands of keys took seconds to reject. Detection is now
@@ -23,6 +29,9 @@ A `vX.Y.Z` tag runs `publish-npm.yml` (publishing `packages/nostr`, `packages/no
 
 ### Changed
 
+- **BREAKING (nk-core):** `nips::nip47::PayInvoiceParams::metadata` and
+  `MakeInvoiceParams::metadata` are now `Option<Metadata>` instead of `Option<String>`;
+  construct values with `Metadata::parse`/`FromStr` and read them with `Metadata::as_str`.
 - **BREAKING:** the NIP-98 `payload` option of `getToken`/`validateAuthEvent` is now typed
   `string | Uint8Array`; callers convert `ArrayBuffer`/`Blob`/objects explicitly
   (`new Uint8Array(await req.arrayBuffer())`, `JSON.stringify(obj)`).
