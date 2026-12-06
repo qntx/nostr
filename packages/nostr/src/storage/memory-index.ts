@@ -7,7 +7,7 @@ import { eventAddress, formatEventAddress, parseEventAddressInput } from "../cor
 import { nowSeconds } from "../core/util.ts";
 import { DeletionState } from "./deletion.ts";
 import { IndexedHeap } from "./indexed-heap.ts";
-import { applyPutMemory, decidePut, eventExpiration, isExpired, outboxBoundKey } from "./put.ts";
+import { applyPutMemory, decidePut, eventExpiration, outboxBoundKey } from "./put.ts";
 import type { PutLookup } from "./put.ts";
 import { matchesNothing } from "./query.ts";
 import { SortedEvents } from "./sorted-events.ts";
@@ -147,7 +147,7 @@ export class MemoryIndex {
       return undefined;
     }
     const event = this.#byId.get(key);
-    return event !== undefined && isExpired(event, this.#now()) ? undefined : event;
+    return event !== undefined && this.#expiredAt(event.id, this.#now()) ? undefined : event;
   }
 
   /** Current event at a `kind:pubkey:d` coordinate (replaceable or addressable). */
@@ -166,7 +166,7 @@ export class MemoryIndex {
       return undefined;
     }
     const event = this.#byId.get(id);
-    return event !== undefined && isExpired(event, this.#now()) ? undefined : event;
+    return event !== undefined && this.#expiredAt(event.id, this.#now()) ? undefined : event;
   }
 
   query(filters: ReadonlyArray<Filter>): Event[] {
@@ -214,7 +214,7 @@ export class MemoryIndex {
         }
         seen.add(event.id);
         if (
-          isExpired(event, now) ||
+          this.#expiredAt(event.id, now) ||
           this.#deletion.covers(event) ||
           !matchFilter(canonical, event)
         ) {
@@ -228,7 +228,7 @@ export class MemoryIndex {
         const event = cursor.value;
         cursor.next();
         if (
-          isExpired(event, now) ||
+          this.#expiredAt(event.id, now) ||
           this.#deletion.covers(event) ||
           !matchFilter(canonical, event)
         ) {
@@ -425,7 +425,11 @@ export class MemoryIndex {
           continue;
         }
         seen.add(event.id);
-        if (isExpired(event, now) || this.#deletion.covers(event) || !matchFilter(filter, event)) {
+        if (
+          this.#expiredAt(event.id, now) ||
+          this.#deletion.covers(event) ||
+          !matchFilter(filter, event)
+        ) {
           continue;
         }
         matched.push(event);
@@ -437,7 +441,11 @@ export class MemoryIndex {
     while (cursor.value !== undefined) {
       const event = cursor.value;
       cursor.next();
-      if (isExpired(event, now) || this.#deletion.covers(event) || !matchFilter(filter, event)) {
+      if (
+        this.#expiredAt(event.id, now) ||
+        this.#deletion.covers(event) ||
+        !matchFilter(filter, event)
+      ) {
         continue;
       }
       matched.push(event);
@@ -531,7 +539,7 @@ export class MemoryIndex {
     while (cursor.value !== undefined) {
       const event = cursor.value;
       cursor.next();
-      if (isExpired(event, now) || this.#deletion.covers(event)) {
+      if (this.#expiredAt(event.id, now) || this.#deletion.covers(event)) {
         continue;
       }
       newest ??= event.created_at;
@@ -541,6 +549,11 @@ export class MemoryIndex {
       return undefined;
     }
     return { oldest, newest };
+  }
+
+  /** Inclusive expiry test backed by the insertion-time expiration index. */
+  #expiredAt(id: string, now: number): boolean {
+    return (this.#expirations.get(id) ?? Number.POSITIVE_INFINITY) <= now;
   }
 
   /** Physically purge events whose inclusive expiration has passed, through the normal remove path. */
