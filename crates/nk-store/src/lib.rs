@@ -55,6 +55,9 @@ pub enum PutOutcome {
     Rejected,
     /// An ephemeral event (kind 20000-29999) is never stored.
     Ephemeral,
+    /// The NIP-40 expiration is at or before the store clock; the event is
+    /// not stored and has no deletion or replacement side effect.
+    Expired,
     /// A NIP-09 deletion event; it was processed (tombstones recorded) but is
     /// not itself stored.
     Deleted,

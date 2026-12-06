@@ -50,6 +50,31 @@ pub(crate) struct DeletionPlan {
     pub(crate) coordinates: Vec<(Coordinate, Timestamp)>,
 }
 
+/// Parses the first NIP-40 `expiration` tag: ASCII digits only, at most
+/// 2^53-1; a malformed first tag means no expiration.
+pub(crate) fn expiration(event: &Event) -> Option<Timestamp> {
+    for tag in event.tags() {
+        if tag.name() != "expiration" {
+            continue;
+        }
+        let value = tag.value()?;
+        if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        return value
+            .parse::<u64>()
+            .ok()
+            .filter(|value| *value <= 9_007_199_254_740_991)
+            .map(Timestamp::from_secs);
+    }
+    None
+}
+
+/// Expiry is inclusive: `expiration <= now`.
+pub(crate) fn is_expired(event: &Event, now: Timestamp) -> bool {
+    expiration(event).is_some_and(|at| at <= now)
+}
+
 /// Plans a kind-5 event per NIP-09:
 /// `e` tags remove only stored, same-pubkey, non-kind-5 targets; unknown
 /// targets become pending keyed by the deletion's pubkey; `a` tags tombstone
@@ -442,7 +467,10 @@ pub(crate) enum PutDecision {
 
 /// Decides one put — the shared policy, applied in the reference order:
 /// duplicate → kind-5 → covered → ephemeral → replaceable → insert.
-pub(crate) fn decide_put(event: &Event, lookup: &impl Lookup) -> PutDecision {
+pub(crate) fn decide_put(event: &Event, lookup: &impl Lookup, now: Timestamp) -> PutDecision {
+    if is_expired(event, now) {
+        return PutDecision::Skip(PutOutcome::Expired);
+    }
     if lookup.is_deleted(&event.id()) || lookup.stored(&event.id()).is_some() {
         return PutDecision::Skip(PutOutcome::Duplicate);
     }
@@ -505,7 +533,7 @@ mod tests {
         reason = "vector assertions build synthetic filters directly"
     )]
 
-    use nk_core::{EventId, Kind, PublicKey, SingleLetterTag};
+    use nk_core::{Event, EventId, Kind, PublicKey, SingleLetterTag, Timestamp};
 
     use super::{Filter, MAX_FILTER_PLANS, PendingDeletions, filter_plan_count};
     use crate::{Error, EventStore, MemoryStore};
@@ -601,6 +629,27 @@ mod tests {
 
     fn public_key(value: &serde_json::Value) -> PublicKey {
         PublicKey::from_hex(value.as_str().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn expiration_vectors() {
+        let vector: serde_json::Value =
+            serde_json::from_str(include_str!("../../../vectors/store/expiration.json")).unwrap();
+        for case in vector["cases"].as_array().unwrap() {
+            let event_json = serde_json::json!({
+                "id": hex(1),
+                "pubkey": hex(2),
+                "created_at": 1,
+                "kind": 1,
+                "tags": case["tags"],
+                "content": "",
+                "sig": format!("{}{}", hex(3), hex(4)),
+            });
+            let event = Event::from_json(&event_json.to_string()).unwrap();
+            let got = super::expiration(&event).map(Timestamp::as_secs);
+            let want = case["expiration"].as_u64();
+            assert_eq!(got, want, "{}", case["name"]);
+        }
     }
 
     #[test]

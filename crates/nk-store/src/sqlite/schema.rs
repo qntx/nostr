@@ -15,10 +15,13 @@ CREATE TABLE IF NOT EXISTS events (
   tags TEXT NOT NULL,
   sig TEXT NOT NULL,
   address TEXT,
-  first_seen INTEGER NOT NULL
+  first_seen INTEGER NOT NULL,
+  expiration INTEGER
 );
 CREATE UNIQUE INDEX IF NOT EXISTS events_address
   ON events(address) WHERE address IS NOT NULL;
+CREATE INDEX IF NOT EXISTS events_expiration
+  ON events(expiration) WHERE expiration IS NOT NULL;
 CREATE INDEX IF NOT EXISTS events_kind_created ON events(kind, created_at DESC, id);
 CREATE INDEX IF NOT EXISTS events_pubkey_kind_created
   ON events(pubkey, kind, created_at DESC, id);

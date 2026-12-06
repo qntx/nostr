@@ -9,7 +9,7 @@
 //! merges, deduplicates, and truncates to `limit`.
 
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, RwLock};
 
 use nk_core::{Coordinate, Event, EventId, Filter, Kind, PublicKey, Timestamp};
@@ -41,6 +41,8 @@ struct Body {
     replaceable: HashMap<Coordinate, EventId>,
     /// Physical-insert wall time per stored id — `first_seen_at`.
     first_seen: HashMap<EventId, Timestamp>,
+    expirations: BTreeSet<(Timestamp, EventId)>,
+    expiration_by_id: HashMap<EventId, Timestamp>,
     deletion: DeletionState,
 }
 
@@ -64,9 +66,13 @@ fn tag_keys(event: &Event) -> Vec<(u8, Box<str>)> {
 
 impl Body {
     /// Inserts `event` into `events` and every bucket.
-    fn index_insert(&mut self, event: Event) {
+    fn index_insert(&mut self, event: Event, now: Timestamp) {
         let id = event.id();
-        self.first_seen.insert(id, Timestamp::now());
+        self.first_seen.insert(id, now);
+        if let Some(at) = policy::expiration(&event) {
+            self.expirations.insert((at, id));
+            self.expiration_by_id.insert(id, at);
+        }
         let key = (Reverse(event.created_at()), id);
         let shared = Arc::new(event);
         self.events.insert(id, Arc::clone(&shared));
@@ -101,6 +107,9 @@ impl Body {
             return false;
         };
         self.first_seen.remove(id);
+        if let Some(at) = self.expiration_by_id.remove(id) {
+            self.expirations.remove(&(at, *id));
+        }
         let key = (Reverse(shared.created_at()), *id);
         self.all.remove(&key);
         if let Some(bucket) = self.by_pubkey.get_mut(&shared.pubkey()) {
@@ -124,6 +133,21 @@ impl Body {
             }
         }
         true
+    }
+
+    fn live(&self, event: &Event, now: Timestamp) -> bool {
+        self.expiration_by_id
+            .get(&event.id())
+            .is_none_or(|at| *at > now)
+    }
+
+    fn purge_expired(&mut self, now: Timestamp) {
+        while let Some((at, id)) = self.expirations.iter().next().copied() {
+            if at > now {
+                break;
+            }
+            self.index_remove(&id);
+        }
     }
 }
 
@@ -158,16 +182,40 @@ impl policy::Lookup for MemLookup<'_> {
 }
 
 /// An in-memory [`EventStore`].
-#[derive(Debug, Default)]
 pub struct MemoryStore {
     body: RwLock<Body>,
+    clock: Arc<dyn Fn() -> Timestamp + Send + Sync + 'static>,
+}
+
+impl std::fmt::Debug for MemoryStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MemoryStore").finish_non_exhaustive()
+    }
+}
+
+impl Default for MemoryStore {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl MemoryStore {
     /// An empty store.
     #[must_use]
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            body: RwLock::new(Body::default()),
+            clock: Arc::new(Timestamp::now),
+        }
+    }
+
+    /// Uses `clock` for expiry decisions and `first_seen_at` stamps.
+    #[must_use]
+    pub fn with_clock(self, clock: impl Fn() -> Timestamp + Send + Sync + 'static) -> Self {
+        Self {
+            body: self.body,
+            clock: Arc::new(clock),
+        }
     }
 
     /// The planned bucket set for `filter` — the smallest total of the
@@ -267,6 +315,8 @@ impl MemoryStore {
                 },
             )
         };
+        let now = (self.clock)();
+        out.retain(|event| read(self.body.read()).live(event, now));
         out.sort_by(|a, b| Event::cmp_newest_first(a, b));
         if let Some(limit) = filter.get_limit() {
             out.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
@@ -277,8 +327,8 @@ impl MemoryStore {
     /// Applies the shared put decision — the same effects as the reference
     /// `applyPutMemory`: deletions are stored alongside the tombstones they
     /// produce.
-    fn put_locked(body: &mut Body, event: Event) -> PutOutcome {
-        match policy::decide_put(&event, &MemLookup { body }) {
+    fn put_locked(body: &mut Body, event: Event, now: Timestamp) -> PutOutcome {
+        match policy::decide_put(&event, &MemLookup { body }, now) {
             policy::PutDecision::Skip(outcome) => outcome,
             policy::PutDecision::Tombstone(outcome) => {
                 body.deletion.ids.insert(event.id());
@@ -305,7 +355,7 @@ impl MemoryStore {
                     body.deletion.pending.remove_id(&id);
                     body.index_remove(&id);
                 }
-                body.index_insert(event);
+                body.index_insert(event, now);
                 PutOutcome::Deleted
             }
             policy::PutDecision::Insert {
@@ -316,26 +366,34 @@ impl MemoryStore {
                     body.index_remove(&id);
                 }
                 body.deletion.pending.remove_id(&event.id());
-                body.index_insert(event);
+                body.index_insert(event, now);
                 outcome
             }
         }
     }
 }
 
+#[expect(
+    clippy::significant_drop_tightening,
+    reason = "the write guard is reused for the whole atomic batch"
+)]
 impl EventStore for MemoryStore {
     fn put(&self, event: &Event) -> Result<PutOutcome> {
+        let now = (self.clock)();
         let mut body = read(self.body.write());
-        Ok(Self::put_locked(&mut body, event.clone()))
+        body.purge_expired(now);
+        Ok(Self::put_locked(&mut body, event.clone(), now))
     }
 
     /// One write lock for the whole batch — the in-memory counterpart of
     /// `SqliteStore`'s one transaction.
     fn put_many(&self, events: &[Event]) -> Result<Vec<PutOutcome>> {
+        let now = (self.clock)();
         let mut body = read(self.body.write());
+        body.purge_expired(now);
         Ok(events
             .iter()
-            .map(|event| Self::put_locked(&mut body, event.clone()))
+            .map(|event| Self::put_locked(&mut body, event.clone(), now))
             .collect())
     }
 
@@ -344,12 +402,22 @@ impl EventStore for MemoryStore {
         if body.deletion.ids.contains(id) {
             return Ok(None);
         }
-        Ok(body.events.get(id).map(|e| (**e).clone()))
+        let now = (self.clock)();
+        Ok(body
+            .events
+            .get(id)
+            .filter(|event| body.live(event, now))
+            .map(|e| (**e).clone()))
     }
 
     fn first_seen_at(&self, id: &EventId) -> Result<Option<Timestamp>> {
         let body = read(self.body.read());
-        Ok(body.first_seen.get(id).copied())
+        let now = (self.clock)();
+        Ok(body
+            .events
+            .get(id)
+            .filter(|event| body.live(event, now))
+            .and_then(|_| body.first_seen.get(id).copied()))
     }
 
     fn query(&self, filters: &[Filter]) -> Result<Vec<Event>> {
@@ -395,7 +463,9 @@ impl EventStore for MemoryStore {
     }
 
     fn remove(&self, ids: &[EventId]) -> Result<usize> {
+        let now = (self.clock)();
         let mut body = read(self.body.write());
+        body.purge_expired(now);
         let mut removed = 0;
         for id in ids {
             body.deletion.ids.insert(*id);

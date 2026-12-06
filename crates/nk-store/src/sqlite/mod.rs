@@ -9,7 +9,7 @@ mod schema;
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use nk_core::{Coordinate, Event, EventId, Filter, PublicKey, Signature, Tags, Timestamp};
 use rusqlite::types::Value;
@@ -285,6 +285,7 @@ pub(crate) fn admit_pending_deletion(
 /// single transaction — a failing batch leaves nothing.
 pub struct SqliteStore {
     conn: Mutex<Connection>,
+    clock: Arc<dyn Fn() -> Timestamp + Send + Sync + 'static>,
 }
 
 impl std::fmt::Debug for SqliteStore {
@@ -345,7 +346,17 @@ impl SqliteStore {
         }
         Ok(Self {
             conn: Mutex::new(conn),
+            clock: Arc::new(Timestamp::now),
         })
+    }
+
+    /// Uses `clock` for expiry decisions and `first_seen_at` stamps.
+    #[must_use]
+    pub fn with_clock(self, clock: impl Fn() -> Timestamp + Send + Sync + 'static) -> Self {
+        Self {
+            conn: self.conn,
+            clock: Arc::new(clock),
+        }
     }
 
     /// # Errors
@@ -472,7 +483,12 @@ impl SqliteStore {
     }
 
     /// Applies one put decision inside `tx`.
-    fn apply(tx: &Transaction<'_>, event: &Event, decision: policy::PutDecision) -> Result<()> {
+    fn apply(
+        tx: &Transaction<'_>,
+        event: &Event,
+        decision: policy::PutDecision,
+        now: Timestamp,
+    ) -> Result<()> {
         match decision {
             policy::PutDecision::Skip(_) => Ok(()),
             policy::PutDecision::Tombstone(_) => {
@@ -494,16 +510,32 @@ impl SqliteStore {
                 for id in plan.remove_ids.iter().chain(coord_ids.iter()) {
                     Self::delete_event(tx, &id.to_hex())?;
                 }
-                Self::insert_event(tx, event)
+                Self::insert_event(tx, event, now)
             }
             policy::PutDecision::Insert { replace_id, .. } => {
                 if let Some(id) = replace_id {
                     Self::delete_event(tx, &id.to_hex())?;
                 }
                 Self::consume_pending(tx, &event.id().to_hex())?;
-                Self::insert_event(tx, event)
+                Self::insert_event(tx, event, now)
             }
         }
+    }
+
+    fn purge_expired(tx: &Transaction<'_>, now: Timestamp) -> Result<()> {
+        let now = ts_to_i64(now);
+        tx.prepare_cached(
+            "DELETE FROM tags WHERE event_id IN \
+             (SELECT id FROM events WHERE expiration IS NOT NULL AND expiration <= ?)",
+        )
+        .map_err(backend)?
+        .execute([now])
+        .map_err(backend)?;
+        tx.prepare_cached("DELETE FROM events WHERE expiration IS NOT NULL AND expiration <= ?")
+            .map_err(backend)?
+            .execute([now])
+            .map_err(backend)?;
+        Ok(())
     }
 
     /// The stored event at `coordinate`, if any.
@@ -585,12 +617,12 @@ impl SqliteStore {
 
     /// Inserts one event row plus one `tags` row per single-letter tag —
     /// the `tags` column is the compact JSON form of the tag array.
-    fn insert_event(tx: &Transaction<'_>, event: &Event) -> Result<()> {
+    fn insert_event(tx: &Transaction<'_>, event: &Event, now: Timestamp) -> Result<()> {
         let tags_json = serde_json::to_string(event.tags())
             .map_err(|_| Error::Corrupt("event.tags serialize"))?;
         tx.prepare_cached(
-            "INSERT INTO events (id, pubkey, kind, created_at, content, tags, sig, address, first_seen) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO events (id, pubkey, kind, created_at, content, tags, sig, address, first_seen, expiration) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .map_err(backend)?
         .execute(params_from_iter([
@@ -602,7 +634,8 @@ impl SqliteStore {
             Value::from(tags_json),
             Value::from(event.sig().to_hex()),
             policy::coordinate_of(event).map_or(Value::Null, |c| Value::from(c.to_string())),
-            Value::from(ts_to_i64(Timestamp::now())),
+            Value::from(ts_to_i64(now)),
+            policy::expiration(event).map_or(Value::Null, |at| Value::from(ts_to_i64(at))),
         ]))
         .map_err(backend)?;
         for tag in event.tags() {
@@ -650,31 +683,27 @@ impl SqliteStore {
         filter: &Filter,
         select: &str,
         read_row: impl Fn(&rusqlite::Row<'_>) -> rusqlite::Result<(String, i64, R)>,
+        now: Timestamp,
     ) -> Result<Vec<(NegentropyItem, R)>> {
         let plans = compile_filter(filter);
         let limit = filter.get_limit();
         let tail = " ORDER BY created_at DESC, id ASC";
         let mut rows_all: Vec<(NegentropyItem, R)> = Vec::new();
         for plan in &plans {
-            let where_clause = if plan.wheres.is_empty() {
-                String::new()
-            } else {
-                format!(" WHERE {}", plan.wheres.join(" AND "))
-            };
+            let mut wheres = plan.wheres.clone();
+            wheres.push("(expiration IS NULL OR expiration > ?)".to_owned());
+            let where_clause = format!(" WHERE {}", wheres.join(" AND "));
             let sql = if limit.is_some() {
                 format!("SELECT {select} FROM events{where_clause}{tail} LIMIT ?")
             } else {
                 format!("SELECT {select} FROM events{where_clause}{tail}")
             };
             let mut stmt = conn.prepare_cached(&sql).map_err(backend)?;
-            let params: Vec<Value> = limit.map_or_else(
-                || plan.params.clone(),
-                |l| {
-                    let mut p = plan.params.clone();
-                    p.push(Value::from(i64::try_from(l).unwrap_or(i64::MAX)));
-                    p
-                },
-            );
+            let mut params = plan.params.clone();
+            params.push(Value::from(ts_to_i64(now)));
+            if let Some(l) = limit {
+                params.push(Value::from(i64::try_from(l).unwrap_or(i64::MAX)));
+            }
             let rows = stmt
                 .query_map(params_from_iter(params), &read_row)
                 .map_err(backend)?;
@@ -710,7 +739,7 @@ impl SqliteStore {
 
     /// One filter's rows: compiled plans merged deduped newest-first,
     /// truncated to `limit`, then decoded.
-    fn filter_rows(conn: &Connection, filter: &Filter) -> Result<Vec<Event>> {
+    fn filter_rows(conn: &Connection, filter: &Filter, now: Timestamp) -> Result<Vec<Event>> {
         let rows = Self::plan_rows(
             conn,
             filter,
@@ -719,6 +748,7 @@ impl SqliteStore {
                 let cols = Self::row_to_cols(row)?;
                 Ok((cols.0.clone(), cols.3, cols))
             },
+            now,
         )?;
         rows.into_iter()
             .map(|(_, (id, pubkey, kind, created_at, content, tags, sig))| {
@@ -729,10 +759,18 @@ impl SqliteStore {
 
     /// `(created_at, id)` items — the same selection and truncation as
     /// `filter_rows` without decoding the events.
-    fn negentropy_rows(conn: &Connection, filter: &Filter) -> Result<Vec<NegentropyItem>> {
-        let rows = Self::plan_rows(conn, filter, "id, created_at", |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, ()))
-        })?;
+    fn negentropy_rows(
+        conn: &Connection,
+        filter: &Filter,
+        now: Timestamp,
+    ) -> Result<Vec<NegentropyItem>> {
+        let rows = Self::plan_rows(
+            conn,
+            filter,
+            "id, created_at",
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, ())),
+            now,
+        )?;
         let mut items: Vec<NegentropyItem> = rows.into_iter().map(|row| row.0).collect();
         items.sort();
         Ok(items)
@@ -749,11 +787,13 @@ impl EventStore for SqliteStore {
             .conn
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let now = (self.clock)();
         let tx = conn.transaction().map_err(backend)?;
+        Self::purge_expired(&tx, now)?;
         let lookup = Self::build_lookup(&tx, event)?;
-        let decision = policy::decide_put(event, &lookup);
+        let decision = policy::decide_put(event, &lookup, now);
         let outcome = Self::outcome_of(&decision);
-        Self::apply(&tx, event, decision)?;
+        Self::apply(&tx, event, decision, now)?;
         tx.commit().map_err(backend)?;
         Ok(outcome)
     }
@@ -766,13 +806,15 @@ impl EventStore for SqliteStore {
             .conn
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let now = (self.clock)();
         let tx = conn.transaction().map_err(backend)?;
+        Self::purge_expired(&tx, now)?;
         let mut results = Vec::with_capacity(events.len());
         for event in events {
             let lookup = Self::build_lookup(&tx, event)?;
-            let decision = policy::decide_put(event, &lookup);
+            let decision = policy::decide_put(event, &lookup, now);
             results.push(Self::outcome_of(&decision));
-            Self::apply(&tx, event, decision)?;
+            Self::apply(&tx, event, decision, now)?;
         }
         tx.commit().map_err(backend)?;
         Ok(results)
@@ -786,11 +828,17 @@ impl EventStore for SqliteStore {
         let mut stmt = conn
             .prepare_cached(
                 "SELECT id, pubkey, kind, created_at, content, tags, sig FROM events \
-                 WHERE id = ?",
+                 WHERE id = ? AND (expiration IS NULL OR expiration > ?)",
             )
             .map_err(backend)?;
         let mut rows = stmt
-            .query_map([id.to_hex()], Self::row_to_cols)
+            .query_map(
+                params_from_iter([
+                    Value::from(id.to_hex()),
+                    Value::from(ts_to_i64((self.clock)())),
+                ]),
+                Self::row_to_cols,
+            )
             .map_err(backend)?;
         rows.next().map_or_else(
             || Ok(None),
@@ -807,10 +855,16 @@ impl EventStore for SqliteStore {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut stmt = conn
-            .prepare_cached("SELECT first_seen FROM events WHERE id = ?")
+            .prepare_cached("SELECT first_seen FROM events WHERE id = ? AND (expiration IS NULL OR expiration > ?)")
             .map_err(backend)?;
         let mut rows = stmt
-            .query_map([id.to_hex()], |row| row.get::<_, i64>(0))
+            .query_map(
+                params_from_iter([
+                    Value::from(id.to_hex()),
+                    Value::from(ts_to_i64((self.clock)())),
+                ]),
+                |row| row.get::<_, i64>(0),
+            )
             .map_err(backend)?;
         rows.next().map_or_else(
             || Ok(None),
@@ -830,7 +884,7 @@ impl EventStore for SqliteStore {
         let mut out: Vec<Event> = Vec::new();
         for filter in filters {
             out.extend(
-                Self::filter_rows(&conn, filter)?
+                Self::filter_rows(&conn, filter, (self.clock)())?
                     .into_iter()
                     .filter(|event| seen.insert(event.id())),
             );
@@ -850,7 +904,7 @@ impl EventStore for SqliteStore {
         let mut seen: HashSet<EventId> = HashSet::new();
         for filter in filters {
             seen.extend(
-                Self::filter_rows(&conn, filter)?
+                Self::filter_rows(&conn, filter, (self.clock)())?
                     .into_iter()
                     .map(|e| e.id()),
             );
@@ -864,7 +918,7 @@ impl EventStore for SqliteStore {
             .conn
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        Self::negentropy_rows(&conn, filter)
+        Self::negentropy_rows(&conn, filter, (self.clock)())
     }
 
     fn remove(&self, ids: &[EventId]) -> Result<usize> {
@@ -873,6 +927,7 @@ impl EventStore for SqliteStore {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let tx = conn.transaction().map_err(backend)?;
+        Self::purge_expired(&tx, (self.clock)())?;
         let mut removed = 0usize;
         for id in ids {
             removed += Self::delete_event(&tx, &id.to_hex())?;

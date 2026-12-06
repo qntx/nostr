@@ -21,7 +21,12 @@ with the most entries — ties going to the account whose oldest entry is
 newest — loses its oldest entry, so a flooding deleter displaces itself
 first; cutting another deleter down to `k` retained entries costs the
 flood roughly `100,000 / (k + 1)` insertions in the worst case. SQLite
-persists the same ledger in schema version 4. Schema versions are cache
+persists the same ledger in schema version 4. Both stores also enforce
+NIP-40 expiration: expired events are refused without side effects, reads
+never surface them, and each write batch physically purges rows reached by
+the store clock. Relay-layer delivery of expired events is out of scope;
+the stores are the policy point. Tombstones produced by a deletion outlive
+the deletion event's own expiry. Schema versions are cache
 formats: version 0 creates the schema, an older version is dropped and
 recreated empty, and a newer schema version is refused with
 `Error::UnsupportedSchema` before any write so a downgraded binary cannot

@@ -21,6 +21,8 @@ A `vX.Y.Z` tag runs `publish-npm.yml` (publishing `packages/nostr`, `packages/no
 
 ### Changed
 
+- **BREAKING (nk-store):** `PutOutcome` gains `Expired`; `MemoryStore` and `SqliteStore` honour NIP-40 expiration, expose `with_clock`, filter expired events from reads, and physically purge them at the start of write batches. The v4 SQLite DDL gains the nullable `events.expiration` column and partial index.
+
 - **BREAKING:** SQLite stores now refuse `user_version` values newer than schema version 4
   before any write (`nk-store` returns `Error::UnsupportedSchema { found, supported }`; TS throws
   `StorageError` code `"unsupported-schema"`). IndexedDB version errors map to the same TS error

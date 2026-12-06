@@ -45,6 +45,8 @@ use nk_store::{Error, EventStore, MemoryStore, PutOutcome};
 
 use common::{addressable, alice, bob, note, replaceable, sign};
 use nk_core::{DeletionTarget, EventBuilder, Keys};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 fn kind_filter(kind: u16) -> Filter {
     Filter::new().kinds([Kind::new(kind)]).expect("filter")
@@ -86,7 +88,7 @@ fn deletion(keys: &Keys, targets: Vec<DeletionTarget>, created_at: u64) -> Event
 }
 
 /// Runs every ported conformance case against `store`.
-fn conformance(store: &impl EventStore) {
+fn conformance(store: &impl EventStore, clock: &Arc<AtomicU64>) {
     // "put accepted then duplicate"
     let e = note(&alice(), "hello", 1, vec![]);
     assert_eq!(store.put(&e).ok(), Some(PutOutcome::Accepted), "first put");
@@ -650,6 +652,73 @@ fn conformance(store: &impl EventStore) {
     assert_filter_too_complex(&store.count(std::slice::from_ref(&complex)), "count");
     assert_filter_too_complex(&store.negentropy_items(&complex), "negentropy");
 
+    // NIP-40 expiration cases
+    let expiry = |value: &str| Tag::custom("expiration", [value]);
+    let expired = note(&alice(), "expired", 1, vec![expiry("1")]);
+    assert_eq!(store.put(&expired).ok(), Some(PutOutcome::Expired));
+    assert_eq!(store.get(&expired.id()).ok(), Some(None));
+
+    clock.store(50, Ordering::Relaxed);
+    let live = note(&alice(), "live", 2, vec![expiry("100")]);
+    assert_eq!(store.put(&live).ok(), Some(PutOutcome::Accepted));
+    assert_eq!(store.get(&live.id()).ok(), Some(Some(live.clone())));
+    clock.store(100, Ordering::Relaxed);
+    assert_eq!(store.get(&live.id()).ok(), Some(None));
+    assert_eq!(store.first_seen_at(&live.id()).ok(), Some(None));
+    assert_eq!(
+        store
+            .query(&[Filter::new().ids([live.id()]).expect("filter")])
+            .ok(),
+        Some(vec![])
+    );
+    assert_eq!(store.count(&[Filter::new()]).ok(), Some(0));
+    assert_eq!(store.negentropy_items(&Filter::new()).ok(), Some(vec![]));
+
+    store.clear().unwrap();
+    clock.store(2, Ordering::Relaxed);
+    let older_live = note(&alice(), "older live", 1, vec![]);
+    let newer_expired = note(&alice(), "newer expired", 3, vec![expiry("2")]);
+    store
+        .put_many(&[older_live.clone(), newer_expired.clone()])
+        .unwrap();
+    assert_eq!(
+        ids(&store
+            .query(&[authors_filter(&alice(), 1).limit(1)])
+            .unwrap()),
+        vec![older_live.id()]
+    );
+    store.clear().unwrap();
+
+    let target = note(&alice(), "target", 1, vec![]);
+    let expired_delete = sign(
+        &alice(),
+        EventBuilder::new(Kind::new(5), "")
+            .tags(vec![Tag::event(target.id(), None, None, None), expiry("1")]),
+        2,
+    );
+    assert_eq!(store.put(&expired_delete).ok(), Some(PutOutcome::Expired));
+    assert_eq!(store.put(&target).ok(), Some(PutOutcome::Accepted));
+    store.clear().unwrap();
+
+    clock.store(10, Ordering::Relaxed);
+    let older = replaceable(&alice(), 0, "old", 1);
+    assert_eq!(store.put(&older).ok(), Some(PutOutcome::Accepted));
+    let newer_expired = sign(
+        &alice(),
+        EventBuilder::new(Kind::new(0), "new").tags(vec![expiry("5")]),
+        2,
+    );
+    assert_eq!(store.put(&newer_expired).ok(), Some(PutOutcome::Expired));
+    assert_eq!(store.get(&older.id()).ok(), Some(Some(older.clone())));
+    store.clear().unwrap();
+
+    for bad in ["1e9", "-5", "", "9007199254740992"] {
+        let event = note(&alice(), "malformed", 1, vec![expiry(bad)]);
+        assert_eq!(store.put(&event).ok(), Some(PutOutcome::Accepted));
+        store.clear().unwrap();
+    }
+    clock.store(Timestamp::now().as_secs(), Ordering::Relaxed);
+
     // "remove deletes by id and tombstones"
     let a = note(&alice(), "a", 1, vec![]);
     store.put(&a).unwrap_or_else(|e| panic!("{e}"));
@@ -668,16 +737,36 @@ fn conformance(store: &impl EventStore) {
     assert_eq!(store.put(&a).ok(), Some(PutOutcome::Accepted));
 }
 
+fn test_clock() -> Arc<AtomicU64> {
+    Arc::new(AtomicU64::new(Timestamp::now().as_secs()))
+}
+
+fn clocked_memory(clock: &Arc<AtomicU64>) -> MemoryStore {
+    let clock = Arc::clone(clock);
+    MemoryStore::new().with_clock(move || Timestamp::from_secs(clock.load(Ordering::Relaxed)))
+}
+
+#[cfg(feature = "sqlite")]
+fn clocked_sqlite(store: SqliteStore, clock: &Arc<AtomicU64>) -> SqliteStore {
+    let clock = Arc::clone(clock);
+    store.with_clock(move || Timestamp::from_secs(clock.load(Ordering::Relaxed)))
+}
+
 #[test]
 fn memory_conformance() {
-    conformance(&MemoryStore::new());
+    let clock = test_clock();
+    conformance(&clocked_memory(&clock), &clock);
 }
 
 #[cfg(feature = "sqlite")]
 #[test]
 fn sqlite_memory_conformance() {
-    let store = SqliteStore::open_in_memory().unwrap_or_else(|e| panic!("{e}"));
-    conformance(&store);
+    let clock = test_clock();
+    let store = clocked_sqlite(
+        SqliteStore::open_in_memory().unwrap_or_else(|e| panic!("{e}")),
+        &clock,
+    );
+    conformance(&store, &clock);
 }
 
 #[cfg(feature = "sqlite")]
@@ -693,8 +782,12 @@ fn sqlite_file_conformance() {
     ));
     let path = dir.to_string_lossy().to_string();
     {
-        let store = SqliteStore::open(&path).unwrap_or_else(|e| panic!("{e}"));
-        conformance(&store);
+        let clock = test_clock();
+        let store = clocked_sqlite(
+            SqliteStore::open(&path).unwrap_or_else(|e| panic!("{e}")),
+            &clock,
+        );
+        conformance(&store, &clock);
     }
     let _ = std::fs::remove_file(&path);
     let _ = std::fs::remove_file(format!("{path}-wal"));
@@ -1093,5 +1186,37 @@ fn sqlite_older_schema_is_recreated_empty() {
     }
     let store = SqliteStore::open(&path).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(store.count(&[Filter::new()]).ok(), Some(0));
+    let _ = std::fs::remove_file(&path);
+}
+
+/// Expired rows disappear physically at the start of the next write batch.
+#[cfg(feature = "sqlite")]
+#[test]
+fn sqlite_expired_rows_are_physically_purged() {
+    let path = std::env::temp_dir().join(format!("nk-store-expiry-{}.db", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let clock = test_clock();
+    clock.store(50, Ordering::Relaxed);
+    let store = clocked_sqlite(SqliteStore::open(&path).unwrap(), &clock);
+    let expiring = note(
+        &alice(),
+        "expiring",
+        1,
+        vec![Tag::custom("expiration", ["100"])],
+    );
+    assert_eq!(store.put(&expiring).ok(), Some(PutOutcome::Accepted));
+    clock.store(100, Ordering::Relaxed);
+    let write = note(&alice(), "trigger", 2, vec![]);
+    assert_eq!(store.put(&write).ok(), Some(PutOutcome::Accepted));
+    drop(store);
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    let count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM events WHERE id = ?",
+            [expiring.id().to_hex()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 0);
     let _ = std::fs::remove_file(&path);
 }
