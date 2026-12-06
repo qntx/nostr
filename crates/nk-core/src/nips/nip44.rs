@@ -155,13 +155,13 @@ impl ConversationKey {
     /// HKDF-extracts a conversation key from a raw ECDH x coordinate (TS
     /// `getConversationKeyFromSharedSecret`).
     pub(crate) fn from_shared_secret(shared_x: &[u8; 32]) -> Self {
-        let (prk, hkdf) = Hkdf::<Sha256>::extract(Some(b"nip44-v2"), shared_x);
-        let prk = Zeroizing::new(prk);
+        let (mut prk, hkdf) = Hkdf::<Sha256>::extract(Some(b"nip44-v2"), shared_x);
         let mut key = Zeroizing::new([0u8; 32]);
         key.copy_from_slice(&prk);
-        // `hkdf` retains the pseudorandom key inside its HMAC state; hkdf
-        // 0.13 has no zeroize feature, but hmac's zeroize feature wipes the
-        // state on drop.
+        // `prk` and `hkdf` both retain the pseudorandom key; hkdf 0.13 has
+        // no zeroize feature, so wipe what is reachable — the HMAC state
+        // inside is covered transitively through hmac's zeroize feature.
+        prk.as_mut_slice().zeroize();
         drop(hkdf);
         Self(*key)
     }
