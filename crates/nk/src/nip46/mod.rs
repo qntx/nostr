@@ -27,10 +27,12 @@ use nk_core::{
     Event, EventBuilder, Filter, Keys, Kind, PublicKey, RelayUrl, SignerBackendError, SignerError,
     SysRng, Tag, UnsignedEvent,
 };
+use subtle::ConstantTimeEq;
 use tokio::sync::OnceCell;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use tracing::debug;
+use zeroize::Zeroizing;
 
 use crate::gossip::{Admission, P_TAG, admit_str};
 use crate::pool::{PoolEvent, PoolOptions, RelayPool};
@@ -178,7 +180,7 @@ struct Inner {
     remote: PublicKey,
     /// The handshake secret, echoed back to persistence via
     /// `bunker_uri` — never logged.
-    secret: Option<String>,
+    secret: Option<Zeroizing<String>>,
     /// Client↔remote NIP-44 channel, derived once.
     conversation: ConversationKey,
     /// The private relay pool.
@@ -213,6 +215,11 @@ impl Drop for Inner {
 #[derive(Clone)]
 pub struct RemoteSigner {
     inner: Arc<Inner>,
+}
+
+/// Constant-time secret equality; a length mismatch is false.
+fn secret_eq(left: &str, right: &str) -> bool {
+    bool::from(left.as_bytes().ct_eq(right.as_bytes()))
 }
 
 /// Parses and deduplicates the URI's relay list, keeping order.
@@ -292,7 +299,7 @@ impl RemoteSigner {
     async fn assemble(
         client: Keys,
         remote: PublicKey,
-        secret: Option<String>,
+        secret: Option<Zeroizing<String>>,
         relays: Vec<RelayUrl>,
         pool: RelayPool,
         options: RemoteSignerOptions,
@@ -347,7 +354,7 @@ impl RemoteSigner {
         Self::assemble(
             client,
             bunker.remote_signer,
-            bunker.secret.clone(),
+            bunker.secret.as_ref().map(|s| Zeroizing::new(s.clone())),
             relays,
             pool,
             options,
@@ -373,20 +380,28 @@ impl RemoteSigner {
         let signer = Self::attach(bunker, client, options).await?;
         let ready = async {
             let remote = signer.inner.remote;
-            let secret = bunker.secret.clone();
+            let secret = bunker.secret.as_ref().map(|s| Zeroizing::new(s.clone()));
             let perms = signer.inner.options.perms.clone();
             let metadata = signer.inner.options.metadata.clone();
-            let result = signer
-                .rpc(move |id| {
-                    Request::connect(id, &remote, secret.as_deref(), &perms, metadata.as_ref())
-                })
-                .await?;
+            let result = Zeroizing::new(
+                signer
+                    .rpc(move |id| {
+                        Request::connect(
+                            id,
+                            &remote,
+                            secret.as_deref().map(String::as_str),
+                            &perms,
+                            metadata.as_ref(),
+                        )
+                    })
+                    .await?,
+            );
             let secret_ok = signer
                 .inner
                 .secret
                 .as_deref()
-                .is_some_and(|s| !s.is_empty() && result == s);
-            if result != "ack" && !secret_ok {
+                .is_some_and(|s| !s.is_empty() && secret_eq(&result, s));
+            if result.as_str() != "ack" && !secret_ok {
                 return Err(Error::UnexpectedResult(Method::Connect));
             }
             if let Err(e) = signer.switch_relays().await {
@@ -450,7 +465,10 @@ impl RemoteSigner {
                             && let Ok(payload) = conversation.decrypt(event.content())
                             && let Ok(response) =
                                 nk_core::nips::nip46::Response::from_json(&payload)
-                            && response.result.as_deref() == Some(uri.secret())
+                            && response
+                                .result
+                                .as_deref()
+                                .is_some_and(|result| secret_eq(result, uri.secret()))
                         {
                             break Ok(event.pubkey());
                         }
@@ -472,7 +490,7 @@ impl RemoteSigner {
         let signer = Self::assemble(
             client,
             remote,
-            Some(uri.secret().to_owned()),
+            Some(Zeroizing::new(uri.secret().to_owned())),
             relays,
             pool,
             options,
@@ -792,7 +810,7 @@ impl RemoteSigner {
                 .iter()
                 .map(|u| u.as_str().to_owned())
                 .collect(),
-            secret: self.inner.secret.clone(),
+            secret: self.inner.secret.as_ref().map(|s| s.as_str().to_owned()),
         }
     }
 
@@ -875,10 +893,15 @@ impl nk_core::NostrSigner for RemoteSigner {
 
 impl fmt::Debug for RemoteSigner {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let relays = self
+            .inner
+            .relays
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
         f.debug_struct("RemoteSigner")
             .field("remote", &self.inner.remote)
             .field("client", &self.inner.client.public_key())
-            .field("relays", &self.bunker_uri().relays)
+            .field("relays", &relays)
             .finish_non_exhaustive()
     }
 }

@@ -324,6 +324,52 @@ async fn bunker_connect_and_rpc_round_trips() {
 }
 
 #[tokio::test]
+async fn connect_accepts_secret_echo() {
+    let mut mock = MockRelay::start().await.expect("mock");
+    let b = bunker(
+        &mut [&mut mock],
+        BunkerCfg {
+            connect_result: Some(String::from("echo-secret")),
+            ..BunkerCfg::default()
+        },
+    )
+    .await;
+    let signer = RemoteSigner::connect(
+        &uri_for(&b, &[&mut mock], "echo-secret"),
+        keys_n(0xC5),
+        RemoteSignerOptions::default(),
+    )
+    .await
+    .expect("secret echo connect");
+    signer.ping().await.expect("ping");
+    signer.close().await;
+}
+
+#[tokio::test]
+async fn debug_output_hides_connection_and_client_secrets() {
+    let mut mock = MockRelay::start().await.expect("mock");
+    let b = bunker(&mut [&mut mock], BunkerCfg::default()).await;
+    let client = keys_n(0xC4);
+    let mut options = RemoteSignerOptions::default();
+    options.relay.signer = Some(Arc::new(client.clone()));
+    let signer = RemoteSigner::connect(
+        &uri_for(&b, &[&mut mock], "debug-connection-secret"),
+        client,
+        options.clone(),
+    )
+    .await
+    .expect("connect");
+    let signer_debug = format!("{signer:?}");
+    let options_debug = format!("{options:?}");
+    let client_secret_hex = "c4".repeat(32);
+    for text in [&signer_debug, &options_debug] {
+        assert!(!text.contains("debug-connection-secret"), "{text}");
+        assert!(!text.contains(&client_secret_hex), "{text}");
+    }
+    signer.close().await;
+}
+
+#[tokio::test]
 async fn connect_unexpected_result_hides_the_secret() {
     let mut mock = MockRelay::start().await.expect("mock");
     let b = bunker(

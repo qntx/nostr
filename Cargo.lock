@@ -1027,6 +1027,7 @@ dependencies = [
  "nk-store",
  "rustls",
  "serde_json",
+ "subtle",
  "thiserror",
  "tokio",
  "tokio-util",
@@ -1034,6 +1035,7 @@ dependencies = [
  "url",
  "webpki-roots",
  "yawc",
+ "zeroize",
 ]
 
 [[package]]
