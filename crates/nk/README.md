@@ -332,6 +332,7 @@ fn configure(relay_options: RelayOptions) {
 ### HTTP exchange helpers
 
 ```rust,no_run
+# #[cfg(feature = "http")]
 # async fn demo() -> Result<(), Box<dyn std::error::Error>> {
 use nk::http::{Error, HttpClient, HttpOptions};
 use nk_core::nips::blossom::{BlobHash, Server};
@@ -351,8 +352,11 @@ async fn fetch_blob(
 }
 # Ok(())
 # }
+# #[cfg(feature = "http")]
 # #[tokio::main(flavor = "current_thread")]
 # async fn main() { demo().await.unwrap() }
+# #[cfg(not(feature = "http"))]
+# fn main() {}
 ```
 
 ### Rust fetch stream limit
