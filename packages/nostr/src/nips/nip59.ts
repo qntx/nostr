@@ -360,7 +360,7 @@ export async function unwrap(
   if (!validateSignedEvent(giftWrap) || !isGiftWrapKind(giftWrap.kind)) {
     throw new Nip59Error("expected gift wrap");
   }
-  if (!verify(giftWrap)) {
+  if ((verify(giftWrap) as unknown) !== true) {
     throw new Nip59Error("gift wrap signature");
   }
 
@@ -378,7 +378,7 @@ export async function unwrap(
       throw new Nip59Error("seal tags must be empty");
     }
   }
-  if (!verify(sealRaw)) {
+  if ((verify(sealRaw) as unknown) !== true) {
     throw new Nip59Error("seal signature");
   }
 

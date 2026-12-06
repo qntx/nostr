@@ -13,6 +13,7 @@ import {
   NwcWalletError,
   decodeResponse,
   encodeRequest,
+  isResponseTo,
   parseNwcUri,
 } from "../src/nips/nip47.ts";
 import type { NwcSigner, NwcTransport } from "../src/nips/nip47.ts";
@@ -111,6 +112,40 @@ async function waitForNotificationReq(kind: number): Promise<void> {
 function clientMessages(url = URL1): ReadonlyArray<unknown> {
   return net.relay(url).clientMessages();
 }
+
+describe("isResponseTo verifier strictness", () => {
+  test("a verifier returning a non-boolean makes isResponseTo false", () => {
+    const clientKeys = Keys.generate();
+    const walletKeys = Keys.generate();
+    const request = finalizeEvent(
+      {
+        kind: 23194,
+        created_at: nowSeconds(),
+        tags: [["p", walletKeys.publicKey]],
+        content: "encrypted",
+      },
+      clientKeys.secretKey,
+    );
+    const response = finalizeEvent(
+      {
+        kind: 23195,
+        created_at: nowSeconds(),
+        tags: [
+          ["e", request.id],
+          ["p", clientKeys.publicKey],
+        ],
+        content: "encrypted-response",
+      },
+      walletKeys.secretKey,
+    );
+    const sent = { event: request, method: "get_balance", encryption: "nip44_v2" } as const;
+    expect(isResponseTo(response, sent)).toBe(true);
+    const promiseVerifier = (async () => Promise.resolve(true)) as unknown as () => boolean;
+    expect(isResponseTo(response, sent, promiseVerifier)).toBe(false);
+    const truthyVerifier = (() => 1) as unknown as () => boolean;
+    expect(isResponseTo(response, sent, truthyVerifier)).toBe(false);
+  });
+});
 
 describe("NwcClient negotiation", () => {
   test.each([

@@ -568,7 +568,7 @@ export function isResponseTo(
     event.pubkey === walletPubkey &&
     tagValues(event, "e").includes(sent.event.id) &&
     tagValues(event, "p").includes(sent.event.pubkey) &&
-    verify(event)
+    (verify(event) as unknown) === true
   );
 }
 
@@ -874,7 +874,7 @@ export async function decodeNotification(
     event.kind !== expectedKind ||
     event.pubkey !== opts.walletPubkey ||
     !tagValues(event, "p").includes(self) ||
-    !(opts.verify ?? verifyEvent)(event)
+    ((opts.verify ?? verifyEvent)(event) as unknown) !== true
   ) {
     throw invalid("event is not an authentic wallet notification");
   }
@@ -955,7 +955,7 @@ export class NwcClient {
       for (const event of events) {
         if (
           event.pubkey === this.walletPubkey &&
-          this.#verify(event) &&
+          (this.#verify(event) as unknown) === true &&
           (newest === undefined ||
             event.created_at > newest.created_at ||
             (event.created_at === newest.created_at && event.id < newest.id))
