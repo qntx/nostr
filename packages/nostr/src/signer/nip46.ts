@@ -470,7 +470,7 @@ export class Nip46Signer implements NostrSigner {
           },
           onClose: (reason) => {
             if (reason !== "connected" && reason !== "failed") {
-              finish(new Nip46Error(`nostrconnect subscription closed: ${reason}`));
+              finish(new Nip46Error("nostrconnect subscription closed"));
             }
           },
         },
@@ -585,10 +585,9 @@ export class Nip46Signer implements NostrSigner {
     let parsed: unknown;
     try {
       parsed = JSON.parse(resp);
-    } catch (error) {
-      throw new Nip46Error("invalid switch_relays JSON", {
-        cause: error,
-      });
+    } catch {
+      // no cause: runtimes may embed a plaintext excerpt in the SyntaxError (same N11 rule)
+      throw new Nip46Error("invalid switch_relays JSON");
     }
     if (
       !Array.isArray(parsed) ||
@@ -649,10 +648,9 @@ export class Nip46Signer implements NostrSigner {
     let signed: unknown;
     try {
       signed = JSON.parse(resp);
-    } catch (error) {
-      throw new Nip46Error("bunker returned invalid sign_event JSON", {
-        cause: error,
-      });
+    } catch {
+      // no cause: runtimes may embed a plaintext excerpt in the SyntaxError (same N11 rule)
+      throw new Nip46Error("bunker returned invalid sign_event JSON");
     }
     if (!validateSignedEvent(signed) || !verifyEvent(signed)) {
       throw new Nip46Error("bunker returned improperly signed event");

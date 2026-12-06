@@ -203,7 +203,7 @@ describe("nip46 protocol", () => {
     expect(attempt).toThrow(/^(?!.*not%20a%20uri%20with%20secret)[\s\S]*$/);
     const secretRelay = `https://${getPublicKey(CLIENT_SK)}.example?secret=shh-secret`;
     const wrongScheme = () => parseNostrConnectURI(secretRelay);
-    expect(wrongScheme).toThrow("expected nostrconnect: scheme, got https:");
+    expect(wrongScheme).toThrow("expected nostrconnect: scheme");
     expect(wrongScheme).toThrow(/^(?!.*shh-secret)[\s\S]*$/);
   });
 });

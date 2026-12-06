@@ -309,8 +309,9 @@ export async function wrap(
 function parseJson(text: string): unknown {
   try {
     return JSON.parse(text);
-  } catch (error) {
-    throw new Nip59Error("invalid JSON", { cause: error });
+  } catch {
+    // no cause: runtimes may embed an excerpt of the decrypted plaintext in the SyntaxError
+    throw new Nip59Error("invalid JSON");
   }
 }
 
