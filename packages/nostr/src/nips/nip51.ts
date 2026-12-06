@@ -177,8 +177,8 @@ export async function decryptPrivateTags(
   let parsed: unknown;
   try {
     parsed = JSON.parse(plaintext);
-  } catch {
-    throw new EventValidationError("invalid NIP-51 private tags");
+  } catch (error) {
+    throw new EventValidationError("invalid NIP-51 private tags", { cause: error });
   }
   // Scan the parsed value before the shape check: `JSON.parse` accepts lone
   // surrogates via `\ud800`-style escapes while serde_json rejects them, so
