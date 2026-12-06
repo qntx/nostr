@@ -193,6 +193,19 @@ unpackCases.push(
     token: base64.encode(utf8Encoder.encode('{"id":123}')),
     error: "token is not a signed event",
   },
+  // F-13: a lone-surrogate escape in an unknown member of the token event is
+  // rejected in both languages — the unknown member does not excuse it.
+  {
+    token: base64.encode(
+      utf8Encoder.encode(
+        JSON.stringify({ ...primary.event, x: "surrogate" }).replace(
+          '"surrogate"',
+          String.raw`"\ud800"`,
+        ),
+      ),
+    ),
+    error: "invalid token JSON",
+  },
 );
 
 // The unsigned form of a real event parses as JSON but is not signed.

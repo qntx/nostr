@@ -968,6 +968,30 @@ describe("lone surrogate JSON rejection (F-13)", () => {
     expect(parseRelayMessage('["NOTICE","a😀b"]')).toStrictEqual(["NOTICE", "a😀b"]);
   });
 
+  test("hasLoneSurrogate fallback agrees with native isWellFormed", () => {
+    // The native branch never runs `hasLoneSurrogate` on platforms with
+    // `String.prototype.isWellFormed`; asserting exact expectations over
+    // literal inputs covers the fallback's logic on Node.
+    const high = String.fromCodePoint(0xd800);
+    const low = String.fromCodePoint(0xdc00);
+    const cases: Array<[string, boolean]> = [
+      ["plain ascii", false],
+      [String.fromCodePoint(0x1f600), false],
+      [high, true],
+      [low, true],
+      [`a${high}b`, true],
+      [`a${low}b`, true],
+      [`${high}${high}`, true],
+      [`${low}${high}`, true],
+      [`${high}${low}`, false],
+      [`trailing ${high}`, true],
+      ["", false],
+    ];
+    for (const [value, expected] of cases) {
+      expect(hasLoneSurrogate(value)).toBe(expected);
+    }
+  });
+
   test("hasLoneSurrogateJson fast path vs slow path", async () => {
     const { hasLoneSurrogateJson } = await import("../src/core/util.ts");
     expect(hasLoneSurrogateJson('["NOTICE","hi"]', ["NOTICE", "hi"])).toBe(false);
