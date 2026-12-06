@@ -379,8 +379,8 @@ mod metadata_json {
     use core::fmt;
     use core::result::Result;
 
-    use serde::de::{DeserializeSeed, Error as DeError, MapAccess, SeqAccess, Visitor};
     use serde::Deserializer as _;
+    use serde::de::{DeserializeSeed, Error as DeError, MapAccess, SeqAccess, Visitor};
 
     use crate::limits::MAX_SAFE_INTEGER;
 
@@ -1311,10 +1311,7 @@ mod tests {
 
     #[test]
     fn metadata_rejects_duplicate_keys_at_any_depth() {
-        assert_eq!(
-            Metadata::parse("{\"a\":1,\"a\":2}"),
-            Err(Error::Metadata)
-        );
+        assert_eq!(Metadata::parse("{\"a\":1,\"a\":2}"), Err(Error::Metadata));
         assert_eq!(
             Metadata::parse("{\"a\":{\"b\":1,\"b\":2}}"),
             Err(Error::Metadata)
@@ -1368,10 +1365,9 @@ mod tests {
 
     #[test]
     fn metadata_numbers_match_the_wire_profile() {
-        let parsed = Metadata::parse(
-            "{\"a\":1.5,\"b\":-2.5e-10,\"c\":123.456,\"d\":9007199254740991}",
-        )
-        .unwrap();
+        let parsed =
+            Metadata::parse("{\"a\":1.5,\"b\":-2.5e-10,\"c\":123.456,\"d\":9007199254740991}")
+                .unwrap();
         assert_eq!(
             parsed.as_str(),
             "{\"a\":1.5,\"b\":-2.5e-10,\"c\":123.456,\"d\":9007199254740991}"
