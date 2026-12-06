@@ -213,6 +213,7 @@ export {
 } from "./client/index.ts";
 export {
   MemoryEventStore,
+  MemoryIndex,
   IndexedDbEventStore,
   SqliteEventStore,
   StorageError,
@@ -221,6 +222,7 @@ export {
   MAX_TOMBSTONES,
   type EventStore,
   type MemoryEventStoreOptions,
+  type MemoryIndexOptions,
   type PutResult,
   type NegentropyItem,
   type OutboxBound,
