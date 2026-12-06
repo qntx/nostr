@@ -18,10 +18,11 @@ use crate::event::{Tag, Tags};
 use crate::limits::MAX_SAFE_INTEGER;
 
 /// A `serde_json` parse/validation failure, wrapped so no `serde_json`
-/// type — and no input text — leaks into the public API. `serde_json`
-/// messages quote input values, so only the category and position are
-/// kept; the message is dropped.
-#[derive(Debug)]
+/// type — and no input text — leaks into the public API.
+///
+/// `serde_json` messages quote input values, so only the category and
+/// position are kept; the message is dropped.
+#[derive(Debug, Clone, Copy)]
 pub struct JsonError {
     kind: JsonErrorKind,
     line: usize,
@@ -31,19 +32,19 @@ pub struct JsonError {
 impl JsonError {
     /// The failure category.
     #[must_use]
-    pub fn kind(&self) -> JsonErrorKind {
+    pub const fn kind(&self) -> JsonErrorKind {
         self.kind
     }
 
     /// The 1-based line of the failure.
     #[must_use]
-    pub fn line(&self) -> usize {
+    pub const fn line(&self) -> usize {
         self.line
     }
 
     /// The 1-based column of the failure.
     #[must_use]
-    pub fn column(&self) -> usize {
+    pub const fn column(&self) -> usize {
         self.column
     }
 }
@@ -70,7 +71,11 @@ impl fmt::Display for JsonError {
         if self.line == 0 {
             write!(f, "invalid JSON ({kind})")
         } else {
-            write!(f, "invalid JSON ({kind}) at line {}, column {}", self.line, self.column)
+            write!(
+                f,
+                "invalid JSON ({kind}) at line {}, column {}",
+                self.line, self.column
+            )
         }
     }
 }
@@ -251,7 +256,7 @@ pub(crate) fn next_key<'de, M: MapAccess<'de>>(
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used, reason = "tests fail by panicking")]
+    use super::JsonErrorKind;
 
     use alloc::string::ToString;
 
@@ -295,7 +300,7 @@ mod tests {
         let error = serde_json::from_str::<u64>("\"x\"")
             .map_err(JsonError::from)
             .unwrap_err();
-        assert_eq!(error.kind(), crate::JsonErrorKind::Data);
+        assert_eq!(error.kind(), JsonErrorKind::Data);
         assert!(error.to_string().starts_with("invalid JSON (data error)"));
         assert!(!error.to_string().contains('x'));
         assert!(core::error::Error::source(&error).is_none());

@@ -89,12 +89,7 @@ fn nip46_bunker_build() {
             relays: case.relays.clone().unwrap_or_default(),
             secret: case.secret.clone(),
         };
-        assert_eq!(
-            uri.to_string(),
-            case.out.as_deref().unwrap(),
-            "{}",
-            case.name
-        );
+        assert_eq!(uri.to_uri(), case.out.as_deref().unwrap(), "{}", case.name);
     }
 }
 
@@ -186,12 +181,7 @@ fn nip46_connect_build() {
         if let Some(i) = input.get("image").and_then(Value::as_str) {
             uri = uri.with_image(i);
         }
-        assert_eq!(
-            uri.to_string(),
-            case.out.as_deref().unwrap(),
-            "{}",
-            case.name
-        );
+        assert_eq!(uri.to_uri(), case.out.as_deref().unwrap(), "{}", case.name);
     }
 }
 

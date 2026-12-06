@@ -60,7 +60,7 @@ pub enum Error {
 pub type Result<T> = core::result::Result<T, Error>;
 
 /// A parsed `nostr+walletconnect://` connection URI.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct NwcUri {
     /// Wallet-service public key.
     pub wallet_pubkey: PublicKey,
@@ -70,6 +70,17 @@ pub struct NwcUri {
     pub secret: SecretKey,
     /// Optional lightning address.
     pub lud16: Option<String>,
+}
+
+impl core::fmt::Debug for NwcUri {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("NwcUri")
+            .field("wallet_pubkey", &self.wallet_pubkey)
+            .field("relays", &self.relays)
+            .field("secret", &"<redacted>")
+            .field("lud16", &self.lud16)
+            .finish()
+    }
 }
 
 const fn hex_nibble(byte: u8) -> Option<u8> {
@@ -159,6 +170,16 @@ impl FromStr for NwcUri {
             }
             let (raw_key, raw_value) = part.split_once('=').unwrap_or((part, ""));
             let key = form_decode(raw_key);
+            if key == "secret" && secret.is_none() {
+                // The secret decodes straight from the raw query bytes into
+                // a zeroized buffer — no `form_decode` copies (hex digits
+                // need no percent-decoding; a `%` is invalid hex anyway).
+                let bytes = zeroize::Zeroizing::new(
+                    hex::decode_wire::<32>(raw_value).map_err(|_| Error::Uri)?,
+                );
+                secret = Some(SecretKey::from_bytes(*bytes).map_err(|_| Error::Uri)?);
+                continue;
+            }
             let value = form_decode(raw_value);
             match key.as_str() {
                 "relay" => {
@@ -166,10 +187,6 @@ impl FromStr for NwcUri {
                         return Err(Error::Uri);
                     }
                     relays.push(value);
-                }
-                "secret" if secret.is_none() => {
-                    let bytes = hex::decode_wire::<32>(&value).map_err(|_| Error::Uri)?;
-                    secret = Some(SecretKey::from_bytes(bytes).map_err(|_| Error::Uri)?);
                 }
                 "lud16" if lud16.is_none() => lud16 = Some(value),
                 _ => {}
@@ -1483,5 +1500,16 @@ mod tests {
             parsed.as_str(),
             "{\"a\":1.5,\"b\":-2.5e-10,\"c\":123.456,\"d\":9007199254740991}"
         );
+    }
+    #[test]
+    fn nwc_uri_debug_redacts_secret() {
+        let secret = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let input = alloc::format!(
+            "nostr+walletconnect://79f8b61e5b52a98bdb0eae227dd7f24ba1e0e1b8fa4b0adfd0b05fb9c640e41f?relay=wss%3A%2F%2Fr.example&secret={secret}"
+        );
+        let uri: NwcUri = input.parse().expect("parse");
+        let debug = alloc::format!("{uri:?}");
+        assert!(!debug.contains(secret), "debug leaked: {debug}");
+        assert!(debug.contains("<redacted>"), "debug: {debug}");
     }
 }

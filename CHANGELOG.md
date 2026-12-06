@@ -11,6 +11,19 @@ A `vX.Y.Z` tag runs `publish-npm.yml` (publishing `packages/nostr`, `packages/no
 
 ### Security
 
+- nk-core secret hygiene: transient secret material is zeroized in `nips::nip19` (bech32 decode
+  working buffer), `nips::nip47` (`NwcUri::from_str` secret hex decoding — the form-decoded
+  intermediate no longer copies the secret), `nips::nip49` (the NFKC-normalized password is
+  collected into a `Zeroizing<String>` preallocated at input byte length x 11, the UAX #15 maximum
+  expansion factor, and the derived scrypt key is zeroized) and `nips::nip44` (HKDF PRK/OKM and
+  message-key buffers); the `zeroize` feature is enabled on `chacha20` and `sha2` so the NIP-44
+  ChaCha20 cipher state and HMAC/HKDF digest state are wiped on drop. `hkdf` 0.13 and `scrypt`
+  0.12 expose no zeroize feature; the HMAC state inside `Hkdf` is wiped transitively. (rs F-05 /
+  I-10 / I-13)
+- nk-core: hand-written redacted `Debug` for `nips::nip46::BunkerUri`,
+  `nips::nip46::NostrConnectUri`, `nips::nip46::Request` (`connect` params) and
+  `nips::nip47::NwcUri` — connection secrets print as `"<redacted>"` instead of the value.
+
 - Errors raised while decoding or parsing no longer echo input text or bytes in any language
   surface. Rust: `JsonError` no longer carries the `serde_json` message (which quoted input
   values, e.g. a decrypted NIP-59 rumor) and has no `source()`; its `Display` is
@@ -44,6 +57,11 @@ A `vX.Y.Z` tag runs `publish-npm.yml` (publishing `packages/nostr`, `packages/no
   linear-log (`BTreeSet`), and the duplicate-key error no longer echoes the key text.
 
 ### Changed
+
+- BREAKING (nk-core): removed `impl Display` from `nips::nip46::BunkerUri` and
+  `nips::nip46::NostrConnectUri` — they printed the connection secret. Use the new explicit
+  `to_uri()` for the wire encoding; output is unchanged. `nips::nip46::NostrConnectUri::secret`
+  is now a private field with a `secret()` getter.
 
 - **BREAKING (nk-core):** `nips::nip47::PayInvoiceParams::metadata` and
   `MakeInvoiceParams::metadata` are now `Option<Metadata>` instead of `Option<String>`;

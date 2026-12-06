@@ -17,7 +17,6 @@
 //!
 //! @see <https://github.com/nostr-protocol/nips/blob/master/49.md>
 
-use alloc::borrow::ToOwned;
 use alloc::string::String;
 
 use core::fmt;
@@ -49,6 +48,10 @@ const HRP_NCRYPTSEC: Hrp = Hrp::parse_unchecked("ncryptsec");
 /// Errors produced by `ncryptsec` parsing, encryption, and decryption.
 #[non_exhaustive]
 #[derive(Debug, thiserror::Error)]
+#[allow(
+    variant_size_differences,
+    reason = "the length mirrors the 91-byte wire payload"
+)]
 pub enum Error {
     /// The string is not valid bech32.
     #[error("invalid bech32")]
@@ -117,6 +120,12 @@ fn check_log_n(log_n: u8) -> Result<(), Error> {
     Ok(())
 }
 
+/// Worst-case NFKC expansion of a UTF-8 string, bytes per byte — UAX #15
+/// ("Stability of Normalized Forms", worst-case expansion table: NFKC/NFKD
+/// in UTF-8 is 11X, sample U+FDFA). Preallocating to this bound means the
+/// normalization never reallocates, so no partial copy escapes zeroization.
+const NFKC_UTF8_MAX_EXPANSION: usize = 11;
+
 /// scrypt(`r = 8`, `p = 1`, `dkLen = 32`) over the NFKC-normalized UTF-8
 /// password. Both the password bytes and the derived key are zeroized
 /// after use.
@@ -126,7 +135,11 @@ fn derive_key(
     log_n: u8,
 ) -> Result<Zeroizing<[u8; 32]>, Error> {
     let params = scrypt::Params::new(log_n, 8, 1).map_err(|_| Error::InvalidLogN { log_n })?;
-    let password_nfkc = Zeroizing::new(password.nfkc().collect::<String>().into_bytes());
+    let mut normalized = Zeroizing::new(String::with_capacity(
+        password.len().saturating_mul(NFKC_UTF8_MAX_EXPANSION),
+    ));
+    normalized.extend(password.nfkc());
+    let password_nfkc = Zeroizing::new(core::mem::take(&mut *normalized).into_bytes());
     let mut key = Zeroizing::new([0u8; SECRET_LEN]);
     scrypt::scrypt(&password_nfkc, salt, &params, key.as_mut()).map_err(|_| Error::Decryption)?;
     Ok(key)
@@ -422,7 +435,7 @@ mod tests {
         let npub = crate::nips::nip19::encode_bech32(Hrp::parse_unchecked("npub"), &[0x11; 32]);
         assert!(matches!(
             npub.parse::<EncryptedSecretKey>(),
-            Err(Error::UnexpectedPrefix { .. })
+            Err(Error::UnexpectedPrefix)
         ));
         // Wrong payload length.
         let short = crate::nips::nip19::encode_bech32(HRP_NCRYPTSEC, &[0x02; 10]);

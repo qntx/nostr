@@ -64,9 +64,7 @@ impl RelayUrl {
             "http" => Some("ws"),
             "https" => Some("wss"),
             "ws" | "wss" => None,
-            scheme => {
-                return Err(Error::UnsupportedScheme);
-            }
+            _ => return Err(Error::UnsupportedScheme),
         };
         if let Some(target) = rewrite {
             url.set_scheme(target).map_err(|()| Error::SchemeRewrite)?;
