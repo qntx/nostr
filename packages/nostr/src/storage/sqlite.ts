@@ -9,7 +9,7 @@ import { eventAddress, formatEventAddress, parseEventAddress } from "../core/tag
 import { nowSeconds } from "../core/util.ts";
 import { MAX_PENDING_DELETIONS } from "./deletion.ts";
 import type { DeletionPlan } from "./deletion.ts";
-import { toStorageError } from "./error.ts";
+import { StorageError, toStorageError } from "./error.ts";
 import { decidePut } from "./put.ts";
 import type { PutDecision, PutLookup } from "./put.ts";
 import { IN_CHUNK, admitFilter, matchesNothing } from "./query.ts";
@@ -327,7 +327,11 @@ export class SqliteEventStore implements EventStore {
     this.#driver = driver;
   }
 
-  /** Create the schema on first use and return a ready store. */
+  /**
+   * Create the schema on first use and return a ready store. A newer `user_version` rejects with
+   * `StorageError` code `"unsupported-schema"` before any write; an older cache schema is dropped
+   * and recreated.
+   */
   static async open(driver: SqlDriver): Promise<SqliteEventStore> {
     const store = new SqliteEventStore(driver);
     await store.#migrate();
@@ -340,6 +344,12 @@ export class SqliteEventStore implements EventStore {
       const version = rows[0]?.user_version ?? 0;
       if (version === SCHEMA_VERSION) {
         return;
+      }
+      if (version > SCHEMA_VERSION) {
+        throw new StorageError(
+          `unsupported SQLite schema version ${version}; this build supports ${SCHEMA_VERSION}`,
+          { code: "unsupported-schema" },
+        );
       }
       await this.#driver.transaction(async (tx) => {
         if (version !== 0) {

@@ -1299,3 +1299,29 @@ describe("scanFilter merge cursor cap (issue #134)", () => {
     idb.close();
   });
 });
+
+describe("IndexedDbEventStore schema versioning", () => {
+  let versionMock: IdbMock;
+
+  beforeEach(() => {
+    versionMock = installIdbMock();
+  });
+  afterEach(() => {
+    versionMock.uninstall();
+  });
+
+  test("a newer stored version is refused without touching rows", async () => {
+    const first = new IndexedDbEventStore({ dbName: "newer-version" });
+    await first.open();
+    const event = EventBuilder.textNote("kept").createdAt(1).signWithKeys(Keys.fromSecretKey(SK));
+    await expect(first.put(event)).resolves.toBe("accepted");
+    first.close();
+    const before = versionMock.snapshotDb("newer-version");
+    versionMock.setDbVersion("newer-version", 8);
+    const reopened = new IndexedDbEventStore({ dbName: "newer-version" });
+    const error = await captureError(reopened.open());
+    expect(error).toBeInstanceOf(StorageError);
+    expect((error as StorageError).code).toBe("unsupported-schema");
+    expect(versionMock.snapshotDb("newer-version")).toStrictEqual(before);
+  });
+});

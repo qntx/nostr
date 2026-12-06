@@ -19,6 +19,8 @@ pub use memory::MemoryStore;
 use criterion as _;
 #[cfg(all(test, not(feature = "sqlite")))]
 use serde_json as _;
+#[cfg(test)]
+use sha2 as _;
 #[cfg(feature = "sqlite")]
 pub use sqlite::SqliteStore;
 

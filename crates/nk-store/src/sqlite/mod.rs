@@ -298,9 +298,20 @@ impl SqliteStore {
     /// `synchronous = NORMAL`, migrating the schema.
     ///
     /// # Errors
-    /// [`Error::Backend`] when the database cannot be opened or migrated.
+    /// [`Error::UnsupportedSchema`] when the file was written by a newer schema
+    /// (refused before any write), or [`Error::Backend`] when the database
+    /// cannot be opened or migrated.
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let conn = Connection::open(path.as_ref()).map_err(backend)?;
+        let version: i64 = conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .map_err(backend)?;
+        if version > SCHEMA_VERSION {
+            return Err(Error::UnsupportedSchema {
+                found: version,
+                supported: SCHEMA_VERSION,
+            });
+        }
         conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")
             .map_err(backend)?;
         Self::new(conn)
@@ -319,6 +330,12 @@ impl SqliteStore {
         let version: i64 = conn
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .map_err(backend)?;
+        if version > SCHEMA_VERSION {
+            return Err(Error::UnsupportedSchema {
+                found: version,
+                supported: SCHEMA_VERSION,
+            });
+        }
         if version != SCHEMA_VERSION {
             if version != 0 {
                 conn.execute_batch(DROP_SQL).map_err(backend)?;

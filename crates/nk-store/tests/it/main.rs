@@ -1032,3 +1032,66 @@ fn memory_pending_cap_protects_small_accounts() {
 fn sqlite_pending_cap_protects_small_accounts() {
     assert_pending_cap(&SqliteStore::open_in_memory().unwrap_or_else(|e| panic!("{e}")));
 }
+
+#[cfg(feature = "sqlite")]
+fn sha256_file(path: &std::path::Path) -> [u8; 32] {
+    use sha2::Digest;
+    let bytes = std::fs::read(path).unwrap_or_else(|e| panic!("{e}"));
+    let digest = sha2::Sha256::digest(bytes);
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&digest);
+    out
+}
+
+/// I-5: a newer `user_version` is refused before even the WAL pragmas, so the
+/// file is byte-identical after the failed open.
+#[cfg(feature = "sqlite")]
+#[test]
+fn sqlite_newer_schema_is_refused_without_writes() {
+    let path = std::env::temp_dir().join(format!(
+        "nk-store-newer-schema-{}-{}.db",
+        std::process::id(),
+        1
+    ));
+    let _ = std::fs::remove_file(&path);
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap_or_else(|e| panic!("{e}"));
+        conn.pragma_update(None, "user_version", 5_i64)
+            .unwrap_or_else(|e| panic!("{e}"));
+    }
+    let before = sha256_file(&path);
+    match SqliteStore::open(&path) {
+        Err(Error::UnsupportedSchema { found, supported }) => {
+            assert_eq!(found, 5);
+            assert_eq!(supported, 4);
+        }
+        other => panic!("expected UnsupportedSchema, got {other:?}"),
+    }
+    assert_eq!(sha256_file(&path), before);
+    let _ = std::fs::remove_file(&path);
+}
+
+/// An older version is a cache schema and is recreated empty.
+#[cfg(feature = "sqlite")]
+#[test]
+fn sqlite_older_schema_is_recreated_empty() {
+    let path = std::env::temp_dir().join(format!(
+        "nk-store-older-schema-{}-{}.db",
+        std::process::id(),
+        1
+    ));
+    let _ = std::fs::remove_file(&path);
+    {
+        let store = SqliteStore::open(&path).unwrap_or_else(|e| panic!("{e}"));
+        let event = note(&alice(), "old", 1, vec![]);
+        assert_eq!(store.put(&event).ok(), Some(PutOutcome::Accepted));
+    }
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap_or_else(|e| panic!("{e}"));
+        conn.pragma_update(None, "user_version", 3_i64)
+            .unwrap_or_else(|e| panic!("{e}"));
+    }
+    let store = SqliteStore::open(&path).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(store.count(&[Filter::new()]).ok(), Some(0));
+    let _ = std::fs::remove_file(&path);
+}

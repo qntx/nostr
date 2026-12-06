@@ -21,7 +21,11 @@ with the most entries — ties going to the account whose oldest entry is
 newest — loses its oldest entry, so a flooding deleter displaces itself
 first; cutting another deleter down to `k` retained entries costs the
 flood roughly `100,000 / (k + 1)` insertions in the worst case. SQLite
-persists the same ledger in schema version 4.
+persists the same ledger in schema version 4. Schema versions are cache
+formats: version 0 creates the schema, an older version is dropped and
+recreated empty, and a newer schema version is refused with
+`Error::UnsupportedSchema` before any write so a downgraded binary cannot
+rewrite a newer database.
 
 ```
 use nk_core::Event;

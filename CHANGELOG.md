@@ -21,6 +21,12 @@ A `vX.Y.Z` tag runs `publish-npm.yml` (publishing `packages/nostr`, `packages/no
 
 ### Changed
 
+- **BREAKING:** SQLite stores now refuse `user_version` values newer than schema version 4
+  before any write (`nk-store` returns `Error::UnsupportedSchema { found, supported }`; TS throws
+  `StorageError` code `"unsupported-schema"`). IndexedDB version errors map to the same TS error
+  code. Older SQLite schemas and older IndexedDB databases remain cache data and are dropped and
+  recreated empty.
+
 - **BREAKING:** `EventStore.query`, `count` and `negentropyItems` in the TS `MemoryEventStore`,
   `IndexedDbEventStore` and `SqliteEventStore` — and `query`, `count` and `negentropy_items` in
   nk-store's `MemoryStore` and `SqliteStore` — now refuse a filter whose IN-list chunks compile to

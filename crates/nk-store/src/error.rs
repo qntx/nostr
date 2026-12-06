@@ -18,6 +18,15 @@ pub enum Error {
         /// The admitted maximum.
         max: usize,
     },
+    /// The database was written by a newer schema than this build understands.
+    /// Opening it is refused before any write so the file is left untouched.
+    #[error("unsupported schema version {found}; this build supports {supported}")]
+    UnsupportedSchema {
+        /// The database's `user_version`.
+        found: i64,
+        /// The schema version this build supports.
+        supported: i64,
+    },
     /// A backend operation failed (I/O or driver error). The backend failure
     /// is wrapped in an opaque newtype so no driver type leaks into the API.
     #[error("backend failure")]

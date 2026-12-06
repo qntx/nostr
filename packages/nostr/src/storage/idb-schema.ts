@@ -57,6 +57,15 @@ export async function openDb(dbName: string): Promise<IDBDatabaseLike> {
     };
     req.onerror = () => {
       settled = true;
+      if (req.error?.name === "VersionError") {
+        reject(
+          new StorageError(
+            `unsupported IndexedDB schema version; this build supports ${IDB_VERSION}`,
+            { code: "unsupported-schema" },
+          ),
+        );
+        return;
+      }
       reject(req.error ?? new StorageError("IndexedDB open failed"));
     };
     req.onblocked = () => {

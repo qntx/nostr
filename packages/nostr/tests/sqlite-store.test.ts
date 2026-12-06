@@ -1,3 +1,8 @@
+import { createHash } from "node:crypto";
+import { readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
 import { describe, expect, test } from "vite-plus/test";
 
 import { EventBuilder, Keys, SqliteEventStore, StorageError } from "../src/index.ts";
@@ -368,5 +373,42 @@ describe("SqliteEventStore tag cleanup", () => {
     } finally {
       driver.close();
     }
+  });
+});
+
+describe("SqliteEventStore schema versioning", () => {
+  const filePath = (name: string) => join(tmpdir(), `nostr-store-${process.pid}-${name}.db`);
+  const sha256 = (path: string) => createHash("sha256").update(readFileSync(path)).digest("hex");
+
+  test("a newer user_version is refused before any write", async () => {
+    const path = filePath("newer");
+    rmSync(path, { force: true });
+    const setup = await SqliteTestDriver.open(path);
+    await setup.exec("PRAGMA user_version = 5");
+    setup.raw().close();
+    const before = sha256(path);
+    let error: unknown;
+    try {
+      await SqliteEventStore.open(await SqliteTestDriver.open(path));
+    } catch (error_) {
+      error = error_;
+    }
+    expect(error).toBeInstanceOf(StorageError);
+    expect((error as StorageError).code).toBe("unsupported-schema");
+    expect(sha256(path)).toBe(before);
+    rmSync(path, { force: true });
+  });
+
+  test("an older user_version is dropped and recreated empty", async () => {
+    const path = filePath("older");
+    rmSync(path, { force: true });
+    const firstDriver = await SqliteTestDriver.open(path);
+    const first = await SqliteEventStore.open(firstDriver);
+    await expect(first.put(note(alice(), "old", 1))).resolves.toBe("accepted");
+    await firstDriver.exec("PRAGMA user_version = 3");
+    firstDriver.raw().close();
+    const reopened = await SqliteEventStore.open(await SqliteTestDriver.open(path));
+    await expect(reopened.count([{}])).resolves.toBe(0);
+    rmSync(path, { force: true });
   });
 });
