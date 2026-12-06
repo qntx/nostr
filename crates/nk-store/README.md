@@ -88,6 +88,7 @@ Compact examples for the breaking API changes in 0.19.0.
 ### Schema versions
 
 ```rust
+# #[cfg(feature = "sqlite")]
 # fn demo() -> Result<(), Box<dyn std::error::Error>> {
 use nk_store::SqliteStore;
 
@@ -103,5 +104,8 @@ fn open() -> Result<SqliteStore, nk_store::Error> {
 }
 # Ok(())
 # }
+# #[cfg(feature = "sqlite")]
 # fn main() { demo().unwrap() }
+# #[cfg(not(feature = "sqlite"))]
+# fn main() {}
 ```
