@@ -24,7 +24,7 @@ cbc                   = { version = "0.2", default-features = false, features = 
 chacha20              = { version = "0.10", default-features = false }
 chacha20poly1305      = { version = "0.11", default-features = false, features = ["zeroize"] }
 criterion             = { version = "0.8", default-features = false }
-faster-hex            = { version = "1.0", default-features = false, features = ["alloc"] }
+faster-hex            = { version = "2.0", default-features = false, features = ["alloc"] }
 futures-util          = "0.3.34"
 getrandom             = { version = "0.4", default-features = false }
 hashlink              = "0.12"
