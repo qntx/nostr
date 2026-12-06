@@ -555,6 +555,27 @@ describe("filter", () => {
     expect(getFilterLimit({ ids: [id, id], limit: 10 })).toBe(1);
   });
 
+  test("getFilterLimit: addressable kinds need #d for a kind bound", () => {
+    const pk = "cd".repeat(32);
+    const pk2 = "ef".repeat(32);
+    // An author can publish any number of addressable events of one kind.
+    expect(getFilterLimit({ kinds: [30023], authors: [pk] })).toBe(Number.POSITIVE_INFINITY);
+    expect(getFilterLimit({ kinds: [0, 30023], authors: [pk] })).toBe(Number.POSITIVE_INFINITY);
+    // authors x (R + A x |#d|): 2 x (0 + 1 x 3) = 6.
+    expect(getFilterLimit({ kinds: [30023], authors: [pk, pk2], "#d": ["a", "b", "c"] })).toBe(6);
+    // Mixed: 1 x (1 + 1 x 2) = 3; with only replaceable kinds #d changes nothing.
+    expect(getFilterLimit({ kinds: [0, 30023], authors: [pk], "#d": ["a", "b"] })).toBe(3);
+    expect(getFilterLimit({ kinds: [0, 3], authors: [pk], "#d": ["a", "b", "c"] })).toBe(2);
+    // A regular or ephemeral kind anywhere in the list denies the kind bound.
+    expect(getFilterLimit({ kinds: [0, 20000], authors: [pk], "#d": ["a"] })).toBe(
+      Number.POSITIVE_INFINITY,
+    );
+    // `ids` still bounds a filter whose kind half is unbounded.
+    expect(
+      getFilterLimit({ ids: ["ab".repeat(32), "ab".repeat(32)], kinds: [30023], authors: [pk] }),
+    ).toBe(1);
+  });
+
   test("canonicalizeFilters maps each filter; fingerprint matches stored form", () => {
     const filters: Filter[] = [
       { kinds: [2, 1], authors: ["BB".repeat(32), "aa".repeat(32)] },

@@ -356,12 +356,18 @@ impl Filter {
         true
     }
 
-    /// Intrinsic upper bound implied by the filter alone; `None` when
-    /// unbounded.
+    /// Intrinsic upper bound implied by the filter alone: the minimum of
+    /// the present constraints — |ids| (deduplicated), `limit`, and the
+    /// kind bound. `None` when unbounded.
     ///
-    /// For kinds that are all replaceable or addressable and a non-empty
-    /// author set, the bound is `authors * kinds * (#d or 1)` — lists are
-    /// already deduplicated.
+    /// The kind bound exists only when `kinds` and `authors` are both
+    /// present AND every kind is replaceable or addressable AND `#d` is
+    /// present whenever at least one kind is addressable; it is
+    /// |authors| × (R + A × |#d|) where R is the number of distinct
+    /// replaceable kinds and A the number of distinct addressable kinds
+    /// (lists are deduplicated by canonicalization; with only replaceable
+    /// kinds `#d` does not change the bound). Otherwise the filter is
+    /// unbounded.
     #[must_use]
     pub fn limit_bound(&self) -> Option<usize> {
         let mut limit = self.ids.as_deref().map(<[_]>::len);
@@ -370,16 +376,20 @@ impl Filter {
             limit = Some(limit.map_or(hint, |cur| cur.min(hint)));
         }
         if let (Some(kinds), Some(authors)) = (&self.kinds, &self.authors) {
-            let all_replaceable = kinds
-                .iter()
-                .all(|kind| kind.is_replaceable() || kind.is_addressable());
-            if all_replaceable {
-                let per_author = self.tag_values(SingleLetterTag(b'd')).map_or(1, <[_]>::len);
-                let bound = authors
-                    .len()
-                    .saturating_mul(kinds.len())
-                    .saturating_mul(per_author);
-                limit = Some(limit.map_or(bound, |cur| cur.min(bound)));
+            let replaceable = kinds.iter().filter(|kind| kind.is_replaceable()).count();
+            let addressable = kinds.iter().filter(|kind| kind.is_addressable()).count();
+            if replaceable + addressable == kinds.len() {
+                let d_tags = self.tag_values(SingleLetterTag(b'd'));
+                if addressable == 0 || d_tags.is_some() {
+                    let d_count = if addressable == 0 {
+                        0
+                    } else {
+                        d_tags.map_or(0, <[_]>::len)
+                    };
+                    let per_author = replaceable.saturating_add(addressable.saturating_mul(d_count));
+                    let bound = authors.len().saturating_mul(per_author);
+                    limit = Some(limit.map_or(bound, |cur| cur.min(bound)));
+                }
             }
         }
         limit
@@ -970,6 +980,66 @@ mod tests {
                 .tag(letter('t'), ["nostr"])
                 .unwrap()
                 .matches(&ev_t)
+        );
+    }
+
+    #[test]
+    fn limit_bound_addressable_kinds_need_d_tags() {
+        // An author can publish any number of addressable events of one
+        // kind (one per d value), so without `#d` the filter is unbounded.
+        assert_eq!(
+            Filter::new()
+                .kinds([Kind::new(30023)])
+                .unwrap()
+                .authors([pubkey()])
+                .unwrap()
+                .limit_bound(),
+            None
+        );
+        assert_eq!(
+            Filter::new()
+                .kinds([Kind::new(0), Kind::new(30023)])
+                .unwrap()
+                .authors([pubkey()])
+                .unwrap()
+                .limit_bound(),
+            None
+        );
+        // authors * (R + A * |#d|): 1 * (1 + 1 * 2) = 3; with only
+        // replaceable kinds `#d` changes nothing.
+        assert_eq!(
+            Filter::new()
+                .kinds([Kind::new(0), Kind::new(30023)])
+                .unwrap()
+                .authors([pubkey()])
+                .unwrap()
+                .tag(letter('d'), ["a", "b"])
+                .unwrap()
+                .limit_bound(),
+            Some(3)
+        );
+        assert_eq!(
+            Filter::new()
+                .kinds([Kind::new(0), Kind::new(3)])
+                .unwrap()
+                .authors([pubkey()])
+                .unwrap()
+                .tag(letter('d'), ["a", "b", "c"])
+                .unwrap()
+                .limit_bound(),
+            Some(2)
+        );
+        // An ephemeral kind anywhere in the list denies the kind bound.
+        assert_eq!(
+            Filter::new()
+                .kinds([Kind::new(0), Kind::new(20000)])
+                .unwrap()
+                .authors([pubkey()])
+                .unwrap()
+                .tag(letter('d'), ["a"])
+                .unwrap()
+                .limit_bound(),
+            None
         );
     }
 

@@ -18,6 +18,13 @@ A `vX.Y.Z` tag runs `publish-npm.yml` (publishing `packages/nostr`, `packages/no
 
 ### Changed
 
+- **BREAKING:** `getFilterLimit` (TS) and `Filter::limit_bound` (nk-core) no longer treat an
+  addressable kind without `#d` as one event per author: an author can publish any number of
+  addressable events of one kind (one per `d` value), so such a filter is unbounded. The kind
+  bound is now |authors| × (R + A × |#d|) over distinct replaceable (R) and addressable (A) kinds,
+  applies only when `kinds` and `authors` are both present, every kind is replaceable or
+  addressable, and `#d` is present whenever a kind is addressable; with only replaceable kinds
+  `#d` no longer multiplies the bound.
 - **BREAKING:** `isRegularKind` (TS) and `Kind::is_regular` (nk-core) now return `true` for kinds
   40000–65535. `classifyKind`/`Kind::class()` is the single decision point — replaceable 0, 3,
   10000–19999; ephemeral 20000–29999; addressable 30000–39999; everything else is stored like a

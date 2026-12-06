@@ -4,7 +4,7 @@
   "source": {
     "kind": "generated",
     "generator": "@qntx/nostr",
-    "version": "0.14.0",
+    "version": "0.18.0",
     "cross_check": null
   },
   "cases": [
@@ -183,6 +183,144 @@
         "limit": 10
       },
       "limit": 1
+    },
+    {
+      "filter": {
+        "kinds": [
+          30023
+        ],
+        "authors": [
+          "90a80db6eb294b9eab0b4e8ddfa3efe7263458ce2d07566df4e6c58868feef23"
+        ]
+      },
+      "limit": null
+    },
+    {
+      "filter": {
+        "kinds": [
+          30023
+        ],
+        "authors": [
+          "90a80db6eb294b9eab0b4e8ddfa3efe7263458ce2d07566df4e6c58868feef23",
+          "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+        ],
+        "#d": [
+          "a",
+          "b",
+          "c"
+        ]
+      },
+      "limit": 6
+    },
+    {
+      "filter": {
+        "kinds": [
+          0,
+          3
+        ],
+        "authors": [
+          "90a80db6eb294b9eab0b4e8ddfa3efe7263458ce2d07566df4e6c58868feef23"
+        ],
+        "#d": [
+          "a",
+          "b",
+          "c"
+        ]
+      },
+      "limit": 2
+    },
+    {
+      "filter": {
+        "kinds": [
+          0,
+          30023
+        ],
+        "authors": [
+          "90a80db6eb294b9eab0b4e8ddfa3efe7263458ce2d07566df4e6c58868feef23"
+        ],
+        "#d": [
+          "a",
+          "b"
+        ]
+      },
+      "limit": 3
+    },
+    {
+      "filter": {
+        "kinds": [
+          0,
+          30023
+        ],
+        "authors": [
+          "90a80db6eb294b9eab0b4e8ddfa3efe7263458ce2d07566df4e6c58868feef23"
+        ]
+      },
+      "limit": null
+    },
+    {
+      "filter": {
+        "kinds": [
+          0,
+          20000
+        ],
+        "authors": [
+          "90a80db6eb294b9eab0b4e8ddfa3efe7263458ce2d07566df4e6c58868feef23"
+        ],
+        "#d": [
+          "a"
+        ]
+      },
+      "limit": null
+    },
+    {
+      "filter": {
+        "ids": [
+          "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        ],
+        "kinds": [
+          30023
+        ],
+        "authors": [
+          "90a80db6eb294b9eab0b4e8ddfa3efe7263458ce2d07566df4e6c58868feef23"
+        ]
+      },
+      "limit": 2
+    },
+    {
+      "filter": {
+        "limit": 1,
+        "kinds": [
+          0,
+          3
+        ],
+        "authors": [
+          "90a80db6eb294b9eab0b4e8ddfa3efe7263458ce2d07566df4e6c58868feef23"
+        ]
+      },
+      "limit": 1
+    },
+    {
+      "filter": {
+        "limit": 100,
+        "kinds": [
+          0,
+          3
+        ],
+        "authors": [
+          "90a80db6eb294b9eab0b4e8ddfa3efe7263458ce2d07566df4e6c58868feef23"
+        ]
+      },
+      "limit": 2
+    },
+    {
+      "filter": {
+        "kinds": [
+          0,
+          3
+        ]
+      },
+      "limit": null
     }
   ]
 }

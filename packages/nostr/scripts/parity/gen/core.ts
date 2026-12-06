@@ -490,6 +490,26 @@ const filterLimitInputs: Filter[] = [
   { kinds: [0, 0, 3], authors: [PK, PK.toUpperCase()] },
   { kinds: [30023], authors: [PK], "#d": ["a", "a"] },
   { ids: ["a".repeat(64), "a".repeat(64)], limit: 10 },
+  // Addressable without `#d` is unbounded: one author can publish any number of
+  // addressable events of one kind (one per d value).
+  { kinds: [30023], authors: [PK] },
+  // 2 authors x 1 addressable kind x 3 d values.
+  { kinds: [30023], authors: [PK, "f".repeat(64)], "#d": ["a", "b", "c"] },
+  // Replaceable only: `#d` does not change the bound.
+  { kinds: [0, 3], authors: [PK], "#d": ["a", "b", "c"] },
+  // Mixed replaceable + addressable with `#d`: authors x (R + A x |#d|).
+  { kinds: [0, 30023], authors: [PK], "#d": ["a", "b"] },
+  // Mixed without `#d` is unbounded (the addressable half is).
+  { kinds: [0, 30023], authors: [PK] },
+  // An ephemeral kind anywhere in the list denies the kind bound.
+  { kinds: [0, 20000], authors: [PK], "#d": ["a"] },
+  // `ids` still bounds a filter whose kind half is unbounded.
+  { ids: ["a".repeat(64), "b".repeat(64)], kinds: [30023], authors: [PK] },
+  // `limit` smaller than the kind bound wins, and a larger one loses.
+  { limit: 1, kinds: [0, 3], authors: [PK] },
+  { limit: 100, kinds: [0, 3], authors: [PK] },
+  // Kinds without authors have no kind bound.
+  { kinds: [0, 3] },
 ];
 const filterLimitCases = filterLimitInputs.map((filter) => {
   try {

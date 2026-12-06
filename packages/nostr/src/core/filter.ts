@@ -128,8 +128,15 @@ export function matchFilters(filters: ReadonlyArray<Filter>, event: Event): bool
 }
 
 /**
- * Intrinsic upper bound implied by the filter alone. Returns a positive integer, or `Infinity` when
+ * Intrinsic upper bound implied by the filter alone: the minimum of the present constraints — |ids|
+ * (deduplicated), `limit`, and the kind bound. Returns a positive integer, or `Infinity` when
  * unbounded.
+ *
+ * The kind bound exists only when `kinds` and `authors` are both present AND every kind is
+ * replaceable or addressable AND `#d` is present whenever at least one kind is addressable; it is
+ * |authors| × (R + A × |#d|) where R is the number of distinct replaceable kinds and A the number
+ * of distinct addressable kinds (lists are deduplicated by canonicalization; with only replaceable
+ * kinds `#d` does not change the bound). Otherwise the filter is unbounded.
  */
 export function getFilterLimit(filter: Filter): number {
   const f = canonicalizeFilter(filter);
@@ -143,11 +150,21 @@ export function getFilterLimit(filter: Filter): number {
 
   if (f.kinds && f.authors) {
     const kinds = new Set(f.kinds);
-    const allReplaceable = [...kinds].every((k) => isReplaceableKind(k) || isAddressableKind(k));
-    if (allReplaceable) {
+    let replaceable = 0;
+    let addressable = 0;
+    for (const kind of kinds) {
+      if (isReplaceableKind(kind)) {
+        replaceable++;
+      } else if (isAddressableKind(kind)) {
+        addressable++;
+      }
+    }
+    if (replaceable + addressable === kinds.size) {
       const dTags = f["#d"];
-      const perAuthor = dTags === undefined ? 1 : new Set(dTags).size;
-      limit = Math.min(limit, f.authors.length * kinds.size * perAuthor);
+      if (addressable === 0 || dTags !== undefined) {
+        const dCount = dTags === undefined ? 0 : new Set(dTags).size;
+        limit = Math.min(limit, f.authors.length * (replaceable + addressable * dCount));
+      }
     }
   }
 
