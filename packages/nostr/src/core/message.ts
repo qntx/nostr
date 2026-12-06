@@ -1,11 +1,11 @@
 import { MessageError } from "./error.ts";
 import type { Event } from "./event.ts";
-import { validateSignedEvent } from "./event.ts";
+import { acceptWireEvent } from "./event.ts";
 import { canonicalizeFilter, canonicalizeFilters } from "./filter.ts";
 import type { Filter } from "./filter.ts";
 import { SUBSCRIPTION_ID_MAX_CHARS } from "./limits.ts";
 import type { Mutable } from "./util.ts";
-import { bytesToHex, hasLoneSurrogate, hexToBytes, isRecord } from "./util.ts";
+import { bytesToHex, hasLoneSurrogateJson, hexToBytes, isRecord } from "./util.ts";
 
 /** NIP-01 subscription id: 1..64 chars. */
 export type SubscriptionId = string;
@@ -129,6 +129,9 @@ export function parseClientMessage(raw: string): ClientMessage {
   } catch {
     throw new MessageError("client message is not valid JSON");
   }
+  if (hasLoneSurrogateJson(raw, parsed)) {
+    throw new MessageError("client message is not valid JSON");
+  }
   if (!Array.isArray(parsed) || parsed.length === 0 || typeof parsed[0] !== "string") {
     throw new MessageError("client message must be a non-empty JSON array");
   }
@@ -136,7 +139,7 @@ export function parseClientMessage(raw: string): ClientMessage {
   const [type] = items;
   switch (type) {
     case "EVENT":
-      if (items.length < 2 || !validateSignedEvent(items[1])) {
+      if (items.length < 2 || !acceptWireEvent(items[1])) {
         throw new MessageError("invalid EVENT client message");
       }
       return ["EVENT", items[1]];
@@ -154,7 +157,7 @@ export function parseClientMessage(raw: string): ClientMessage {
       return ["CLOSE", assertSubscriptionId(items[1])];
 
     case "AUTH":
-      if (items.length < 2 || !validateSignedEvent(items[1])) {
+      if (items.length < 2 || !acceptWireEvent(items[1])) {
         throw new MessageError("invalid AUTH client message");
       }
       return ["AUTH", items[1]];
@@ -198,7 +201,7 @@ export function parseClientMessage(raw: string): ClientMessage {
       return ["NEG-CLOSE", assertSubscriptionId(items[1])];
 
     default:
-      throw new MessageError(`unknown client message type: ${String(type)}`);
+      throw new MessageError("unknown client message type");
   }
 }
 
@@ -216,6 +219,9 @@ export function parseRelayMessage(raw: string): RelayMessage {
   } catch {
     throw new MessageError("relay message is not valid JSON");
   }
+  if (hasLoneSurrogateJson(raw, parsed)) {
+    throw new MessageError("relay message is not valid JSON");
+  }
   if (!Array.isArray(parsed) || parsed.length === 0 || typeof parsed[0] !== "string") {
     throw new MessageError("relay message must be a non-empty JSON array");
   }
@@ -223,7 +229,7 @@ export function parseRelayMessage(raw: string): RelayMessage {
   const [type] = items;
   switch (type) {
     case "EVENT":
-      if (items.length < 3 || typeof items[1] !== "string" || !validateSignedEvent(items[2])) {
+      if (items.length < 3 || typeof items[1] !== "string" || !acceptWireEvent(items[2])) {
         throw new MessageError("invalid EVENT relay message");
       }
       return ["EVENT", assertSubscriptionId(items[1]), items[2]];
@@ -238,9 +244,7 @@ export function parseRelayMessage(raw: string): RelayMessage {
       ) {
         throw new MessageError("invalid OK relay message");
       }
-      // NIP-01 `<params>` (e.g. `rate-limited:` retry-after ms) surfaces only as a strict-JSON
-      // string — a lone-surrogate escape can't decode to String, so it reads as absent too.
-      return typeof items[4] === "string" && !hasLoneSurrogate(items[4])
+      return typeof items[4] === "string"
         ? ["OK", items[1], items[2], items[3], items[4]]
         : ["OK", items[1], items[2], items[3]];
 
@@ -249,11 +253,9 @@ export function parseRelayMessage(raw: string): RelayMessage {
         throw new MessageError("invalid EOSE relay message");
       }
       const id = assertSubscriptionId(items[1]);
-      // NIP-67 completeness hints: kept only as an all-string array of strict-JSON
-      // strings (empty included; a lone-surrogate entry reads as absent).
+      // NIP-67 completeness hints: kept only as an all-string array (empty included).
       const hints =
-        Array.isArray(items[2]) &&
-        items[2].every((h) => typeof h === "string" && !hasLoneSurrogate(h))
+        Array.isArray(items[2]) && items[2].every((h) => typeof h === "string")
           ? items[2]
           : undefined;
       return hints === undefined ? ["EOSE", id] : ["EOSE", id, hints];
@@ -263,9 +265,7 @@ export function parseRelayMessage(raw: string): RelayMessage {
       if (items.length < 3 || typeof items[1] !== "string" || typeof items[2] !== "string") {
         throw new MessageError("invalid CLOSED relay message");
       }
-      // NIP-01 `<params>` (e.g. `rate-limited:` retry-after ms) surfaces only as a strict-JSON
-      // string — a lone-surrogate escape can't decode to String, so it reads as absent too.
-      return typeof items[3] === "string" && !hasLoneSurrogate(items[3])
+      return typeof items[3] === "string"
         ? ["CLOSED", assertSubscriptionId(items[1]), items[2], items[3]]
         : ["CLOSED", assertSubscriptionId(items[1]), items[2]];
 
@@ -318,7 +318,7 @@ export function parseRelayMessage(raw: string): RelayMessage {
       return ["NEG-ERR", assertSubscriptionId(items[1]), items[2]];
 
     default:
-      throw new MessageError(`unknown relay message type: ${String(type)}`);
+      throw new MessageError("unknown relay message type");
   }
 }
 

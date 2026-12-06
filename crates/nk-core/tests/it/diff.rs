@@ -524,7 +524,7 @@ fn diff_nip46_uri() {
             if let Some(x) = v.get("image").and_then(Value::as_str) {
                 uri = uri.with_image(x);
             }
-            let uri_str = uri.to_string();
+            let uri_str = uri.to_uri();
             let parsed = NostrConnectUri::from_str(&uri_str).map_err(|_| ())?;
             // Mirror the TS round-trip checks.
             let name = v.get("name").and_then(Value::as_str);
@@ -569,7 +569,7 @@ fn diff_nip46_uri() {
             relays: relays.clone(),
             secret: secret.clone(),
         };
-        let uri_str = uri.to_string();
+        let uri_str = uri.to_uri();
         let parsed = BunkerUri::from_str(&uri_str).map_err(|_| ())?;
         if parsed.remote_signer.to_hex() != pubkey_s.to_lowercase()
             || parsed.relays != relays

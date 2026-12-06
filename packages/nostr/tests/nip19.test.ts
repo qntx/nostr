@@ -23,6 +23,7 @@ import type {
   EventPointer,
   ProfilePointer,
 } from "../src/nips/nip19.ts";
+import { decode as nip19EntityDecode } from "../src/nips/nip19.ts";
 import { isNostrURI, Nip21Error, parseNostrURI } from "../src/nips/nip21.ts";
 
 // secp256k1 group order and its neighbors, for nsec scalar checks.
@@ -236,5 +237,68 @@ describe("issue #130 encoder validation", () => {
     expect(() => naddrEncode({ kind: 30023, identifier: "x".repeat(300), pubkey: pk })).toThrow(
       Nip19Error,
     );
+  });
+});
+
+/* oxlint-disable vitest/no-conditional-in-test -- corrupting the checksum needs a char swap */
+// F2 regression: decode/parse errors never echo input text or bytes.
+function expectNoLeak(error: unknown, secrets: string[]): void {
+  const err = error as Error & { cause?: unknown };
+  const serialized = JSON.stringify(error, Object.getOwnPropertyNames(error));
+  for (const secret of secrets) {
+    expect(err.message, `message leaks: ${err.message}`).not.toContain(secret);
+    expect(String(error)).not.toContain(secret);
+    expect(String(err.cause)).not.toContain(secret);
+    expect(serialized).not.toContain(secret);
+  }
+}
+
+describe("nip19 errors never echo input", () => {
+  test.each([
+    [
+      "corrupted nsec",
+      () => {
+        const nsec = nsecEncode(new Uint8Array(32).fill(7));
+        return nsec.slice(0, -1) + (nsec.endsWith("q") ? "p" : "q");
+      },
+    ],
+    ["truncated nsec", () => nsecEncode(new Uint8Array(32).fill(7)).slice(0, -8)],
+    [
+      "corrupted npub",
+      () => {
+        const npub = npubEncode("ab".repeat(32));
+        return npub.slice(0, -1) + (npub.endsWith("q") ? "p" : "q");
+      },
+    ],
+    [
+      "corrupted nprofile",
+      () => {
+        const np = nprofileEncode({ pubkey: "ab".repeat(32), relays: ["wss://r.example"] });
+        return np.slice(0, -1) + (np.endsWith("q") ? "p" : "q");
+      },
+    ],
+    ["unknown prefix", () => "nunknown1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq"],
+  ])("%s", (_name, build) => {
+    const input = build();
+    let error: unknown;
+    try {
+      nip19EntityDecode(input);
+    } catch (error_) {
+      error = error_;
+    }
+    expect(error).toBeInstanceOf(Error);
+    expectNoLeak(error, [input.slice(5), input.slice(5, 40)]);
+  });
+
+  test("unknown prefix error does not echo the prefix", () => {
+    const input = "nsecretmarkerqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq";
+    let error: unknown;
+    try {
+      nip19EntityDecode(input);
+    } catch (error_) {
+      error = error_;
+    }
+    expect(error).toBeInstanceOf(Error);
+    expectNoLeak(error, ["nsecretmarker"]);
   });
 });

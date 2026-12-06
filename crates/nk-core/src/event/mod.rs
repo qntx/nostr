@@ -15,8 +15,8 @@ pub use kind::{Kind, KindClass};
 pub use tag::{Coordinate, Tag, Tags};
 pub use unsigned::UnsignedEvent;
 
+use alloc::collections::BTreeSet;
 use alloc::string::String;
-use alloc::vec::Vec;
 use core::cmp::Ordering;
 use core::fmt;
 
@@ -283,9 +283,10 @@ impl Event {
     ///
     /// # Errors
     ///
-    /// [`JsonError`] on any malformed input; the message names the
-    /// offending field.
+    /// [`JsonError`] on any malformed input, reported by category and
+    /// position — never with input text.
     pub fn from_json(json: &str) -> json::Result<Self> {
+        json::check_surrogates(json)?;
         serde_json::from_str(json).map_err(JsonError::from)
     }
 
@@ -355,7 +356,7 @@ impl<'de> Deserialize<'de> for Event {
                 reason = "a strict visitor is a loop over tagged fields"
             )]
             fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Event, M::Error> {
-                let mut seen = Vec::new();
+                let mut seen = BTreeSet::new();
                 let mut id = None;
                 let mut pubkey = None;
                 let mut created_at = None;
@@ -628,12 +629,10 @@ mod tests {
             };
             assert!(serde_json::from_str::<Event>(&raw).is_err(), "{raw}");
         }
-        // Visitor `expecting` text reaches the deserialization error message.
-        let error = serde_json::from_str::<UnsignedEvent>("[]").unwrap_err();
-        assert!(
-            error.to_string().contains("unsigned NIP-01 event"),
-            "{error}"
-        );
+        // The public error reports the category, not the input or the
+        // visitor text.
+        let error = UnsignedEvent::from_json("[]").unwrap_err();
+        assert_eq!(error.kind(), crate::JsonErrorKind::Data, "{error}");
     }
 
     /// `vectors/core/event-sign.json` case 0 — sk=3, aux=1.

@@ -394,6 +394,52 @@ function hintsTail(): string {
   ])}`;
 }
 
+// Surrogate-escape injection (rs F-13): both implementations reject an
+// unpaired UTF-16 surrogate anywhere in a wire message — literal or escaped,
+// in keys or values, known or unknown members — and accept valid escaped pairs
+// and an escaped backslash followed by "uD800". One raw escape sequence is
+// spliced right after the opening quote of a random string literal in the
+// assembled text; string scanning needs no exactness because both sides parse
+// the same bytes either way.
+const SURROGATE_INJECTIONS = [
+  String.raw`\uD800`, // lone high surrogate: rejected
+  String.raw`\uDC00`, // lone low surrogate: rejected
+  String.raw`\uD800\u0041`, // high surrogate followed by a non-low escape: rejected
+  String.raw`\uDC00\uD800`, // reversed pair: rejected
+  String.raw`\ud83d\ude00`, // valid pair, lowercase hex: accepted
+  String.raw`\uD83D\uDE00`, // valid pair, uppercase hex: accepted
+  String.raw`\\uD800`, // escaped backslash + literal 'uD800': accepted
+];
+function injectSurrogate(text: string): string {
+  if (!chance(0.15)) {
+    return text;
+  }
+  const points: number[] = [];
+  let inString = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (inString) {
+      if (c === "\\") {
+        i++;
+      } else if (c === '"') {
+        inString = false;
+      }
+    } else if (c === '"') {
+      inString = true;
+      points.push(i + 1);
+    }
+  }
+  if (points.length === 0) {
+    return text;
+  }
+  const at = points[int(points.length)];
+  const injection = pick(SURROGATE_INJECTIONS);
+  if (at === undefined || injection === undefined) {
+    return text;
+  }
+  return text.slice(0, at) + injection + text.slice(at);
+}
+
 // Each client/relay message is assembled as raw text so arity, key order,
 // number spellings, and corrupted items stay under generator control. Roughly
 // one in six messages is malformed on purpose — rejection is parity-checked.
@@ -1338,7 +1384,7 @@ const CAPABILITIES: ReadonlyArray<Capability> = [
   {
     name: "core.message.client",
     make: () => {
-      const input = clientMessageText();
+      const input = injectSurrogate(clientMessageText());
       return {
         i: 0,
         input,
@@ -1349,7 +1395,7 @@ const CAPABILITIES: ReadonlyArray<Capability> = [
   {
     name: "core.message.relay",
     make: () => {
-      const input = relayMessageText();
+      const input = injectSurrogate(relayMessageText());
       return {
         i: 0,
         input,

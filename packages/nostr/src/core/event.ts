@@ -54,8 +54,12 @@ export function isMarkedFailed(event: Event): boolean {
   return failedEvents.has(event);
 }
 
-/** Structural validation of an unsigned event (no crypto). */
-export function validateEvent(event: unknown): event is UnsignedEvent {
+/**
+ * Structural validation of an unsigned event, without the surrogate scans. {@link validateEvent}
+ * adds the surrogate scans for objects that never were JSON text; {@link acceptWireEvent} is the
+ * frame-path counterpart.
+ */
+function isEventShape(event: unknown): event is UnsignedEvent {
   if (!isRecord(event)) {
     return false;
   }
@@ -67,9 +71,7 @@ export function validateEvent(event: unknown): event is UnsignedEvent {
   ) {
     return false;
   }
-  // Lone surrogates are rejected per NIP-01: after JSON.parse they differ from
-  // what serde_json (and thus Rust) can express, so the event id would diverge.
-  if (typeof event["content"] !== "string" || hasLoneSurrogate(event["content"])) {
+  if (typeof event["content"] !== "string") {
     return false;
   }
   if (
@@ -89,12 +91,56 @@ export function validateEvent(event: unknown): event is UnsignedEvent {
     if (!isTag(tag)) {
       return false;
     }
+  }
+  return true;
+}
+
+/** Structural validation of an unsigned event (no crypto). */
+export function validateEvent(event: unknown): event is UnsignedEvent {
+  if (!isEventShape(event)) {
+    return false;
+  }
+  // Lone surrogates are rejected per NIP-01: after JSON.parse they differ from
+  // what serde_json (and thus Rust) can express, so the event id would diverge.
+  if (hasLoneSurrogate(event.content)) {
+    return false;
+  }
+  for (const tag of event.tags) {
     for (const item of tag) {
       if (hasLoneSurrogate(item)) {
         return false;
       }
     }
   }
+  return true;
+}
+
+/** Shape of a full event including id and sig hex, without the surrogate scans. */
+function isSignedEventShape(event: unknown): event is Event {
+  if (!isEventShape(event)) {
+    return false;
+  }
+  const e = event as Record<string, unknown>;
+  return (
+    typeof e["id"] === "string" &&
+    isHex32(e["id"]) &&
+    typeof e["sig"] === "string" &&
+    isHex64(e["sig"])
+  );
+}
+
+/**
+ * Wire-frame event acceptance for the frame parsers, which already proved every string in the frame
+ * well-formed by rejecting the raw text on any lone surrogate: the surrogate scans of
+ * {@link validateSignedEvent} would re-check what the frame check covers, so the object is fully
+ * validated here and enters the same identity cache, making the verifier's later
+ * {@link validateSignedEvent} call a cache hit instead of a re-scan.
+ */
+export function acceptWireEvent(event: unknown): event is Event {
+  if (!isSignedEventShape(event)) {
+    return false;
+  }
+  validatedEvents.add(event);
   return true;
 }
 

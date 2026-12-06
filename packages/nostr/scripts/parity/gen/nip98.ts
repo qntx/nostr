@@ -44,14 +44,8 @@ function sign(template: EventTemplate): Event {
 }
 
 /** The raw bytes `hashPayload` feeds SHA-256 for a TS payload argument. */
-function payloadBytes(payload: unknown): Uint8Array {
-  if (typeof payload === "string") {
-    return utf8Encoder.encode(payload);
-  }
-  if (payload instanceof Uint8Array) {
-    return payload;
-  }
-  return utf8Encoder.encode(JSON.stringify(payload));
+function payloadBytes(payload: string | Uint8Array): Uint8Array {
+  return typeof payload === "string" ? utf8Encoder.encode(payload) : payload;
 }
 
 type AuthCase = {
@@ -59,14 +53,11 @@ type AuthCase = {
   method: string;
   /** Raw request body as hex; absent means no payload argument. */
   payload_hex?: string;
-  /** Non-bytes payload (JSON.stringify'd by TS) — Rust-incompatible. */
-  payload_json?: unknown;
   content: string;
   created_at: number;
   event: unknown;
   token: string;
   header: string;
-  rust?: false;
 };
 
 type UnpackCase = {
@@ -80,11 +71,9 @@ type ValidateCase = {
   url: string;
   method: string;
   payload_hex?: string;
-  payload_json?: unknown;
   now: number;
   max_skew_secs: number;
   result: boolean;
-  rust?: false;
 };
 
 const authCases: AuthCase[] = [];
@@ -94,10 +83,9 @@ const validateCases: ValidateCase[] = [];
 async function authCase(
   url: string,
   method: string,
-  payload: unknown,
+  payload: string | Uint8Array | undefined,
   content: string,
   created_at: number,
-  rust: boolean,
 ): Promise<{ event: Event; token: string }> {
   let signed: Event | undefined;
   const token = await getToken(
@@ -118,34 +106,23 @@ async function authCase(
     url,
     method,
     ...(payload === undefined ? {} : { payload_hex: bytesToHex(payloadBytes(payload)) }),
-    ...(typeof payload === "object" && !(payload instanceof Uint8Array) && payload !== null
-      ? { payload_json: payload }
-      : {}),
     content,
     created_at,
     event,
     token,
     header: `Nostr ${token}`,
-    ...(rust ? {} : { rust: false as const }),
   });
   return { event, token };
 }
 
-const primary = await authCase(
-  "https://api.example.com/upload?x=1",
-  "POST",
-  undefined,
-  "",
-  NOW,
-  true,
-);
+const primary = await authCase("https://api.example.com/upload?x=1", "POST", undefined, "", NOW);
+// Binary non-UTF-8 payload: hashed as raw bytes, never as text.
 const payloadSigned = await authCase(
   "https://api.example.com/upload?x=1",
   "POST",
   new Uint8Array([1, 2, 3, 0, 255]),
   "",
   NOW,
-  true,
 );
 await authCase(
   "https://api.example.com/upload",
@@ -153,13 +130,10 @@ await authCase(
   "raw-body-string",
   "Uploading media file",
   NOW,
-  true,
 );
-await authCase("https://api.example.com/", "get", undefined, "émoji ⚡ content", NOW, true);
+await authCase("https://api.example.com/", "get", undefined, "émoji ⚡ content", NOW);
 // Empty-string payload is still a payload (SHA-256 of empty bytes).
-await authCase("https://api.example.com/", "HEAD", "", "", NOW, true);
-// Object payloads are JSON.stringify'd — the Rust API takes raw bytes only.
-await authCase("https://api.example.com/", "POST", { name: "file.png", size: 12 }, "", NOW, false);
+await authCase("https://api.example.com/", "HEAD", "", "", NOW);
 
 // A token with real '=' padding, for the unpadded-acceptance case: the wire
 // JSON length must not be a multiple of 3 — vary the content length.
@@ -219,6 +193,19 @@ unpackCases.push(
     token: base64.encode(utf8Encoder.encode('{"id":123}')),
     error: "token is not a signed event",
   },
+  // F-13: a lone-surrogate escape in an unknown member of the token event is
+  // rejected in both languages — the unknown member does not excuse it.
+  {
+    token: base64.encode(
+      utf8Encoder.encode(
+        JSON.stringify({ ...primary.event, x: "surrogate" }).replace(
+          '"surrogate"',
+          String.raw`"\ud800"`,
+        ),
+      ),
+    ),
+    error: "invalid token JSON",
+  },
 );
 
 // The unsigned form of a real event parses as JSON but is not signed.
@@ -240,24 +227,19 @@ function validateCase(
   event: Event,
   url: string,
   method: string,
-  payload: unknown,
+  payload: string | Uint8Array | undefined,
   now: number,
   maxSkewSecs: number,
   result: boolean,
-  rust = true,
 ): void {
   validateCases.push({
     event,
     url,
     method,
     ...(payload === undefined ? {} : { payload_hex: bytesToHex(payloadBytes(payload)) }),
-    ...(typeof payload === "object" && !(payload instanceof Uint8Array) && payload !== null
-      ? { payload_json: payload }
-      : {}),
     now,
     max_skew_secs: maxSkewSecs,
     result,
-    ...(rust ? {} : { rust: false as const }),
   });
 }
 
@@ -279,8 +261,6 @@ validateCase(payloadSigned.event, URL, "POST", new Uint8Array([1, 2, 3, 0, 255])
 validateCase(payloadSigned.event, URL, "POST", new Uint8Array([1, 2, 3]), NOW, 60, false);
 // An event without a payload tag fails a required payload check.
 validateCase(primary.event, URL, "POST", new Uint8Array([1]), NOW, 60, false);
-// The object-payload path is TS-only.
-validateCase(payloadSigned.event, URL, "POST", { whatever: true }, NOW, 60, false, false);
 
 // NIP-98's `u` tag is the request URL verbatim, so an event carrying more than one `u` (or
 // `method`) tag is rejected outright rather than matching first-wins.

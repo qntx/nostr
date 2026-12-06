@@ -87,7 +87,7 @@ fn query_get_all<'a>(pairs: &[(Cow<'a, str>, Cow<'a, str>)], name: &str) -> Vec<
 
 /// A `bunker://` pointer — the remote signer's public key, its relays, and an
 /// optional secret.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct BunkerUri {
     /// Remote signer / bunker public key.
     pub remote_signer: PublicKey,
@@ -126,10 +126,21 @@ impl FromStr for BunkerUri {
     }
 }
 
-impl fmt::Display for BunkerUri {
+impl fmt::Debug for BunkerUri {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("BunkerUri")
+            .field("remote_signer", &self.remote_signer)
+            .field("relays", &self.relays)
+            .field("secret", &self.secret.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
+}
+
+impl BunkerUri {
     /// `bunker://<lowercase pubkey>` plus the `relay` pairs in order and a
     /// non-empty `secret`, application/x-www-form-urlencoded.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    #[must_use]
+    pub fn to_uri(&self) -> String {
         let mut serializer = Serializer::new(String::new());
         for relay in &self.relays {
             serializer.append_pair("relay", relay);
@@ -139,9 +150,9 @@ impl fmt::Display for BunkerUri {
         }
         let query = serializer.finish();
         if query.is_empty() {
-            write!(f, "bunker://{}", self.remote_signer)
+            alloc::format!("bunker://{}", self.remote_signer)
         } else {
-            write!(f, "bunker://{}?{query}", self.remote_signer)
+            alloc::format!("bunker://{}?{query}", self.remote_signer)
         }
     }
 }
@@ -150,8 +161,8 @@ impl fmt::Display for BunkerUri {
 /// handshake secret, and optional metadata.
 ///
 /// Constructed values always hold a non-empty `secret` and at least one
-/// relay, so `Display` cannot fail.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+/// relay, so [`NostrConnectUri::to_uri`] cannot fail.
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct NostrConnectUri {
     client: PublicKey,
     relays: Vec<String>,
@@ -311,10 +322,25 @@ impl FromStr for NostrConnectUri {
     }
 }
 
-impl fmt::Display for NostrConnectUri {
+impl fmt::Debug for NostrConnectUri {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("NostrConnectUri")
+            .field("client", &self.client)
+            .field("relays", &self.relays)
+            .field("secret", &"<redacted>")
+            .field("perms", &self.perms)
+            .field("name", &self.name)
+            .field("url", &self.url)
+            .field("image", &self.image)
+            .finish()
+    }
+}
+
+impl NostrConnectUri {
     /// `nostrconnect://<client>?…` — absent-or-empty `name`/`url`/`image`
     /// and an empty `perms` are omitted; `perms` are re-joined on `,`.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    #[must_use]
+    pub fn to_uri(&self) -> String {
         let mut serializer = Serializer::new(String::new());
         for relay in &self.relays {
             serializer.append_pair("relay", relay);
@@ -332,7 +358,7 @@ impl fmt::Display for NostrConnectUri {
                 serializer.append_pair(key, value);
             }
         }
-        write!(f, "nostrconnect://{}?{}", self.client, serializer.finish())
+        alloc::format!("nostrconnect://{}?{}", self.client, serializer.finish())
     }
 }
 
@@ -417,7 +443,7 @@ impl<'de> Deserialize<'de> for Method {
 }
 
 /// A NIP-46 RPC request — `{id, method, params}`.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Request {
     /// The request id the response correlates to.
     pub id: String,
@@ -447,6 +473,31 @@ impl ClientMetadata {
     #[must_use]
     pub fn to_json(&self) -> String {
         serde_json::to_string(self).unwrap_or_default()
+    }
+}
+
+impl fmt::Debug for Request {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // `connect` carries the handshake secret in `params[1]` — redact it.
+        let redacted: &dyn fmt::Debug = &"<redacted>";
+        let params: Vec<&dyn fmt::Debug> = self
+            .params
+            .iter()
+            .enumerate()
+            .map(|(index, value)| {
+                if self.method == Method::Connect && index == 1 {
+                    redacted
+                } else {
+                    let value: &dyn fmt::Debug = value;
+                    value
+                }
+            })
+            .collect();
+        f.debug_struct("Request")
+            .field("id", &self.id)
+            .field("method", &self.method)
+            .field("params", &params)
+            .finish()
     }
 }
 
@@ -591,7 +642,7 @@ mod tests {
             ],
             secret: Some(String::from("s e c r e t")),
         };
-        let encoded = uri.to_string();
+        let encoded = uri.to_uri();
         assert_eq!(
             encoded,
             "bunker://3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d?\
@@ -648,7 +699,7 @@ relay=wss%3A%2F%2Frelay.one&relay=wss%3A%2F%2Frelay.two%2Fpath%3Fx%3D1&secret=s+
         .with_perms([String::from("nip44_encrypt"), String::from("sign_event")])
         .with_name("My App")
         .with_url("https://my.app/");
-        let encoded = uri.to_string();
+        let encoded = uri.to_uri();
         assert_eq!(
             encoded,
             "nostrconnect://3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d?\
@@ -903,5 +954,44 @@ relay=wss%3A%2F%2Frelay.damus.io&secret=hunter2&perms=nip44_encrypt%2Csign_event
             assert!(matches!(err, Error::InvalidJson { .. }), "{input}");
             assert!(err.source().is_some(), "{input}");
         }
+    }
+    #[test]
+    fn bunker_uri_debug_redacts_secret_and_to_uri_round_trips() {
+        let secret = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let input = alloc::format!(
+            "bunker://79f8b61e5b52a98bdb0eae227dd7f24ba1e0e1b8fa4b0adfd0b05fb9c640e41f?relay=wss%3A%2F%2Fr.example&secret={secret}"
+        );
+        let uri: BunkerUri = input.parse().expect("parse");
+        let debug = alloc::format!("{uri:?}");
+        assert!(!debug.contains(secret), "debug leaked: {debug}");
+        assert!(debug.contains("<redacted>"), "debug: {debug}");
+        let encoded = uri.to_uri();
+        assert!(encoded.contains(secret), "to_uri must carry the secret");
+        let round: BunkerUri = encoded.parse().expect("reparse");
+        assert_eq!(round.secret, uri.secret);
+    }
+
+    #[test]
+    fn nostrconnect_debug_redacts_secret_and_to_uri_round_trips() {
+        let secret = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789";
+        let input = alloc::format!(
+            "nostrconnect://79f8b61e5b52a98bdb0eae227dd7f24ba1e0e1b8fa4b0adfd0b05fb9c640e41f?relay=wss%3A%2F%2Fr.example&secret={secret}&name=cli"
+        );
+        let uri: NostrConnectUri = input.parse().expect("parse");
+        let debug = alloc::format!("{uri:?}");
+        assert!(!debug.contains(secret), "debug leaked: {debug}");
+        assert!(debug.contains("<redacted>"), "debug: {debug}");
+        let encoded = uri.to_uri();
+        let round: NostrConnectUri = encoded.parse().expect("reparse");
+        assert_eq!(round.secret(), uri.secret());
+    }
+
+    #[test]
+    fn connect_request_debug_redacts_secret() {
+        let secret = "xyzsecretvalue123";
+        let remote = PublicKey::from_slice(&[7u8; 32]).expect("key");
+        let req = Request::connect("id1", &remote, Some(secret), &[], None);
+        let debug = alloc::format!("{req:?}");
+        assert!(!debug.contains(secret), "debug leaked: {debug}");
     }
 }

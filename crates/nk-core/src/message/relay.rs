@@ -231,6 +231,7 @@ impl RelayMessage<'_> {
     /// `OK` requires a 64-char lowercase hex event id; `COUNT` ignores
     /// non-bool `approximate` and non-512-hex `hll` instead of failing.
     pub fn from_json(raw: &str) -> Result<RelayMessage<'static>> {
+        crate::json::check_surrogates(raw).map_err(|source| Error::InvalidJson { source })?;
         serde_json::from_str(raw).map_err(|e| Error::InvalidJson {
             source: crate::json::JsonError::from(e),
         })

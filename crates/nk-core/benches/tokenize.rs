@@ -59,5 +59,25 @@ fn parse_content_bench(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, parse_content_bench);
+fn hostile_bench(c: &mut Criterion) {
+    let closer_tail = format!("https://a.com/{}", ")".repeat(32_000));
+    let repeated_scheme = "http://".repeat(32_000);
+    let mut group = c.benchmark_group("nip27_hostile");
+    group.throughput(Throughput::Bytes(32_000));
+    group.bench_function("closer_tail", |b| {
+        b.iter(|| {
+            let blocks = parse_content(&closer_tail, None, ParseOptions::default());
+            std::hint::black_box(&blocks);
+        });
+    });
+    group.bench_function("repeated_scheme", |b| {
+        b.iter(|| {
+            let blocks = parse_content(&repeated_scheme, None, ParseOptions::default());
+            std::hint::black_box(&blocks);
+        });
+    });
+    group.finish();
+}
+
+criterion_group!(benches, parse_content_bench, hostile_bench);
 criterion_main!(benches);

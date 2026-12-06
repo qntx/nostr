@@ -110,9 +110,8 @@ impl EventBuilder {
     /// Kind 27235 with `["u", url]`, `["method", method]`, and — when
     /// `payload` is `Some` — `["payload", sha256_hex(payload)]`;
     /// `created_at` is fixed by `EventBuilder::build` (`clock` feature)
-    /// or [`EventBuilder::build_at`]. `payload` is the raw request body; TS
-    /// object payloads (`JSON.stringify`) are TS-only — pass the
-    /// serialized bytes instead.
+    /// or [`EventBuilder::build_at`]. `payload` is the raw request body;
+    /// both languages hash bytes as-is (TS strings as UTF-8).
     pub fn http_auth(url: &str, method: &str, payload: Option<&[u8]>, content: &str) -> Self {
         let mut builder = Self::new(Kind::HTTP_AUTH, content)
             .tags([Tag::custom("u", [url]), Tag::custom("method", [method])]);
@@ -164,6 +163,7 @@ pub fn unpack_token(token: &str) -> Result<Event> {
     if !json.starts_with('{') {
         return Err(Error::InvalidToken);
     }
+    crate::json::check_surrogates(&json).map_err(Error::TokenJson)?;
     serde_json::from_str(&json).map_err(|e| {
         if matches!(
             e.classify(),

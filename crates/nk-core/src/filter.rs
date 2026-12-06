@@ -6,6 +6,7 @@
 //! searches them and allocates nothing.
 
 use alloc::boxed::Box;
+use alloc::collections::BTreeSet;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -55,11 +56,8 @@ impl fmt::Display for Field {
 #[non_exhaustive]
 pub enum Error {
     /// A tag-condition key is not a single ASCII letter.
-    #[error("invalid tag letter: {letter:?} is not a single ASCII letter")]
-    InvalidTagLetter {
-        /// The offending character.
-        letter: char,
-    },
+    #[error("invalid tag letter: not a single ASCII letter")]
+    InvalidTagLetter,
     /// A list field was given no values — empty lists are invalid both on
     /// the wire and at construction.
     #[error("empty filter list: {field}")]
@@ -103,7 +101,7 @@ impl TryFrom<char> for SingleLetterTag {
     type Error = Error;
 
     fn try_from(letter: char) -> Result<Self> {
-        Self::new(letter).ok_or(Error::InvalidTagLetter { letter })
+        Self::new(letter).ok_or(Error::InvalidTagLetter)
     }
 }
 
@@ -355,12 +353,18 @@ impl Filter {
         true
     }
 
-    /// Intrinsic upper bound implied by the filter alone; `None` when
-    /// unbounded.
+    /// Intrinsic upper bound implied by the filter alone: the minimum of
+    /// the present constraints — |ids| (deduplicated), `limit`, and the
+    /// kind bound. `None` when unbounded.
     ///
-    /// For kinds that are all replaceable or addressable and a non-empty
-    /// author set, the bound is `authors * kinds * (#d or 1)` — lists are
-    /// already deduplicated.
+    /// The kind bound exists only when `kinds` and `authors` are both
+    /// present AND every kind is replaceable or addressable AND `#d` is
+    /// present whenever at least one kind is addressable; it is
+    /// |authors| × (R + A × |#d|) where R is the number of distinct
+    /// replaceable kinds and A the number of distinct addressable kinds
+    /// (lists are deduplicated by canonicalization; with only replaceable
+    /// kinds `#d` does not change the bound). Otherwise the filter is
+    /// unbounded.
     #[must_use]
     pub fn limit_bound(&self) -> Option<usize> {
         let mut limit = self.ids.as_deref().map(<[_]>::len);
@@ -368,20 +372,34 @@ impl Filter {
             let hint = usize::try_from(hint).unwrap_or(usize::MAX);
             limit = Some(limit.map_or(hint, |cur| cur.min(hint)));
         }
-        if let (Some(kinds), Some(authors)) = (&self.kinds, &self.authors) {
-            let all_replaceable = kinds
-                .iter()
-                .all(|kind| kind.is_replaceable() || kind.is_addressable());
-            if all_replaceable {
-                let per_author = self.tag_values(SingleLetterTag(b'd')).map_or(1, <[_]>::len);
-                let bound = authors
-                    .len()
-                    .saturating_mul(kinds.len())
-                    .saturating_mul(per_author);
-                limit = Some(limit.map_or(bound, |cur| cur.min(bound)));
-            }
+        if let (Some(kinds), Some(authors)) = (&self.kinds, &self.authors)
+            && let Some(bound) = self.kind_bound(kinds, authors)
+        {
+            limit = Some(limit.map_or(bound, |cur| cur.min(bound)));
         }
         limit
+    }
+
+    /// The kind-bound component of [`Filter::limit_bound`]: `Some` only when
+    /// every kind is replaceable or addressable and `#d` is present whenever
+    /// a kind is addressable.
+    fn kind_bound(&self, kinds: &[Kind], authors: &[PublicKey]) -> Option<usize> {
+        let replaceable = kinds.iter().filter(|kind| kind.is_replaceable()).count();
+        let addressable = kinds.iter().filter(|kind| kind.is_addressable()).count();
+        if replaceable + addressable != kinds.len() {
+            return None;
+        }
+        let d_tags = self.tag_values(SingleLetterTag(b'd'));
+        if addressable > 0 && d_tags.is_none() {
+            return None;
+        }
+        let d_count = if addressable == 0 {
+            0
+        } else {
+            d_tags.map_or(0, <[_]>::len)
+        };
+        let per_author = replaceable.saturating_add(addressable.saturating_mul(d_count));
+        Some(authors.len().saturating_mul(per_author))
     }
 
     /// The canonical serialization: keys in UTF-16 sort order (`#`
@@ -449,9 +467,10 @@ impl Filter {
     ///
     /// # Errors
     ///
-    /// [`JsonError`] on any malformed input; the message names the
-    /// offending field.
+    /// [`JsonError`] on any malformed input, reported by category and
+    /// position — never with input text.
     pub fn from_json(json: &str) -> json::Result<Self> {
+        json::check_surrogates(json)?;
         serde_json::from_str(json).map_err(JsonError::from)
     }
 }
@@ -605,7 +624,7 @@ impl<'de> Deserialize<'de> for Filter {
                 reason = "a strict visitor is a loop over tagged fields"
             )]
             fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Filter, M::Error> {
-                let mut seen = Vec::new();
+                let mut seen = BTreeSet::new();
                 let mut filter = Filter::default();
                 while let Some(key) = json::next_key(&mut map, &mut seen)? {
                     match key.as_ref() {
@@ -821,7 +840,7 @@ mod tests {
         assert_eq!(SingleLetterTag::try_from('p').unwrap(), letter('p'));
         assert!(matches!(
             SingleLetterTag::try_from('-'),
-            Err(Error::InvalidTagLetter { letter: '-' })
+            Err(Error::InvalidTagLetter)
         ));
     }
 
@@ -969,6 +988,66 @@ mod tests {
                 .tag(letter('t'), ["nostr"])
                 .unwrap()
                 .matches(&ev_t)
+        );
+    }
+
+    #[test]
+    fn limit_bound_addressable_kinds_need_d_tags() {
+        // An author can publish any number of addressable events of one
+        // kind (one per d value), so without `#d` the filter is unbounded.
+        assert_eq!(
+            Filter::new()
+                .kinds([Kind::new(30023)])
+                .unwrap()
+                .authors([pubkey()])
+                .unwrap()
+                .limit_bound(),
+            None
+        );
+        assert_eq!(
+            Filter::new()
+                .kinds([Kind::new(0), Kind::new(30023)])
+                .unwrap()
+                .authors([pubkey()])
+                .unwrap()
+                .limit_bound(),
+            None
+        );
+        // authors * (R + A * |#d|): 1 * (1 + 1 * 2) = 3; with only
+        // replaceable kinds `#d` changes nothing.
+        assert_eq!(
+            Filter::new()
+                .kinds([Kind::new(0), Kind::new(30023)])
+                .unwrap()
+                .authors([pubkey()])
+                .unwrap()
+                .tag(letter('d'), ["a", "b"])
+                .unwrap()
+                .limit_bound(),
+            Some(3)
+        );
+        assert_eq!(
+            Filter::new()
+                .kinds([Kind::new(0), Kind::new(3)])
+                .unwrap()
+                .authors([pubkey()])
+                .unwrap()
+                .tag(letter('d'), ["a", "b", "c"])
+                .unwrap()
+                .limit_bound(),
+            Some(2)
+        );
+        // An ephemeral kind anywhere in the list denies the kind bound.
+        assert_eq!(
+            Filter::new()
+                .kinds([Kind::new(0), Kind::new(20000)])
+                .unwrap()
+                .authors([pubkey()])
+                .unwrap()
+                .tag(letter('d'), ["a"])
+                .unwrap()
+                .limit_bound(),
+            None
         );
     }
 

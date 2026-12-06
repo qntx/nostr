@@ -39,7 +39,7 @@ pub use event::{
     UnsignedEvent,
 };
 pub use filter::{Filter, SingleLetterTag, fingerprint};
-pub use json::JsonError;
+pub use json::{JsonError, JsonErrorKind};
 pub use key::{Keys, PublicKey, SecretKey, Signature};
 pub use message::{ClientMessage, CountResult, Hll, RelayMessage, SubscriptionId};
 pub use signer::{BoxFuture, NostrSigner, SignerBackendError, SignerError};

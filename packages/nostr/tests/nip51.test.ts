@@ -477,14 +477,16 @@ describe("nip51 private tags", () => {
   test("NIP-44 decrypt of not-json throws EventValidationError not SyntaxError", async () => {
     const crypto = trackingCrypto({
       pubkey: PK,
-      decrypt: () => "not-json",
+      decrypt: () => "not-json SECRETPLAINTEXT",
     });
     const error = await catchError(decryptPrivateTags(crypto, { pubkey: PK, content: "payload" }));
     expect(error).toBeInstanceOf(EventValidationError);
     expect(error).not.toBeInstanceOf(SyntaxError);
     const validationError = error as EventValidationError;
     expect(validationError.message).toBe("invalid NIP-51 private tags");
-    expect(validationError.cause).toBeInstanceOf(SyntaxError);
+    // The JSON.parse error quotes the decrypted plaintext, so it is not kept as the cause.
+    expect(validationError.cause).toBeUndefined();
+    expect(String(validationError)).not.toContain("SECRETPLAINTEXT");
     expect(crypto.decryptInvocations).toBe(1);
   });
 

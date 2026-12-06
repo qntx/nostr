@@ -1,7 +1,7 @@
 //! The unsigned event: `pubkey`, `created_at`, `kind`, `tags`, `content`.
 
+use alloc::collections::BTreeSet;
 use alloc::string::String;
-use alloc::vec::Vec;
 use core::fmt;
 
 use serde::de::{MapAccess, Visitor};
@@ -112,9 +112,10 @@ impl UnsignedEvent {
     ///
     /// # Errors
     ///
-    /// [`JsonError`] on any malformed input; the message names the
-    /// offending field.
+    /// [`JsonError`] on any malformed input, reported by category and
+    /// position — never with input text.
     pub fn from_json(json: &str) -> json::Result<Self> {
+        json::check_surrogates(json)?;
         serde_json::from_str(json).map_err(JsonError::from)
     }
 
@@ -170,7 +171,7 @@ impl<'de> Deserialize<'de> for UnsignedEvent {
                 reason = "a strict visitor is a loop over tagged fields"
             )]
             fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<UnsignedEvent, M::Error> {
-                let mut seen = Vec::new();
+                let mut seen = BTreeSet::new();
                 let mut pubkey = None;
                 let mut created_at = None;
                 let mut kind = None;

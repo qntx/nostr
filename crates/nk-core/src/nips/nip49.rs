@@ -17,7 +17,6 @@
 //!
 //! @see <https://github.com/nostr-protocol/nips/blob/master/49.md>
 
-use alloc::borrow::ToOwned;
 use alloc::string::String;
 
 use core::fmt;
@@ -49,6 +48,10 @@ const HRP_NCRYPTSEC: Hrp = Hrp::parse_unchecked("ncryptsec");
 /// Errors produced by `ncryptsec` parsing, encryption, and decryption.
 #[non_exhaustive]
 #[derive(Debug, thiserror::Error)]
+#[allow(
+    variant_size_differences,
+    reason = "the length mirrors the 91-byte wire payload"
+)]
 pub enum Error {
     /// The string is not valid bech32.
     #[error("invalid bech32")]
@@ -58,11 +61,8 @@ pub enum Error {
         source: crate::nips::nip19::DecodeError,
     },
     /// The human-readable prefix is not `ncryptsec`.
-    #[error("unexpected prefix {found}: expected ncryptsec")]
-    UnexpectedPrefix {
-        /// The prefix that was found.
-        found: String,
-    },
+    #[error("unexpected prefix: expected ncryptsec")]
+    UnexpectedPrefix,
     /// The decoded payload is not the 91-byte NIP-49 record.
     #[error("invalid ncryptsec length: {found} bytes")]
     InvalidLength {
@@ -70,17 +70,11 @@ pub enum Error {
         found: usize,
     },
     /// The payload version byte is not `0x02`.
-    #[error("unsupported ncryptsec version {version:#04x}")]
-    UnsupportedVersion {
-        /// The version byte that was found.
-        version: u8,
-    },
+    #[error("unsupported ncryptsec version")]
+    UnsupportedVersion,
     /// The key-security byte is not 0x00, 0x01, or 0x02.
-    #[error("invalid key security byte {byte:#04x}")]
-    InvalidKeySecurity {
-        /// The byte that was found.
-        byte: u8,
-    },
+    #[error("invalid key security byte")]
+    InvalidKeySecurity,
     /// `rng` failed to fill the salt or nonce.
     #[error("rng failed")]
     Rng,
@@ -126,6 +120,12 @@ fn check_log_n(log_n: u8) -> Result<(), Error> {
     Ok(())
 }
 
+/// Worst-case NFKC expansion of a UTF-8 string, bytes per byte — UAX #15
+/// ("Stability of Normalized Forms", worst-case expansion table: NFKC/NFKD
+/// in UTF-8 is 11X, sample U+FDFA). Preallocating to this bound means the
+/// normalization never reallocates, so no partial copy escapes zeroization.
+const NFKC_UTF8_MAX_EXPANSION: usize = 11;
+
 /// scrypt(`r = 8`, `p = 1`, `dkLen = 32`) over the NFKC-normalized UTF-8
 /// password. Both the password bytes and the derived key are zeroized
 /// after use.
@@ -135,7 +135,11 @@ fn derive_key(
     log_n: u8,
 ) -> Result<Zeroizing<[u8; 32]>, Error> {
     let params = scrypt::Params::new(log_n, 8, 1).map_err(|_| Error::InvalidLogN { log_n })?;
-    let password_nfkc = Zeroizing::new(password.nfkc().collect::<String>().into_bytes());
+    let mut normalized = Zeroizing::new(String::with_capacity(
+        password.len().saturating_mul(NFKC_UTF8_MAX_EXPANSION),
+    ));
+    normalized.extend(password.nfkc());
+    let password_nfkc = Zeroizing::new(core::mem::take(&mut *normalized).into_bytes());
     let mut key = Zeroizing::new([0u8; SECRET_LEN]);
     scrypt::scrypt(&password_nfkc, salt, &params, key.as_mut()).map_err(|_| Error::Decryption)?;
     Ok(key)
@@ -293,9 +297,7 @@ impl FromStr for EncryptedSecretKey {
         let (hrp, payload) = crate::nips::nip19::decode_bech32(ncryptsec)
             .map_err(|e| Error::Bech32 { source: e })?;
         if hrp != HRP_NCRYPTSEC {
-            return Err(Error::UnexpectedPrefix {
-                found: hrp.as_str().to_owned(),
-            });
+            return Err(Error::UnexpectedPrefix);
         }
         let record: [u8; PAYLOAD_LEN] =
             payload
@@ -306,14 +308,14 @@ impl FromStr for EncryptedSecretKey {
                 })?;
         let version = record[0];
         if version != VERSION {
-            return Err(Error::UnsupportedVersion { version });
+            return Err(Error::UnsupportedVersion);
         }
         let byte = record[KSB_INDEX];
         let key_security = match byte {
             0x00 => KeySecurity::Insecure,
             0x01 => KeySecurity::Secure,
             0x02 => KeySecurity::Unknown,
-            _ => return Err(Error::InvalidKeySecurity { byte }),
+            _ => return Err(Error::InvalidKeySecurity),
         };
         let mut salt = [0u8; SALT_LEN];
         salt.copy_from_slice(&record[2..2 + SALT_LEN]);
@@ -433,7 +435,7 @@ mod tests {
         let npub = crate::nips::nip19::encode_bech32(Hrp::parse_unchecked("npub"), &[0x11; 32]);
         assert!(matches!(
             npub.parse::<EncryptedSecretKey>(),
-            Err(Error::UnexpectedPrefix { .. })
+            Err(Error::UnexpectedPrefix)
         ));
         // Wrong payload length.
         let short = crate::nips::nip19::encode_bech32(HRP_NCRYPTSEC, &[0x02; 10]);
@@ -447,7 +449,7 @@ mod tests {
         let bad_version = crate::nips::nip19::encode_bech32(HRP_NCRYPTSEC, &payload);
         assert!(matches!(
             bad_version.parse::<EncryptedSecretKey>(),
-            Err(Error::UnsupportedVersion { version: 0x01 })
+            Err(Error::UnsupportedVersion)
         ));
         // Bad key-security byte.
         payload[0] = VERSION;
@@ -455,7 +457,7 @@ mod tests {
         let bad_ksb = crate::nips::nip19::encode_bech32(HRP_NCRYPTSEC, &payload);
         assert!(matches!(
             bad_ksb.parse::<EncryptedSecretKey>(),
-            Err(Error::InvalidKeySecurity { byte: 0x07 })
+            Err(Error::InvalidKeySecurity)
         ));
     }
 
