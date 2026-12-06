@@ -70,7 +70,7 @@ export class IndexedDbEventStore implements EventStore {
   /** Set when this connection closed to unblock a newer-version open; ops then fail fast. */
   #yielded = false;
   readonly #deletion = new DeletionState();
-  #replaceable = new Map<string, string>();
+  readonly #replaceable = new Map<string, string>();
   /** Serializes writes so abort restore cannot roll back a committed sibling tx. */
   readonly #writeQueue = new SerialQueue();
 
@@ -202,7 +202,6 @@ export class IndexedDbEventStore implements EventStore {
         return error;
       }
     })();
-    const cache = this.#snapshotCaches();
     try {
       const result = await fn(tx);
       const txErr = await txOutcome;
@@ -211,13 +210,26 @@ export class IndexedDbEventStore implements EventStore {
       }
       return result;
     } catch (error) {
-      this.#restoreCaches(cache);
       try {
         tx.abort();
       } catch {
         // already aborted or complete
       }
       await txOutcome;
+      // Copying the read-side mirrors for every write is O(mirror size).
+      // Rebuild them from the rolled-back rows only on the rare failure path.
+      // If that reload fails, drop the connection so the next operation reopens
+      // and constructs a consistent mirror.
+      try {
+        await this.#loadCaches(db);
+      } catch {
+        this.#db = undefined;
+        try {
+          db.close();
+        } catch {
+          // ignore close failures while preserving the original error
+        }
+      }
       throw toStorageError(error);
     }
   }
@@ -315,41 +327,6 @@ export class IndexedDbEventStore implements EventStore {
       );
     }
     return results;
-  }
-
-  #snapshotCaches(): {
-    replaceable: Map<string, string>;
-    ids: Set<string>;
-    pending: Array<{ id: string; pubkey: string; seq: number }>;
-    coordinates: Map<string, number>;
-  } {
-    return {
-      replaceable: new Map(this.#replaceable),
-      ids: new Set(this.#deletion.ids),
-      pending: this.#deletion.pending.entries(),
-      coordinates: new Map(this.#deletion.coordinates),
-    };
-  }
-
-  #restoreCaches(snap: {
-    replaceable: Map<string, string>;
-    ids: Set<string>;
-    pending: Array<{ id: string; pubkey: string; seq: number }>;
-    coordinates: Map<string, number>;
-  }): void {
-    this.#replaceable = snap.replaceable;
-    this.#deletion.ids.clear();
-    for (const id of snap.ids) {
-      this.#deletion.ids.add(id);
-    }
-    this.#deletion.pending.clear();
-    for (const row of [...snap.pending].sort((a, b) => a.seq - b.seq)) {
-      this.#deletion.pending.restore(row.id, row.pubkey, row.seq);
-    }
-    this.#deletion.coordinates.clear();
-    for (const [k, v] of snap.coordinates) {
-      this.#deletion.coordinates.set(k, v);
-    }
   }
 
   async get(id: string): Promise<Event | undefined> {

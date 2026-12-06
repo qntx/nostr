@@ -1256,6 +1256,43 @@ describe("scanFilter merge cursor cap (issue #134)", () => {
     mock.uninstall();
   });
 
+  test("put does not copy the deletion-id mirror", async () => {
+    const store = new IndexedDbEventStore({ dbName: "mirror-copy" });
+    const ids = Array.from({ length: 10_000 }, (_, i) => i.toString(16).padStart(64, "0"));
+    await store.remove(ids);
+
+    const originalSet = globalThis.Set;
+    let copiedEntries = 0;
+    class CountingSet<T> extends Set<T> {
+      constructor(values?: Iterable<T> | null) {
+        super(values);
+        // oxlint-disable-next-line vitest/no-conditional-in-test -- the probe must tolerate non-copied Set constructions
+        if (values instanceof originalSet) {
+          copiedEntries += values.size;
+        }
+      }
+    }
+    Object.defineProperty(globalThis, "Set", {
+      value: CountingSet,
+      writable: true,
+      configurable: true,
+    });
+    try {
+      const event = EventBuilder.textNote("measured")
+        .createdAt(1)
+        .signWithKeys(Keys.fromSecretKey(SK));
+      await store.put(event);
+    } finally {
+      Object.defineProperty(globalThis, "Set", {
+        value: originalSet,
+        writable: true,
+        configurable: true,
+      });
+      store.close();
+    }
+    expect(copiedEntries).toBe(0);
+  });
+
   test("over-cap authors × 1 kind falls back to wide cursors with identical results", async () => {
     // The query path does not care about signatures, so the fixture uses
     // markVerified fabricated events: real key generation and signing for
