@@ -37,6 +37,15 @@ function assert32(bytes: Uint8Array, label: string): void {
   }
 }
 
+/**
+ * Decode-side options for signer-level `nip44Decrypt`. `cache: false` marks a one-off peer — a
+ * NIP-59 gift-wrap ephemeral key — whose conversation key must not be retained by signers that
+ * cache (see `CONVERSATION_KEY_CACHE_SIZE`).
+ */
+export type Nip44DecryptOptions = {
+  readonly cache?: boolean | undefined;
+};
+
 export function getConversationKey(
   privkeyA: Uint8Array,
   pubkeyB: string,

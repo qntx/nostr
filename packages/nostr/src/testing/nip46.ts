@@ -23,6 +23,13 @@ export type FakeNip46SignerOptions = {
   userSk?: string | undefined;
   /** First answer `auth_url` (result) with this URL in the error field, then the real response. */
   authUrl?: string | undefined;
+  /** Repeat the auth_url frame this many times for one request (default 1). */
+  authUrlRepeat?: number | undefined;
+  /**
+   * The connection secret the bunker expects in `connect` params[1]. When set, a mismatched secret
+   * is answered with an error; when unset, any non-empty secret is an error.
+   */
+  secret?: string | undefined;
   authUrlMethods?: ReadonlyArray<string> | undefined;
   /** Delay in ms before the real response after an `auth_url` reply. */
   authReplyDelayMs?: number | undefined;
@@ -34,6 +41,8 @@ export type FakeNip46SignerOptions = {
   connectResult?: string | undefined;
   /** Reply with neither `result` nor `error` for these methods. */
   emptyMethods?: ReadonlyArray<string> | undefined;
+  /** Never answer these methods (the request hangs, as a silent bunker would leave it). */
+  silentMethods?: ReadonlyArray<string> | undefined;
   /**
    * Serialize the response JSON; default {@link encodeNip46Response}, which omits absent fields.
    * Lets tests put explicit `null`s on the wire like some remote signers do.
@@ -125,7 +134,9 @@ export function createFakeNip46Signer(opts: FakeNip46SignerOptions): FakeNip46Si
         !authPending.has(req.id)
       ) {
         authPending.add(req.id);
-        reply(ws, opts.clientPubkey, req.id, "auth_url", opts.authUrl);
+        for (let n = 0; n < (opts.authUrlRepeat ?? 1); n += 1) {
+          reply(ws, opts.clientPubkey, req.id, "auth_url", opts.authUrl);
+        }
       }
       handled.add(id);
       opts.requests?.push({ method: req.method, params: req.params });
@@ -133,9 +144,17 @@ export function createFakeNip46Signer(opts: FakeNip46SignerOptions): FakeNip46Si
       let result: string | undefined;
       let error: string | undefined;
       switch (opts.emptyMethods?.includes(req.method) === true ? "#empty" : req.method) {
-        case "connect":
-          result = opts.connectResult ?? "ack";
+        case "connect": {
+          const offered = req.params.at(1) ?? "";
+          const expected = opts.secret ?? "";
+          if (offered === expected) {
+            result = opts.connectResult ?? "ack";
+          } else {
+            result = undefined;
+            error = "invalid secret";
+          }
           break;
+        }
         case "get_public_key":
           result = userKeys.publicKey;
           break;
@@ -177,6 +196,9 @@ export function createFakeNip46Signer(opts: FakeNip46SignerOptions): FakeNip46Si
           break;
         default:
           error = `unsupported method ${req.method}`;
+      }
+      if (opts.silentMethods?.includes(req.method) === true) {
+        return;
       }
       if (authPending.has(req.id) && opts.authReplyDelayMs !== undefined) {
         const pendingId = req.id;

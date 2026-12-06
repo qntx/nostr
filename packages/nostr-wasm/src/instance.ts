@@ -29,7 +29,11 @@ export function isWasmBytes(value: unknown): value is ArrayBuffer | ArrayBufferV
 export async function fetchWasmUrl(url: URL): Promise<Uint8Array> {
   const res = await fetch(url);
   if (!res.ok) {
-    throw new CryptoError(`failed to fetch wasm: ${res.status} ${url.href}`);
+    // credentials stripped: a caller-configured artifact URL may carry userinfo
+    const display = new URL(url.href);
+    display.username = "";
+    display.password = "";
+    throw new CryptoError(`failed to fetch wasm: ${res.status} ${display.href}`);
   }
   return new Uint8Array(await res.arrayBuffer());
 }

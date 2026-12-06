@@ -58,7 +58,8 @@ describe("nip49", () => {
   test("injected scrypt receives the NFKC password bytes, salt, and params", async () => {
     const seen: Array<{ password: Uint8Array; salt: Uint8Array; params: ScryptParams }> = [];
     const recording: Scrypt = async (password, salt, params) => {
-      seen.push({ password, salt, params });
+      // copy: deriveKey zero-fills the password buffer once the KDF returns (audit I6)
+      seen.push({ password: new Uint8Array(password), salt, params });
       return scryptAsync(password, salt, {
         ...params,
         maxmem: 128 * params.r * (params.N + params.p + 1),
@@ -161,6 +162,40 @@ describe("nip49", () => {
     expect(thrown).toBeInstanceOf(Nip49Error);
     expect((thrown as Error).message).toContain("key security byte");
     expect(calls).toBe(0);
+  });
+
+  test("encrypt rejects a key security byte outside 0x00..0x02", async () => {
+    const sec = hexToBytes(vectors[0]![1]);
+    await expect(encrypt(sec, "pw", { ksb: 7 as KeySecurityByte })).rejects.toThrow(
+      "invalid key security byte",
+    );
+  });
+
+  test("the derived key is zero-filled after a successful encrypt", async () => {
+    const derived = new Uint8Array(32).fill(7);
+    const kdf: Scrypt = async () => Promise.resolve(derived);
+    const sec = hexToBytes(vectors[0]![1]);
+    await encrypt(sec, "pw", { logn: 4, scrypt: kdf });
+    expect(derived).toStrictEqual(new Uint8Array(32));
+  });
+
+  test("error messages never echo the ncryptsec input (audit item 12)", async () => {
+    // corrupted ncryptsec: scure's bech32 error quotes the input — it must not surface
+    const corrupted = `ncryptsec1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq`;
+    const wrongPrefix = nsecEncode(hexToBytes(vectors[0]![1]));
+    for (const input of [corrupted, wrongPrefix]) {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- two inputs, order irrelevant but sequential reads better
+      const thrown = await decrypt(input, "x", { maxLogN: 22 }).catch((error: unknown) => error);
+      expect(thrown).toBeInstanceOf(Nip49Error);
+      const error = thrown as Error;
+      expect(error.cause).toBeUndefined();
+      // no substring of the input longer than 10 chars may appear in the message or its string form
+      for (let start = 0; start + 11 <= input.length; start += 1) {
+        const fragment = input.slice(start, start + 11);
+        expect(error.message).not.toContain(fragment);
+        expect(String(error)).not.toContain(fragment);
+      }
+    }
   });
 
   test("the scrypt-derived key is zero-filled after use", async () => {

@@ -71,11 +71,10 @@ export class SubscriptionRegistry {
       this.#deliverLiveEvent(group, event);
       return;
     }
-    sub.notifyReceived(event.id);
-    if (sub.isAtWatermark(event.id)) {
-      return;
-    }
-    if (sub.alreadyHas(event.id)) {
+    const duplicate = sub.isAtWatermark(event.id) || sub.alreadyHas(event.id);
+    // Duplicates are verified only when a seen handler observes them; without one
+    // they are dropped before verify as before.
+    if (duplicate && !sub.wantsSeen) {
       return;
     }
     // Cheap check before schnorr verify; a mismatch is a relay error, not an
@@ -84,6 +83,10 @@ export class SubscriptionRegistry {
       return;
     }
     if (!this.#acceptEvent(event)) {
+      return;
+    }
+    sub.notifyReceived(event.id);
+    if (duplicate) {
       return;
     }
     sub.deliver(event);
@@ -340,27 +343,23 @@ export class SubscriptionRegistry {
 
   #deliverLiveEvent(group: LiveGroup, event: Event): void {
     const { sub } = group;
-    const attachments = [...group.attachments];
-    for (const att of attachments) {
-      if (att.closed) {
-        continue;
+    const open: Subscription[] = [];
+    for (const att of group.attachments) {
+      if (!att.closed) {
+        open.push(att);
       }
-      att.notifyReceived(event.id);
     }
-    if (sub.isAtWatermark(event.id)) {
-      return;
-    }
-
     const recipients: Subscription[] = [];
-    for (const att of attachments) {
-      if (att.closed) {
-        continue;
-      }
-      if (!att.alreadyHas(event.id)) {
-        recipients.push(att);
+    if (!sub.isAtWatermark(event.id)) {
+      for (const att of open) {
+        if (!att.alreadyHas(event.id)) {
+          recipients.push(att);
+        }
       }
     }
-    if (recipients.length === 0) {
+    // Duplicates are verified only when a seen handler observes them; without one
+    // they are dropped before verify as before.
+    if (recipients.length === 0 && !open.some((att) => att.wantsSeen)) {
       return;
     }
     // Original wire filters (not replayFilters): a reconnect `since` must never
@@ -371,10 +370,21 @@ export class SubscriptionRegistry {
     if (!this.#acceptEvent(event)) {
       return;
     }
+    for (const att of open) {
+      // A seen handler may close a later attachment mid-pass.
+      if (!att.closed) {
+        att.notifyReceived(event.id);
+      }
+    }
+    if (recipients.length === 0) {
+      return;
+    }
 
     sub.noteVerified(event);
     for (const att of recipients) {
-      att.deliver(event);
+      if (!att.closed) {
+        att.deliver(event);
+      }
     }
   }
 

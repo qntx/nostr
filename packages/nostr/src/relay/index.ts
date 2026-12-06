@@ -8,7 +8,9 @@ export {
 } from "./error.ts";
 export type { WebSocketConstructor, WebSocketLike } from "./websocket.ts";
 export { isInsecureRelayUrl } from "./url.ts";
-export { Relay, RelayStatus } from "./relay.ts";
+export { Relay, RelayStatus, STABLE_CONNECTION_MS } from "./relay.ts";
+export { MAX_AUTH_SIGNATURES_PER_CONNECTION } from "./auth.ts";
+export { RecentIds, RECENT_EVENT_IDS } from "./recent-ids.ts";
 export type {
   RelayOptions,
   RelayEventMap,
@@ -22,7 +24,7 @@ export type {
 } from "./relay.ts";
 export { subscriptionToAsyncIterable } from "./subscription.ts";
 export type { Closer, RelaySubscription } from "./subscription.ts";
-export { Pool } from "./pool.ts";
+export { Pool, DEFAULT_MAX_RELAYS } from "./pool.ts";
 export type {
   PoolEventMap,
   PoolOptions,
@@ -31,6 +33,16 @@ export type {
   PoolCountResult,
   PoolSubscribeOptions,
   InvalidEventPolicy,
+  AdmittedRoutedJob,
+  RelayDialer,
 } from "./pool.ts";
+export {
+  admitRelayUrls,
+  configuredRelayUrls,
+  isPrivateRelayHost,
+  DEFAULT_RELAY_ADMISSION,
+  MAX_RELAY_HINTS_PER_SOURCE,
+} from "../nips/relay-admission.ts";
+export type { AdmittedRelayUrl, RelayAdmissionPolicy } from "../nips/relay-admission.ts";
 export { fanIn, fetchRouted } from "./fan-in.ts";
 export type { RoutedJob, FanInOptions } from "./fan-in.ts";

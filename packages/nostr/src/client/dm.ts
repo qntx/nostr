@@ -16,7 +16,8 @@ import {
 import type { Recipient } from "../nips/nip17.ts";
 import { unwrap } from "../nips/nip59.ts";
 import type { Rumor, Nip59Crypto } from "../nips/nip59.ts";
-import type { Pool, PoolPublishResult } from "../relay/pool.ts";
+import type { PoolPublishResult, RelayDialer } from "../relay/pool.ts";
+import { RECENT_EVENT_IDS, RecentIds } from "../relay/recent-ids.ts";
 import type { Closer } from "../relay/subscription.ts";
 import type {
   FetchPrivateMessagesOptions,
@@ -28,7 +29,7 @@ import type {
 } from "./types.ts";
 
 export type DmDeps = {
-  pool: Pool;
+  dialer: RelayDialer;
   gossip: Gossip;
   hydrateGossip: (pubkeys: ReadonlyArray<string>) => Promise<void>;
   ingest: (event: Event, relayUrl?: string) => void;
@@ -102,7 +103,7 @@ export async function sendPrivateMessage(
   const sent = await Promise.all(
     wraps.map(async ({ recipient, wrap }) => {
       const relays = requireDmRelays(recipient, deps.gossip.dmRelays(recipient));
-      const results = await deps.pool.publish(relays, wrap, { timeoutMs: opts?.timeoutMs });
+      const results = await deps.dialer.publish(relays, wrap, { timeoutMs: opts?.timeoutMs });
       if (results.some((r) => r.status === "ok") && opts?.observe !== false) {
         deps.ingest(wrap);
       }
@@ -124,7 +125,7 @@ export async function fetchPrivateMessages(
   throwIfAborted(opts?.signal);
   const relays = requireDmRelays(self, deps.gossip.dmRelays(self));
   const urls = new Map<string, Set<string>>();
-  const events = await deps.pool.fetch(
+  const events = await deps.dialer.fetch(
     relays,
     [
       {
@@ -215,10 +216,10 @@ export async function subscribePrivateMessages(
   throwIfAborted(opts?.signal);
   const relays = requireDmRelays(self, deps.gossip.dmRelays(self));
 
-  const seen = new Set<string>();
+  const seen = new RecentIds();
   // Wrap ids processed (observed) already; receipts before that are buffered
   // so every delivering relay URL lands in seenOn once the wrap is indexed.
-  const processed = new Set<string>();
+  const processed = new RecentIds();
   const pendingUrls = new Map<string, string[]>();
   const flushSeen = (wrapId: string): void => {
     processed.add(wrapId);
@@ -246,7 +247,7 @@ export async function subscribePrivateMessages(
 
   let inner: Closer;
   try {
-    inner = deps.pool.subscribe(
+    inner = deps.dialer.subscribe(
       relays,
       // 21059 is ephemeral (relays MUST NOT store); live inbox has to REQ it.
       [{ kinds: [Kind.GiftWrap, Kind.GiftWrapEphemeral], "#p": [self], since: opts?.since }],
@@ -268,6 +269,12 @@ export async function subscribePrivateMessages(
           }
           const list = pendingUrls.get(id);
           if (list === undefined) {
+            if (pendingUrls.size >= RECENT_EVENT_IDS) {
+              const oldest = pendingUrls.keys().next().value;
+              if (oldest !== undefined) {
+                pendingUrls.delete(oldest);
+              }
+            }
             pendingUrls.set(id, [relayUrl]);
           } else if (!list.includes(relayUrl)) {
             list.push(relayUrl);

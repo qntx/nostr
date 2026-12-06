@@ -76,6 +76,12 @@ class EncodedBuf {
     return this.#raw.byteLength;
   }
 
+  /** Reset to empty for reuse as a write buffer. */
+  clear(): void {
+    this.#pos = 0;
+    this.#end = 0;
+  }
+
   extend(buf: Uint8Array | EncodedBuf): void {
     const bytes = buf instanceof EncodedBuf ? buf.unwrap() : buf;
     const targetSize = bytes.length + this.#end;
@@ -375,6 +381,8 @@ export class Negentropy {
     let prevBound = this.#bound(0);
     let prevIndex = 0;
     let skip = false;
+    // Items below the last bound written to fullOutput end here.
+    let emittedIndex = 0;
 
     while (query.length > 0) {
       const o = new EncodedBuf();
@@ -382,7 +390,7 @@ export class Negentropy {
       const currBound = this.#decodeBound(query);
       const mode = decodeVarInt(query);
       const lower = prevIndex;
-      const upper = this.#storage.findLowerBound(prevIndex, storageSize, currBound);
+      let upper = this.#storage.findLowerBound(prevIndex, storageSize, currBound);
 
       if (mode === Mode.Skip) {
         skip = true;
@@ -425,30 +433,53 @@ export class Negentropy {
             skip = false;
             this.#encodeSkipInto(o, prevBound);
           }
-          o.extend(this.#encodeBound(currBound));
-          o.extend(encodeVarInt(Mode.IdList));
+          // Emit as many ids as fit the frame, matching hoytech/negentropy cpp reconcileAux: when
+          // the list would overflow it is truncated at the first item that does not fit,
+          // that item becomes the end bound and `upper` shrinks to the truncation index so
+          // the remainder fingerprint and the next range both start there — a large
+          // divergence converges one frame of ids per round.
+          let endBound = currBound;
           const ourIds: Uint8Array[] = [];
-          this.#storage.iterate(lower, upper, (item) => {
+          this.#storage.iterate(lower, upper, (item, index) => {
+            if (this.#exceededFrameSizeLimit(fullOutput.length + ourIds.length * ID_SIZE)) {
+              endBound = { timestamp: item.timestamp, id: item.id };
+              upper = index;
+              return false;
+            }
             ourIds.push(item.id);
             return true;
           });
+          o.extend(this.#encodeBound(endBound));
+          o.extend(encodeVarInt(Mode.IdList));
           o.extend(encodeVarInt(ourIds.length));
           for (const id of ourIds) {
             o.extend(id);
           }
+          // Already frame-sized by construction: emit directly, bypassing the
+          // whole-range overflow check below.
+          fullOutput.extend(o);
+          o.clear();
+          emittedIndex = upper;
         }
       } else {
         throw new Nip77Error("unexpected mode");
       }
 
       if (this.#exceededFrameSizeLimit(fullOutput.length + o.length)) {
-        const remainingFingerprint = this.#storage.fingerprint(upper, storageSize);
+        // Stop range processing and return a fingerprint for the remaining range.
+        // The receiver reads that range as starting at the last bound written, so
+        // the fingerprint starts at the last emitted index.
+        const remainingFingerprint = this.#storage.fingerprint(emittedIndex, storageSize);
         fullOutput.extend(this.#encodeBound(this.#bound(INFINITY)));
         fullOutput.extend(encodeVarInt(Mode.Fingerprint));
         fullOutput.extend(remainingFingerprint);
         break;
       }
-      fullOutput.extend(o);
+      if (o.length > 0) {
+        fullOutput.extend(o);
+        // oxlint-disable-next-line eslint/no-useless-assignment -- read by the overflow branch of a later loop iteration
+        emittedIndex = upper;
+      }
       prevIndex = upper;
       prevBound = currBound;
     }

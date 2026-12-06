@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vite-plus/test";
 
 import {
   EventBuilder,
@@ -22,6 +22,7 @@ import { NegentropyStorageVector, Nip77Error } from "../src/nips/nip77.ts";
 import { fetchFilters } from "../src/relay/fetch.ts";
 import { subscriptionToAsyncIterable } from "../src/relay/index.ts";
 import type { SubscriptionHandlers } from "../src/relay/index.ts";
+import { RecentIds } from "../src/relay/recent-ids.ts";
 import type { Subscription, RelaySubscription } from "../src/relay/subscription.ts";
 import type { WebSocketConstructor } from "../src/relay/websocket.ts";
 import { createFakeRelayNetwork } from "../src/testing/index.ts";
@@ -667,7 +668,7 @@ describe("Relay", () => {
     relay.close();
   });
 
-  test("auth() after challenge rotation does not await or clear the replacement in-flight AUTH", async () => {
+  test("auth() after challenge rotation coalesces onto one follow-up that signs the latest challenge", async () => {
     const keys = Keys.fromSecretKey(SK);
     const relay = await Relay.connect("wss://auth-identity.example", {
       websocketImplementation: MockWebSocketCtor,
@@ -698,14 +699,19 @@ describe("Relay", () => {
         secondSettled = true;
         return undefined;
       });
-    await waitUntil(() => sentAuthEvents(ws).length >= 2);
-    const fresh = sentAuthEvents(ws)[1]!;
-    expect(challengeTag(fresh)).toBe("ch2");
+    // One signature in flight per connection: the rotated challenge does not start a
+    // concurrent second AUTH; the follow-up waits for the in-flight answer to settle.
+    await sleep(30);
+    expect(sentAuthEvents(ws)).toHaveLength(1);
+    expect(secondSettled).toBe(false);
 
     ws.receive(JSON.stringify(["OK", stale.id, false, "restricted: stale challenge"]));
     await waitUntil(() => firstResult !== undefined);
     expect(firstResult).toStrictEqual({ ok: false, message: "restricted: stale challenge" });
-    expect(secondSettled).toBe(false);
+
+    await waitUntil(() => sentAuthEvents(ws).length >= 2);
+    const fresh = sentAuthEvents(ws)[1]!;
+    expect(challengeTag(fresh)).toBe("ch2");
 
     const third = relay.auth(sign);
     await Promise.resolve();
@@ -716,6 +722,267 @@ describe("Relay", () => {
     await expect(third).resolves.toStrictEqual({ ok: true, message: "" });
     expect(sentAuthEvents(ws)).toHaveLength(2);
     relay.close();
+  });
+
+  test("AUTH challenge flood: one signature in flight, one coalesced follow-up for the latest challenge", async () => {
+    MockWebSocket.reset();
+    const keys = Keys.fromSecretKey(SK);
+    const signCalls: Array<string | undefined> = [];
+    const pool = new Pool({
+      websocketImplementation: MockWebSocketCtor,
+      automaticallyAuth: () => async (template) => {
+        signCalls.push(template.tags.find((t) => t[0] === "challenge")?.[1]);
+        await Promise.resolve();
+        return EventBuilder.textNote("")
+          .kind(template.kind)
+          .tags(template.tags)
+          .createdAt(template.created_at)
+          .signWithKeys(keys);
+      },
+    });
+    try {
+      await pool.ensureRelay("wss://flood.example");
+      const ws = MockWebSocket.last();
+      for (let i = 0; i < 500; i += 1) {
+        ws.receive(JSON.stringify(["AUTH", `ch${i}`]));
+      }
+      // The 500 listeners all coalesce: one signature in flight, one shared follow-up queued.
+      await sleep(30);
+      expect(signCalls).toHaveLength(1);
+      expect(signCalls[0]).toBe("ch0");
+      await waitUntil(() => sentAuthEvents(ws).length === 1);
+
+      ws.receive(JSON.stringify(["OK", sentAuthEvents(ws)[0]!.id, true, ""]));
+      await waitUntil(() => signCalls.length === 2);
+      // The follow-up signs the latest challenge, not every rotated one.
+      expect(signCalls[1]).toBe("ch499");
+      await waitUntil(() => sentAuthEvents(ws).length === 2);
+
+      ws.receive(JSON.stringify(["OK", sentAuthEvents(ws)[1]!.id, true, ""]));
+      await sleep(30);
+      // The settled verdict is replayed for the repeated challenge: no further signatures.
+      expect(signCalls).toHaveLength(2);
+      expect(signCalls.length).toBeLessThanOrEqual(8);
+    } finally {
+      pool.close();
+    }
+  });
+
+  test("AUTH budget: at most 8 signatures per connection, authlimit fires once, later challenges ignored", async () => {
+    MockWebSocket.reset();
+    const keys = Keys.fromSecretKey(SK);
+    let signCalls = 0;
+    const pool = new Pool({
+      websocketImplementation: MockWebSocketCtor,
+      automaticallyAuth: () => async (template) => {
+        signCalls += 1;
+        await Promise.resolve();
+        return EventBuilder.textNote("")
+          .kind(template.kind)
+          .tags(template.tags)
+          .createdAt(template.created_at)
+          .signWithKeys(keys);
+      },
+    });
+    const authlimits: Array<{ url: string; limit: number }> = [];
+    pool.on("authlimit", (payload) => authlimits.push(payload));
+    try {
+      const relay = await pool.ensureRelay("wss://budget.example");
+      const relayAuthlimits: Array<{ limit: number }> = [];
+      relay.on("authlimit", (payload) => relayAuthlimits.push(payload));
+      const ws = MockWebSocket.last();
+      // Sequential rotation: each round is one signature once the previous answer settled.
+      for (let round = 0; round < 8; round += 1) {
+        ws.receive(JSON.stringify(["AUTH", `rc${round}`]));
+        const sent = sentAuthEvents(ws).length;
+        // oxlint-disable-next-line eslint/no-await-in-loop -- rounds are sequential by design
+        await waitUntil(() => sentAuthEvents(ws).length > sent);
+        const frame = sentAuthEvents(ws).at(-1)!;
+        expect(challengeTag(frame)).toBe(`rc${round}`);
+        ws.receive(JSON.stringify(["OK", frame.id, true, ""]));
+        const expected = round + 1;
+        // oxlint-disable-next-line eslint/no-await-in-loop, eslint/no-loop-func -- rounds are sequential; the closure runs inside waitUntil
+        await waitUntil(() => signCalls === expected);
+      }
+      expect(signCalls).toBe(8);
+
+      ws.receive(JSON.stringify(["AUTH", "rc8"]));
+      await sleep(30);
+      expect(signCalls).toBe(8);
+      expect(authlimits).toStrictEqual([{ url: "wss://budget.example/", limit: 8 }]);
+      expect(relayAuthlimits).toStrictEqual([{ limit: 8 }]);
+
+      ws.receive(JSON.stringify(["AUTH", "rc9"]));
+      await sleep(30);
+      expect(signCalls).toBe(8);
+      expect(authlimits).toHaveLength(1);
+      expect(relayAuthlimits).toHaveLength(1);
+    } finally {
+      pool.close();
+    }
+  });
+
+  test("auth() on an exhausted budget resolves without signing", async () => {
+    MockWebSocket.reset();
+    const keys = Keys.fromSecretKey(SK);
+    let signCalls = 0;
+    const sign = async (template: EventTemplate): Promise<Event> => {
+      signCalls += 1;
+      await Promise.resolve();
+      return EventBuilder.textNote("")
+        .kind(template.kind)
+        .tags(template.tags)
+        .createdAt(template.created_at)
+        .signWithKeys(keys);
+    };
+    const relay = await Relay.connect("wss://budget-direct.example", {
+      websocketImplementation: MockWebSocketCtor,
+    });
+    const ws = MockWebSocket.last();
+    for (let round = 0; round < 8; round += 1) {
+      ws.receive(JSON.stringify(["AUTH", `bc${round}`]));
+      const pending = relay.auth(sign);
+      const sent = sentAuthEvents(ws).length;
+      // oxlint-disable-next-line eslint/no-await-in-loop -- rounds are sequential by design
+      await waitUntil(() => sentAuthEvents(ws).length > sent);
+      const frame = sentAuthEvents(ws).at(-1)!;
+      ws.receive(JSON.stringify(["OK", frame.id, true, ""]));
+      // oxlint-disable-next-line eslint/no-await-in-loop -- rounds are sequential by design
+      await expect(pending).resolves.toStrictEqual({ ok: true, message: "" });
+    }
+    expect(signCalls).toBe(8);
+
+    ws.receive(JSON.stringify(["AUTH", "bc8"]));
+    await expect(relay.auth(sign)).resolves.toStrictEqual({
+      ok: false,
+      message: "auth: signature budget exhausted",
+    });
+    expect(signCalls).toBe(8);
+    relay.close();
+  });
+
+  test("reconnect resets the AUTH signature budget", async () => {
+    MockWebSocket.reset();
+    const keys = Keys.fromSecretKey(SK);
+    let signCalls = 0;
+    const sign = async (template: EventTemplate): Promise<Event> => {
+      signCalls += 1;
+      await Promise.resolve();
+      return EventBuilder.textNote("")
+        .kind(template.kind)
+        .tags(template.tags)
+        .createdAt(template.created_at)
+        .signWithKeys(keys);
+    };
+    const relay = await Relay.connect("wss://budget-reconnect.example", {
+      websocketImplementation: MockWebSocketCtor,
+      enableReconnect: true,
+      reconnectBackoffMs: [5],
+    });
+    relay.subscribe([{ kinds: [1] }]);
+    const first = MockWebSocket.last();
+    for (let round = 0; round < 8; round += 1) {
+      first.receive(JSON.stringify(["AUTH", `nc${round}`]));
+      const pending = relay.auth(sign);
+      const sent = sentAuthEvents(first).length;
+      // oxlint-disable-next-line eslint/no-await-in-loop -- rounds are sequential by design
+      await waitUntil(() => sentAuthEvents(first).length > sent);
+      const frame = sentAuthEvents(first).at(-1)!;
+      first.receive(JSON.stringify(["OK", frame.id, true, ""]));
+      // oxlint-disable-next-line eslint/no-await-in-loop -- rounds are sequential by design
+      await pending;
+    }
+    expect(signCalls).toBe(8);
+    first.receive(JSON.stringify(["AUTH", "nc8"]));
+    await expect(relay.auth(sign)).resolves.toStrictEqual({
+      ok: false,
+      message: "auth: signature budget exhausted",
+    });
+
+    first.close();
+    await waitUntil(() => relay.connected);
+    await waitUntil(() => MockWebSocket.instances.length >= 2);
+    const second = MockWebSocket.last();
+    second.receive(JSON.stringify(["AUTH", "fresh1"]));
+    const pending = relay.auth(sign);
+    await waitUntil(() => sentAuthEvents(second).length > 0);
+    const frame = sentAuthEvents(second)[0]!;
+    expect(challengeTag(frame)).toBe("fresh1");
+    second.receive(JSON.stringify(["OK", frame.id, true, ""]));
+    await expect(pending).resolves.toStrictEqual({ ok: true, message: "" });
+    expect(signCalls).toBe(9);
+    relay.close();
+  });
+
+  test("auth-required CLOSED after a coalesced flood still authenticates with the latest challenge", async () => {
+    MockWebSocket.reset();
+    const keys = Keys.fromSecretKey(SK);
+    const sign = authSignerFor(keys);
+    const relay = await Relay.connect("wss://flood-then-gated.example", {
+      websocketImplementation: MockWebSocketCtor,
+      authSigner: sign,
+    });
+    const sub = relay.subscribe([{ kinds: [1] }]);
+    const ws = MockWebSocket.last();
+    ws.receive(JSON.stringify(["AUTH", "fc0"]));
+    ws.receive(JSON.stringify(["CLOSED", sub.id, "auth-required: login"]));
+    // Rotate while the first answer is in flight: the retry must not multiply signatures.
+    ws.receive(JSON.stringify(["AUTH", "fc1"]));
+    ws.receive(JSON.stringify(["AUTH", "fc2"]));
+    await waitUntil(() => sentAuthEvents(ws).length === 1);
+    const first = sentAuthEvents(ws)[0]!;
+    expect(challengeTag(first)).toBe("fc0");
+    ws.receive(JSON.stringify(["OK", first.id, true, ""]));
+    await waitUntil(() => sentAuthEvents(ws).length === 2);
+    const second = sentAuthEvents(ws)[1]!;
+    expect(challengeTag(second)).toBe("fc2");
+    ws.receive(JSON.stringify(["OK", second.id, true, ""]));
+    await waitUntil(() => sentMessages(ws).filter((m) => m[0] === "REQ").length >= 2);
+    expect(sub.closed).toBe(false);
+    relay.close();
+  });
+
+  test("reconnect backoff grows for accept-then-close relays instead of resetting at open", async () => {
+    vi.useFakeTimers();
+    try {
+      MockWebSocket.reset();
+      const relay = new Relay("wss://flap.example", {
+        websocketImplementation: MockWebSocketCtor,
+        enableReconnect: true,
+        reconnectBackoffMs: [1000, 2000, 4000, 8000],
+      });
+      const connectP = relay.connect();
+      connectP.catch(() => undefined);
+      const flush = async (): Promise<void> => {
+        for (let i = 0; i < 30; i += 1) {
+          // oxlint-disable-next-line eslint/no-await-in-loop -- sequential ticks are the flush
+          await Promise.resolve();
+        }
+      };
+      await flush();
+      relay.subscribe([{ kinds: [1] }]);
+      await flush();
+
+      // Each round: the socket opens, the relay accepts and immediately closes it.
+      // The next attempt must be scheduled at the growing backoff step, not backoff[0].
+      for (const delay of [1000, 2000, 4000]) {
+        const sockets = MockWebSocket.instances.length;
+        MockWebSocket.last().close();
+        // oxlint-disable-next-line eslint/no-await-in-loop -- timer rounds are sequential by design
+        await flush();
+        vi.advanceTimersByTime(delay - 1);
+        // oxlint-disable-next-line eslint/no-await-in-loop -- timer rounds are sequential by design
+        await flush();
+        expect(MockWebSocket.instances).toHaveLength(sockets);
+        vi.advanceTimersByTime(1);
+        // oxlint-disable-next-line eslint/no-await-in-loop -- timer rounds are sequential by design
+        await flush();
+        expect(MockWebSocket.instances).toHaveLength(sockets + 1);
+      }
+      relay.close();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   test("fetch collects until eose", async () => {
@@ -896,6 +1163,60 @@ describe("Relay", () => {
     expect(errors).toHaveLength(1);
     expect(errors[0]).toBeInstanceOf(Error);
     expect(errors[0]!.message).toBe("wasm trap");
+    relay.close();
+  });
+
+  test("a verifier returning a Promise is dead: event dropped, verifiererror once", async () => {
+    let verifies = 0;
+    const errors: Error[] = [];
+    const invalids: number[] = [];
+    const relay = await Relay.connect("wss://verify-promise.example", {
+      verifyEvent: (async () => {
+        verifies += 1;
+        return Promise.resolve(true);
+      }) as unknown as () => boolean,
+    });
+    relay.on("verifiererror", (e) => errors.push(e));
+    relay.on("invalidevent", () => invalids.push(1));
+    const keys = Keys.fromSecretKey(SK);
+    const note = EventBuilder.textNote("a").createdAt(1).signWithKeys(keys);
+    const events: string[] = [];
+    const sub = relay.subscribe([{ kinds: [1] }], { onEvent: (e) => events.push(e.id) });
+    const ws = MockWebSocket.last();
+    ws.receive(JSON.stringify(["EVENT", sub.id, note]));
+    expect(verifies).toBe(1);
+    expect(events).toStrictEqual([]);
+    expect(invalids).toStrictEqual([]);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toBeInstanceOf(Error);
+    expect(errors[0]!.message).toContain("event verifier returned a non-boolean result");
+
+    ws.receive(JSON.stringify(["EVENT", sub.id, note]));
+    expect(verifies).toBe(1);
+    expect(errors).toHaveLength(1);
+    relay.close();
+  });
+
+  test("a verifier returning a truthy non-boolean is dead: event dropped, verifiererror once", async () => {
+    let verifies = 0;
+    const errors: Error[] = [];
+    const relay = await Relay.connect("wss://verify-truthy.example", {
+      verifyEvent: (() => {
+        verifies += 1;
+        return 1;
+      }) as unknown as () => boolean,
+    });
+    relay.on("verifiererror", (e) => errors.push(e));
+    const keys = Keys.fromSecretKey(SK);
+    const note = EventBuilder.textNote("a").createdAt(1).signWithKeys(keys);
+    const events: string[] = [];
+    const sub = relay.subscribe([{ kinds: [1] }], { onEvent: (e) => events.push(e.id) });
+    const ws = MockWebSocket.last();
+    ws.receive(JSON.stringify(["EVENT", sub.id, note]));
+    expect(verifies).toBe(1);
+    expect(events).toStrictEqual([]);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]!.message).toContain("event verifier returned a non-boolean result");
     relay.close();
   });
 
@@ -1452,7 +1773,7 @@ describe("isInsecureRelayUrl", () => {
 });
 
 describe("alreadyHaveEvent / onEventSeen", () => {
-  test("alreadyHaveEvent true skips verify and onEvent; onEventSeen still fires", async () => {
+  test("alreadyHaveEvent true skips delivery; with onEventSeen the duplicate is verified and reported", async () => {
     let verifies = 0;
     const relay = await Relay.connect("wss://have.example", {
       websocketImplementation: MockWebSocketCtor,
@@ -1473,7 +1794,35 @@ describe("alreadyHaveEvent / onEventSeen", () => {
     }) as Subscription;
 
     MockWebSocket.last().receive(JSON.stringify(["EVENT", sub.id, note]));
+    // The seen notification only fires for verified events, so a duplicate costs
+    // one verification when a handler observes it — but it is never delivered.
     expect(received).toStrictEqual([note.id]);
+    expect(events).toHaveLength(0);
+    expect(verifies).toBe(1);
+    expect(sub.lastCreatedAt).toBeUndefined();
+    expect(sub.idsAtWatermark.size).toBe(0);
+    relay.close();
+  });
+
+  test("alreadyHaveEvent true without onEventSeen skips verify and onEvent", async () => {
+    let verifies = 0;
+    const relay = await Relay.connect("wss://have-unseen.example", {
+      websocketImplementation: MockWebSocketCtor,
+      verifyEvent: (event) => {
+        verifies += 1;
+        return verifyEvent(event);
+      },
+    });
+    const keys = Keys.fromSecretKey(SK);
+    const note = EventBuilder.textNote("dup").createdAt(1).signWithKeys(keys);
+    const events: unknown[] = [];
+
+    const sub = relay.subscribe([{ kinds: [1] }], {
+      alreadyHaveEvent: () => true,
+      onEvent: (e) => events.push(e),
+    }) as Subscription;
+
+    MockWebSocket.last().receive(JSON.stringify(["EVENT", sub.id, note]));
     expect(events).toHaveLength(0);
     expect(verifies).toBe(0);
     expect(sub.lastCreatedAt).toBeUndefined();
@@ -1481,7 +1830,7 @@ describe("alreadyHaveEvent / onEventSeen", () => {
     relay.close();
   });
 
-  test("Pool.subscribe two relays verifies once and records onEventSeen", async () => {
+  test("Pool.subscribe two relays verifies the duplicate again and records onEventSeen", async () => {
     let verifies = 0;
     const pool = new Pool({
       websocketImplementation: MockWebSocketCtor,
@@ -1506,11 +1855,88 @@ describe("alreadyHaveEvent / onEventSeen", () => {
       ws.receive(JSON.stringify(["EVENT", req[1], note]));
     }
 
-    expect(verifies).toBe(1);
+    // The cross-relay duplicate is verified once per relay: the seen notification
+    // only fires for verified events, so dedupe cannot skip verification here.
+    expect(verifies).toBe(2);
     expect(events).toStrictEqual([note.id]);
     expect(received).toStrictEqual([note.id, note.id]);
     closer.close();
     pool.close();
+  });
+
+  test("onEventSeen ignores forged and non-matching EVENTs but reports a verified cross-relay duplicate", async () => {
+    const pool = new Pool({ websocketImplementation: MockWebSocketCtor });
+    const keys = Keys.fromSecretKey(SK);
+    const received: Array<[string, string]> = [];
+    const events: string[] = [];
+    const closer = pool.subscribe(["wss://fa.example", "wss://fb.example"], [{ kinds: [1] }], {
+      onEventSeen: (id, relayUrl) => received.push([id, relayUrl]),
+      onEvent: (e) => events.push(e.id),
+    });
+    await waitUntil(all(instanceCountIs(2), everyInstanceSent("REQ")));
+    const [wsA, wsB] = MockWebSocket.instances as [MockWebSocket, MockWebSocket];
+    const urlOf = new Map([
+      [wsA, "wss://fa.example/"],
+      [wsB, "wss://fb.example/"],
+    ]);
+    const reqA = sentMessages(wsA).find((m) => m[0] === "REQ") as [string, string];
+
+    const fabricated = (i: number, kind: number): unknown => ({
+      id: i.toString(16).padStart(64, "0"),
+      pubkey: "ab".repeat(32),
+      created_at: 1,
+      kind,
+      tags: [],
+      content: `fabricated ${i}`,
+      sig: "cd".repeat(64),
+    });
+    for (let i = 0; i < 1000; i += 1) {
+      // kind 1 with a garbage signature: matching but never verifies.
+      wsA.receive(JSON.stringify(["EVENT", reqA[1], fabricated(i, 1)]));
+      // validly-shaped kind 2: does not match the filter, dropped before verify.
+      wsA.receive(JSON.stringify(["EVENT", reqA[1], fabricated(i + 1000, 2)]));
+    }
+    expect(received).toStrictEqual([]);
+    expect(events).toStrictEqual([]);
+
+    const note = EventBuilder.textNote("genuine").createdAt(3).signWithKeys(keys);
+    wsA.receive(JSON.stringify(["EVENT", reqA[1], note]));
+    expect(events).toStrictEqual([note.id]);
+    expect(received).toStrictEqual([[note.id, urlOf.get(wsA)!]]);
+
+    const reqB = sentMessages(wsB).find((m) => m[0] === "REQ") as [string, string];
+    wsB.receive(JSON.stringify(["EVENT", reqB[1], note]));
+    expect(events).toStrictEqual([note.id]);
+    expect(received).toStrictEqual([
+      [note.id, urlOf.get(wsA)!],
+      [note.id, urlOf.get(wsB)!],
+    ]);
+    closer.close();
+    pool.close();
+  });
+
+  test("RecentIds evicts the oldest id beyond capacity", () => {
+    const recent = new RecentIds(3);
+    recent.add("a");
+    recent.add("b");
+    recent.add("c");
+    expect(recent.size).toBe(3);
+    recent.add("d");
+    expect(recent.size).toBe(3);
+    expect(recent.has("a")).toBe(false);
+    expect(recent.has("b")).toBe(true);
+    expect(recent.has("d")).toBe(true);
+    recent.delete("b");
+    expect(recent.has("b")).toBe(false);
+    expect(recent.size).toBe(2);
+    recent.add("e");
+    recent.add("f");
+    expect(recent.has("c")).toBe(false);
+    expect(recent.has("e")).toBe(true);
+    expect(recent.has("f")).toBe(true);
+    // Re-adding an existing id does not grow or evict.
+    recent.add("f");
+    expect(recent.size).toBe(3);
   });
 
   test("failed verify is not added to Pool seen; later valid copy surfaces", async () => {

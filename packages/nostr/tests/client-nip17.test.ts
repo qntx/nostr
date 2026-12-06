@@ -11,6 +11,7 @@ import {
   Keys,
   KeysSigner,
   MemoryEventStore,
+  RECENT_EVENT_IDS,
   relayListEventBuilder,
   finalizeEvent,
 } from "../src/index.ts";
@@ -945,7 +946,7 @@ describe("Client NIP-17", () => {
       },
     } as unknown as Pool;
     const deps: DmDeps = {
-      pool,
+      dialer: pool,
       gossip,
       hydrateGossip: async () => Promise.resolve(),
       ingest: () => {},
@@ -977,6 +978,77 @@ describe("Client NIP-17", () => {
       `${junk.id.slice(0, 8)}:wss://a.example`,
       `${junk.id.slice(0, 8)}:wss://b.example`,
     ]);
+    closer.close();
+  });
+
+  test("subscribePrivateMessages caps buffered receipts of never-processed wraps", async () => {
+    const bobKeys = Keys.fromSecretKey(BOB_SK);
+    const gossip = new Gossip();
+    gossip.ingest(dmRelayListEventBuilder([BOB_DM]).createdAt(1).signWithKeys(bobKeys));
+    let handlers: {
+      onEventSeen?: ((id: string, relayUrl: string) => void) | undefined;
+      onEvent?: ((event: Event, relayUrl: string) => void) | undefined;
+    } = {};
+    const markSeenCalls: string[] = [];
+    const pool = {
+      subscribe: (
+        _relays: ReadonlyArray<string>,
+        _filters: ReadonlyArray<Filter>,
+        opts: typeof handlers,
+      ) => {
+        handlers = opts;
+        return { close: () => {} };
+      },
+    } as unknown as Pool;
+    const deps: DmDeps = {
+      dialer: pool,
+      gossip,
+      hydrateGossip: async () => Promise.resolve(),
+      ingest: () => {},
+      markSeen: (id, relayUrl) => {
+        markSeenCalls.push(`${id.slice(0, 8)}:${relayUrl}`);
+      },
+      assertAlive: () => {},
+      requireNip59Crypto: () => new KeysSigner(bobKeys),
+      publish: async () => Promise.resolve([]),
+    };
+    const closer = await subscribePrivateMessages(deps, {});
+    // Fabricated wraps: only the id matters to the receipt buffering — every unwrap
+    // fails on the junk content either way, and signing 10k real wraps is too slow.
+    const template = finalizeEvent(
+      {
+        kind: Kind.GiftWrap,
+        content: "not-valid-nip44",
+        created_at: 11,
+        tags: [["p", bobKeys.publicKey]],
+      },
+      ALICE_SK,
+    );
+    const junk = (seq: number): Event => ({
+      ...template,
+      id: seq.toString(16).padStart(64, "0"),
+    });
+    // Buffer receipts for more distinct wraps than the cap; none are ever processed,
+    // so the oldest buffered entry must be evicted instead of growing without bound.
+    const total = RECENT_EVENT_IDS + 5;
+    const wraps: Event[] = [];
+    for (let i = 0; i < total; i += 1) {
+      const wrap = junk(i);
+      wraps.push(wrap);
+      handlers.onEventSeen?.(wrap.id, "wss://a.example");
+    }
+    // The oldest entry was evicted: processing its wrap flushes nothing.
+    handlers.onEvent?.(wraps[0]!, "wss://a.example");
+    await waitFor(() => {
+      // give the serial queue a chance to process; nothing should ever arrive
+      return markSeenCalls.length > 0;
+    }, 200).catch(() => undefined);
+    expect(markSeenCalls).toStrictEqual([]);
+    // A wrap still inside the window flushes its buffered receipts as before.
+    const last = wraps.at(-1)!;
+    handlers.onEvent?.(last, "wss://a.example");
+    await waitFor(() => markSeenCalls.length > 0);
+    expect(markSeenCalls).toStrictEqual([`${last.id.slice(0, 8)}:wss://a.example`]);
     closer.close();
   });
 

@@ -1,5 +1,6 @@
 #include "HybridNostrNative.hpp"
 #include "nostr_native.h"
+#include "nostr_core.h"
 
 #include <stdexcept>
 
@@ -40,6 +41,8 @@ std::shared_ptr<ArrayBuffer> HybridNostrNative::ecdhX(
   }
   auto out = ArrayBuffer::allocate(32);
   if (!nostr_native_ecdh_x(secretKey->data(), publicKeyX->data(), out->data())) {
+    // The buffer is dropped unreturned; scrub whatever the failing write left behind.
+    nostr_core_wipe(out->data(), out->size());
     throw std::invalid_argument("invalid ECDH input");
   }
   return out;

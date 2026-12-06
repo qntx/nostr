@@ -72,6 +72,21 @@ describe("nip59", () => {
     expect(inner.id).toBe(rumor.id);
   });
 
+  test("unwrap rejects when the injected verifier returns a non-boolean", async () => {
+    const { alice, bob, aliceKeys, bobKeys } = pair();
+    const rumor = createRumor(aliceKeys.publicKey, {
+      kind: Kind.PrivateDirectMessage,
+      content: "secret hello",
+      tags: [["p", bobKeys.publicKey]],
+      created_at: 1_700_000_000,
+    });
+    const gift = await wrap(alice, bobKeys.publicKey, rumor);
+    const promiseVerifier = (async () => Promise.resolve(true)) as unknown as () => boolean;
+    await expect(unwrap(bob, gift, { verify: promiseVerifier })).rejects.toThrow(Nip59Error);
+    const truthyVerifier = (() => 1) as unknown as () => boolean;
+    await expect(unwrap(bob, gift, { verify: truthyVerifier })).rejects.toThrow(Nip59Error);
+  });
+
   test("injected timestamps appear on seal and wrap", async () => {
     const { alice, bob, aliceKeys, bobKeys } = pair();
     const rumor = createRumor(aliceKeys.publicKey, {

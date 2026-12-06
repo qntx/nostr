@@ -1,17 +1,19 @@
 import { throwIfAborted } from "../core/abort.ts";
 import { errorMessage, toError } from "../core/error.ts";
 import type { Event } from "../core/event.ts";
-import { canonicalizeFilter } from "../core/filter.ts";
+import { canonicalizeFilter, matchFilter } from "../core/filter.ts";
 import type { Filter } from "../core/filter.ts";
 import { storageFromItems } from "../nips/nip77.ts";
 import type { NegentropyStorageVector } from "../nips/nip77.ts";
-import type { Pool } from "../relay/pool.ts";
+import { configuredRelayUrls } from "../nips/relay-admission.ts";
+import type { AdmittedRelayUrl } from "../nips/relay-admission.ts";
+import type { RelayDialer } from "../relay/pool.ts";
 import type { EventStore, PutResult } from "../storage/types.ts";
 import { SyncDirection } from "./types.ts";
 import type { SyncOptions, SyncSummary } from "./types.ts";
 
 export type SyncDeps = {
-  pool: Pool;
+  dialer: RelayDialer;
   storage: EventStore;
   persistEvents: boolean;
   assertAlive: () => void;
@@ -22,11 +24,17 @@ export type SyncDeps = {
   ingest: (event: Event, relayUrl?: string, opts?: { persist?: boolean }) => void;
   /** Record a relay sighting for an id already in the index. */
   markSeen: (id: string, relayUrl: string) => void;
-  defaultRelays: (urls?: ReadonlyArray<string>) => ReadonlyArray<string>;
+  defaultRelays: (urls?: ReadonlyArray<string>) => ReadonlyArray<AdmittedRelayUrl>;
 };
 
 const SYNC_ID_BATCH = 100;
 const SYNC_UPLOAD_CONCURRENCY = 8;
+
+/**
+ * Bounds download work and memory per relay per sync run: only the first this many need ids are
+ * fetched; the rest is reported in `deferred` and picked up by the next run.
+ */
+export const SYNC_MAX_NEED_PER_RELAY = 10_000;
 
 function uniqueIds(ids: ReadonlyArray<string>): string[] {
   return [...new Set(ids)];
@@ -38,6 +46,7 @@ function emptySummary(): SyncSummary {
     remote: [],
     sent: [],
     received: [],
+    deferred: [],
     sendFailures: {},
     persistFailures: {},
   };
@@ -51,6 +60,7 @@ function mergeSyncSummary(into: SyncSummary, other: SyncSummary): SyncSummary {
     remote: uniqueIds([...into.remote, ...other.remote]),
     sent: uniqueIds([...into.sent, ...other.sent]),
     received: uniqueIds([...into.received, ...other.received]),
+    deferred: uniqueIds([...into.deferred, ...other.deferred]),
     sendFailures,
     persistFailures,
   };
@@ -69,15 +79,27 @@ export async function syncToRelay(
 ): Promise<SyncSummary> {
   deps.assertAlive();
   throwIfAborted(opts?.signal);
+  // the sync target is caller-configured, never learned from untrusted data
+  // configuredRelayUrls throws on an invalid URL, matching the previous normalizeURL behavior
+  // oxlint-disable-next-line typescript/no-non-null-assertion -- exactly one valid input always yields exactly one entry
+  const target = configuredRelayUrls([url])[0]!;
   const direction = opts?.direction ?? SyncDirection.Down;
   const canon = canonicalizeFilter(filter);
   const items = await deps.storage.negentropyItems(canon);
   const storage: NegentropyStorageVector = storageFromItems(items);
-  const relay = await deps.pool.ensureRelay(url, { signal: opts?.signal });
+  const relay = await deps.dialer.ensureRelay(target, { signal: opts?.signal });
   const { have, need } = await relay.negReconcile(canon, storage, {
     timeoutMs: opts?.timeoutMs,
     signal: opts?.signal,
   });
+
+  // A sync filter carrying `ids` scopes the download: need ids outside it are out
+  // of scope — neither fetched nor deferred. The cap bounds one run; the remainder
+  // is reported deferred for the next run.
+  const scope = canon.ids === undefined ? undefined : new Set(canon.ids);
+  const scopedNeed = scope === undefined ? need : need.filter((id) => scope.has(id));
+  const fetchNeed = scopedNeed.slice(0, SYNC_MAX_NEED_PER_RELAY);
+  const deferred = scopedNeed.slice(SYNC_MAX_NEED_PER_RELAY);
 
   const sent: string[] = [];
   const received: string[] = [];
@@ -88,6 +110,7 @@ export async function syncToRelay(
     remote: need,
     sent,
     received,
+    deferred,
     sendFailures,
     persistFailures,
   };
@@ -111,7 +134,7 @@ export async function syncToRelay(
       await Promise.all(
         chunk.map(async (event) => {
           try {
-            const results = await deps.pool.publish([url], event, {
+            const results = await deps.dialer.publish([target], event, {
               timeoutMs: opts?.timeoutMs,
             });
             const ok = results.some((r) => r.status === "ok");
@@ -134,29 +157,48 @@ export async function syncToRelay(
     }
   }
 
-  if ((direction === SyncDirection.Down || direction === SyncDirection.Both) && need.length > 0) {
+  if (
+    (direction === SyncDirection.Down || direction === SyncDirection.Both) &&
+    fetchNeed.length > 0
+  ) {
     const shouldObserve = opts?.observe !== false;
-    for (let i = 0; i < need.length; i += SYNC_ID_BATCH) {
-      const batch = need.slice(i, i + SYNC_ID_BATCH);
+    // The batch REQ is the intersection of the sync filter and the batch: a `limit`
+    // makes no sense for an id fetch and the ids are already scope-restricted, so
+    // every matching response is guaranteed in scope even before the guard below.
+    const canonWithoutLimit = { ...canon };
+    delete canonWithoutLimit.limit;
+    delete canonWithoutLimit.ids;
+    for (let i = 0; i < fetchNeed.length; i += SYNC_ID_BATCH) {
+      const batch = fetchNeed.slice(i, i + SYNC_ID_BATCH);
       throwIfAborted(opts?.signal);
       // Every relay that delivered an event is recorded once it is ingested.
       const urlsById = new Map<string, string[]>();
       // Id batches are fetched serially so backpressure stays bounded.
       // oxlint-disable-next-line eslint/no-await-in-loop
-      const events = await deps.pool.fetch([url], [{ ids: batch }], {
-        timeoutMs: opts?.timeoutMs,
-        signal: opts?.signal,
-        onEvent: shouldObserve
-          ? (event, relayUrl) => {
-              const urls = urlsById.get(event.id);
-              if (urls === undefined) {
-                urlsById.set(event.id, [relayUrl]);
-              } else if (!urls.includes(relayUrl)) {
-                urls.push(relayUrl);
+      const batchEvents = await deps.dialer.fetch(
+        [target],
+        [{ ...canonWithoutLimit, ids: batch }],
+        {
+          timeoutMs: opts?.timeoutMs,
+          signal: opts?.signal,
+          onEvent: shouldObserve
+            ? (event, relayUrl) => {
+                const urls = urlsById.get(event.id);
+                if (urls === undefined) {
+                  urlsById.set(event.id, [relayUrl]);
+                } else if (!urls.includes(relayUrl)) {
+                  urls.push(relayUrl);
+                }
               }
-            }
-          : undefined,
-      });
+            : undefined,
+        },
+      );
+      // Transport-independent guard: anything outside the batch or the sync filter
+      // is dropped here regardless of what the relay chose to serve.
+      const batchSet = new Set(batch);
+      const events = batchEvents.filter(
+        (event) => batchSet.has(event.id) && matchFilter(canon, event),
+      );
       if (!shouldObserve) {
         for (const event of events) {
           received.push(event.id);

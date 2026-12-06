@@ -1,5 +1,5 @@
 import type { Event } from "../core/event.ts";
-import type { Pool } from "../relay/pool.ts";
+import type { RelayDialer } from "../relay/pool.ts";
 import type { ReactiveEventStore } from "../store/reactive.ts";
 import { LoaderContext } from "./context.ts";
 import { createEventLoader } from "./event.ts";
@@ -43,7 +43,8 @@ export type Loaders = {
 
 /** Options for {@link createLoaders}. */
 export type CreateLoadersOptions = {
-  pool: Pool;
+  /** The relay dialer every loader fetch goes through ({@link LoaderContextOptions.dialer}). */
+  dialer: RelayDialer;
   relays: ReadonlyArray<string>;
   /** The reactive index loaders read from and feed fetched events into. */
   index: ReactiveEventStore;

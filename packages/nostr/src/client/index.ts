@@ -1,4 +1,5 @@
 export { Client } from "./client.ts";
+export { SYNC_MAX_NEED_PER_RELAY } from "./sync.ts";
 export {
   ClientError,
   SyncDirection,

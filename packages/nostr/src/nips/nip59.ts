@@ -18,6 +18,7 @@ import { assertHex32, isRecord, nowSeconds, lowerAscii } from "../core/util.ts";
 import { verifyEvent } from "../core/verifier.ts";
 import type { EventVerifier } from "../core/verifier.ts";
 import { encrypt, getConversationKey } from "./nip44.ts";
+import type { Nip44DecryptOptions } from "./nip44.ts";
 
 /** Unsigned event with a computed id. Never has `sig`. */
 export type Rumor = UnsignedEvent & {
@@ -32,7 +33,7 @@ export type Nip59Crypto = {
   getPublicKey: () => Promise<string>;
   signEvent: (unsigned: UnsignedEvent) => Promise<Event>;
   nip44Encrypt: (peer: string, plaintext: string) => Promise<string>;
-  nip44Decrypt: (peer: string, payload: string) => Promise<string>;
+  nip44Decrypt: (peer: string, payload: string, options?: Nip44DecryptOptions) => Promise<string>;
   /**
    * Optional batch unwrap: one entry per input event, preserving order — a Rumor on success or an
    * Error for that wrap's failure. A single bad wrap never fails the batch.
@@ -41,7 +42,7 @@ export type Nip59Crypto = {
 };
 
 export type Nip44Decryptor = {
-  nip44Decrypt: (peer: string, payload: string) => Promise<string>;
+  nip44Decrypt: (peer: string, payload: string, options?: Nip44DecryptOptions) => Promise<string>;
 };
 
 export type GiftWrapTimestamps = {
@@ -103,7 +104,7 @@ type Nip59CryptoInput = {
   getPublicKey: () => Promise<string>;
   signEvent: (unsigned: UnsignedEvent) => Promise<Event>;
   nip44Encrypt?: (peer: string, plaintext: string) => Promise<string>;
-  nip44Decrypt?: (peer: string, payload: string) => Promise<string>;
+  nip44Decrypt?: (peer: string, payload: string, options?: Nip44DecryptOptions) => Promise<string>;
   unwrapGiftWraps?: (events: ReadonlyArray<Event>) => Promise<ReadonlyArray<Rumor | Error>>;
 };
 
@@ -119,7 +120,7 @@ export function requireNip59Crypto(crypto: Nip59CryptoInput): Nip59Crypto {
     getPublicKey: async () => crypto.getPublicKey(),
     signEvent: async (unsigned) => crypto.signEvent(unsigned),
     nip44Encrypt: async (peer, plaintext) => encrypt.call(crypto, peer, plaintext),
-    nip44Decrypt: async (peer, payload) => decrypt.call(crypto, peer, payload),
+    nip44Decrypt: async (peer, payload, options) => decrypt.call(crypto, peer, payload, options),
     ...(batch === undefined
       ? {}
       : {
@@ -129,14 +130,14 @@ export function requireNip59Crypto(crypto: Nip59CryptoInput): Nip59Crypto {
 }
 
 export function requireNip44Decryptor(crypto: {
-  nip44Decrypt?: (peer: string, payload: string) => Promise<string>;
+  nip44Decrypt?: (peer: string, payload: string, options?: Nip44DecryptOptions) => Promise<string>;
 }): Nip44Decryptor {
   const decrypt = crypto.nip44Decrypt;
   if (!decrypt) {
     throw new Nip59Error("NIP-44 is required");
   }
   return {
-    nip44Decrypt: async (peer, payload) => decrypt.call(crypto, peer, payload),
+    nip44Decrypt: async (peer, payload, options) => decrypt.call(crypto, peer, payload, options),
   };
 }
 
@@ -308,8 +309,9 @@ export async function wrap(
 function parseJson(text: string): unknown {
   try {
     return JSON.parse(text);
-  } catch (error) {
-    throw new Nip59Error("invalid JSON", { cause: error });
+  } catch {
+    // no cause: runtimes may embed an excerpt of the decrypted plaintext in the SyntaxError
+    throw new Nip59Error("invalid JSON");
   }
 }
 
@@ -342,9 +344,10 @@ async function decryptLayer(
   crypto: Nip44Decryptor,
   peer: string,
   payload: string,
+  options?: Nip44DecryptOptions,
 ): Promise<string> {
   try {
-    return await crypto.nip44Decrypt(peer, payload);
+    return await crypto.nip44Decrypt(peer, payload, options);
   } catch (error) {
     throw new Nip59Error("failed to decrypt", { cause: error });
   }
@@ -360,11 +363,15 @@ export async function unwrap(
   if (!validateSignedEvent(giftWrap) || !isGiftWrapKind(giftWrap.kind)) {
     throw new Nip59Error("expected gift wrap");
   }
-  if (!verify(giftWrap)) {
+  if ((verify(giftWrap) as unknown) !== true) {
     throw new Nip59Error("gift wrap signature");
   }
 
-  const sealJson = await decryptLayer(decryptor, giftWrap.pubkey, giftWrap.content);
+  // giftWrap.pubkey is a single-use ephemeral key; retaining its conversation key only grows
+  // the signer's secret-material cache with entries that can never recur.
+  const sealJson = await decryptLayer(decryptor, giftWrap.pubkey, giftWrap.content, {
+    cache: false,
+  });
   const sealRaw = parseJson(sealJson);
   if (!validateSignedEvent(sealRaw)) {
     throw new Nip59Error("expected seal");
@@ -378,7 +385,7 @@ export async function unwrap(
       throw new Nip59Error("seal tags must be empty");
     }
   }
-  if (!verify(sealRaw)) {
+  if ((verify(sealRaw) as unknown) !== true) {
     throw new Nip59Error("seal signature");
   }
 

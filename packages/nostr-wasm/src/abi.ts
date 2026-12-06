@@ -1,7 +1,7 @@
 import { CryptoError, randomBytes } from "@qntx/nostr/core";
 
 /**
- * Byte-ABI version 3 surface exported by `nostr_wasm.wasm` (`packages/nostr-wasm/c/nostr_wasm.c`
+ * Byte-ABI version 5 surface exported by `nostr_wasm.wasm` (`packages/nostr-wasm/c/nostr_wasm.c`
  * over the shared `nostr_core.c` in `packages/nostr-native/cpp`). All inputs are caller-written
  * regions of a single scratch buffer; status codes are 0 ok/verified, 1 verification failed, 2
  * invalid input. `nostr_init` must succeed once with a 32-byte seed before the crypto ops run.
@@ -22,9 +22,11 @@ export type CryptoWasmExports = {
   nostr_sign: (id: number, seckey: number, aux: number, outSig: number) => number;
   nostr_public_key: (seckey: number, outPubkey: number) => number;
   nostr_ecdh_x: (seckey: number, pubkeyX: number, out32: number) => number;
+  /** Non-elidable wipe of `len` scratch bytes at `ptr` (ABI v5). */
+  nostr_wipe: (ptr: number, len: number) => void;
 };
 
-export const NOSTR_ABI_VERSION = 4;
+export const NOSTR_ABI_VERSION = 5;
 
 const SEED_LEN = 32;
 
@@ -64,6 +66,7 @@ function asExports(raw: WebAssembly.Exports): CryptoWasmExports {
     nostr_sign: requireFn(raw["nostr_sign"], "nostr_sign"),
     nostr_public_key: requireFn(raw["nostr_public_key"], "nostr_public_key"),
     nostr_ecdh_x: requireFn(raw["nostr_ecdh_x"], "nostr_ecdh_x"),
+    nostr_wipe: requireFn(raw["nostr_wipe"], "nostr_wipe"),
   };
 }
 
@@ -79,6 +82,26 @@ function scratch(exports: CryptoWasmExports, total: number): { ptr: number; view
     throw new CryptoError("wasm scratch allocation failed");
   }
   return { ptr, view: new Uint8Array(exports.memory.buffer, ptr, total) };
+}
+
+/**
+ * Runs `op` inside one scratch reservation of `total` bytes and wipes the WHOLE region in a
+ * `finally` (audit F15): any secret or secret-derived byte the op placed in linear memory — input
+ * copies, in-place outputs, internal spill — is scrubbed even when the op throws. `op` must copy
+ * results out synchronously (see `takeOut`); every wasm call is synchronous, so nothing can observe
+ * the region between the copy and the wipe.
+ */
+function withScratch<T>(
+  exports: CryptoWasmExports,
+  total: number,
+  op: (ptr: number, view: Uint8Array) => T,
+): T {
+  const { ptr, view } = scratch(exports, total);
+  try {
+    return op(ptr, view);
+  } finally {
+    exports.nostr_wipe(ptr, total);
+  }
 }
 
 /** Copies `len` scratch bytes out; the view is re-acquired after the call. */
@@ -142,15 +165,21 @@ export function wasmSign(
   aux: Uint8Array,
 ): Uint8Array {
   const outOffset = ID_LEN + SECKEY_LEN + AUX_LEN;
-  const { ptr, view } = scratch(exports, outOffset + SIG_LEN);
-  view.set(id, 0);
-  view.set(seckey, ID_LEN);
-  view.set(aux, ID_LEN + SECKEY_LEN);
-  const status = exports.nostr_sign(ptr, ptr + ID_LEN, ptr + ID_LEN + SECKEY_LEN, ptr + outOffset);
-  if (status !== 0) {
-    return new Uint8Array(0);
-  }
-  return takeOut(exports, ptr + outOffset, SIG_LEN);
+  return withScratch(exports, outOffset + SIG_LEN, (ptr, view) => {
+    view.set(id, 0);
+    view.set(seckey, ID_LEN);
+    view.set(aux, ID_LEN + SECKEY_LEN);
+    const status = exports.nostr_sign(
+      ptr,
+      ptr + ID_LEN,
+      ptr + ID_LEN + SECKEY_LEN,
+      ptr + outOffset,
+    );
+    if (status !== 0) {
+      return new Uint8Array(0);
+    }
+    return takeOut(exports, ptr + outOffset, SIG_LEN);
+  });
 }
 
 /**
@@ -158,13 +187,14 @@ export function wasmSign(
  * scratch copy of `seckey` before returning.
  */
 export function wasmPublicKey(exports: CryptoWasmExports, seckey: Uint8Array): Uint8Array {
-  const { ptr, view } = scratch(exports, SECKEY_LEN + PUBKEY_LEN);
-  view.set(seckey, 0);
-  const status = exports.nostr_public_key(ptr, ptr + SECKEY_LEN);
-  if (status !== 0) {
-    return new Uint8Array(0);
-  }
-  return takeOut(exports, ptr + SECKEY_LEN, PUBKEY_LEN);
+  return withScratch(exports, SECKEY_LEN + PUBKEY_LEN, (ptr, view) => {
+    view.set(seckey, 0);
+    const status = exports.nostr_public_key(ptr, ptr + SECKEY_LEN);
+    if (status !== 0) {
+      return new Uint8Array(0);
+    }
+    return takeOut(exports, ptr + SECKEY_LEN, PUBKEY_LEN);
+  });
 }
 
 /**
@@ -210,12 +240,13 @@ export function wasmEcdhX(
   publicKeyX: Uint8Array,
 ): Uint8Array {
   const outOffset = SECKEY_LEN + PUBKEY_LEN;
-  const { ptr, view } = scratch(exports, outOffset + 32);
-  view.set(seckey, 0);
-  view.set(publicKeyX, SECKEY_LEN);
-  const status = exports.nostr_ecdh_x(ptr, ptr + SECKEY_LEN, ptr + outOffset);
-  if (status !== 0) {
-    return new Uint8Array(0);
-  }
-  return takeOut(exports, ptr + outOffset, 32);
+  return withScratch(exports, outOffset + 32, (ptr, view) => {
+    view.set(seckey, 0);
+    view.set(publicKeyX, SECKEY_LEN);
+    const status = exports.nostr_ecdh_x(ptr, ptr + SECKEY_LEN, ptr + outOffset);
+    if (status !== 0) {
+      return new Uint8Array(0);
+    }
+    return takeOut(exports, ptr + outOffset, 32);
+  });
 }

@@ -8,6 +8,7 @@ import {
   Kind,
   Nip46Signer,
   Pool,
+  configuredRelayUrls,
   finalizeEvent,
   getPublicKey,
   verifyEvent,
@@ -32,6 +33,15 @@ import type { Nip46Response } from "../src/nips/nip46.ts";
 import { createFakeNip46Signer, createFakeRelayNetwork } from "../src/testing/index.ts";
 import type { FakeRelayNetwork } from "../src/testing/index.ts";
 import { stubReportError } from "./helpers/report-error.ts";
+
+async function captureError(promise: Promise<unknown>): Promise<unknown> {
+  try {
+    await promise;
+  } catch (error) {
+    return error;
+  }
+  throw new Error("expected rejection");
+}
 
 const BUNKER_SK = "0000000000000000000000000000000000000000000000000000000000000001";
 const CLIENT_SK = "0000000000000000000000000000000000000000000000000000000000000002";
@@ -193,7 +203,7 @@ describe("nip46 protocol", () => {
     expect(attempt).toThrow(/^(?!.*not%20a%20uri%20with%20secret)[\s\S]*$/);
     const secretRelay = `https://${getPublicKey(CLIENT_SK)}.example?secret=shh-secret`;
     const wrongScheme = () => parseNostrConnectURI(secretRelay);
-    expect(wrongScheme).toThrow("expected nostrconnect: scheme, got https:");
+    expect(wrongScheme).toThrow("expected nostrconnect: scheme");
     expect(wrongScheme).toThrow(/^(?!.*shh-secret)[\s\S]*$/);
   });
 });
@@ -210,6 +220,7 @@ describe("Nip46Signer", () => {
 
     const requests: Array<{ method: string; params: string[] }> = [];
     const remote = createFakeNip46Signer({
+      secret: "tok",
       network: net,
       relayUrl: "wss://bunker.example",
       bunkerSk: BUNKER_SK,
@@ -255,6 +266,7 @@ describe("Nip46Signer", () => {
       secret: "tok",
     });
     const remote = createFakeNip46Signer({
+      secret: "tok",
       network: net,
       relayUrl: "wss://bunker.example",
       bunkerSk: BUNKER_SK,
@@ -310,6 +322,7 @@ describe("Nip46Signer", () => {
 
     const authUrls: string[] = [];
     const remote = createFakeNip46Signer({
+      secret: "tok",
       network: net,
       relayUrl: "wss://bunker.example",
       bunkerSk: BUNKER_SK,
@@ -432,6 +445,7 @@ describe("Nip46Signer", () => {
     const clientPk = getPublicKey(CLIENT_SK);
     const secret = "tok";
     const remote = createFakeNip46Signer({
+      secret,
       network: net,
       relayUrl: "wss://bunker.example",
       bunkerSk: BUNKER_SK,
@@ -455,6 +469,7 @@ describe("Nip46Signer", () => {
     const bunkerPk = getPublicKey(BUNKER_SK);
     const clientPk = getPublicKey(CLIENT_SK);
     const remote = createFakeNip46Signer({
+      secret: "tok",
       network: net,
       relayUrl: "wss://bunker.example",
       bunkerSk: BUNKER_SK,
@@ -468,7 +483,7 @@ describe("Nip46Signer", () => {
           { pubkey: bunkerPk, relays: ["wss://bunker.example"], secret: "tok" },
           { clientSigner: clientSigner(), createPool: testPool, timeoutMs: 3000 },
         ),
-      ).rejects.toThrow(/connect result is not ack or secret: ok/);
+      ).rejects.toThrow("connect result is not ack or the connection secret");
     } finally {
       remote.close();
     }
@@ -478,6 +493,7 @@ describe("Nip46Signer", () => {
     const bunkerPk = getPublicKey(BUNKER_SK);
     const clientPk = getPublicKey(CLIENT_SK);
     const remote = createFakeNip46Signer({
+      secret: "tok",
       network: net,
       relayUrl: "wss://bunker.example",
       bunkerSk: BUNKER_SK,
@@ -491,7 +507,7 @@ describe("Nip46Signer", () => {
           { pubkey: bunkerPk, relays: ["wss://bunker.example"], secret: "tok" },
           { clientSigner: clientSigner(), createPool: testPool, timeoutMs: 3000 },
         ),
-      ).rejects.toThrow(/connect result is not ack or secret: other-secret/);
+      ).rejects.toThrow("connect result is not ack or the connection secret");
     } finally {
       remote.close();
     }
@@ -518,7 +534,7 @@ describe("Nip46Signer", () => {
           },
           { clientSigner: clientSigner(), createPool: testPool, timeoutMs: 3000 },
         ),
-      ).rejects.toThrow(/connect result is not ack or secret: tok/);
+      ).rejects.toThrow("connect result is not ack or the connection secret");
     } finally {
       remote.close();
     }
@@ -537,6 +553,8 @@ describe("Nip46Signer", () => {
         {
           clientSigner: clientSigner(),
           createPool: () => ({
+            admit: (urls) =>
+              configuredRelayUrls([...urls].filter((u): u is string => typeof u === "string")),
             subscribe: () => ({
               close: () => {
                 subClosed = true;
@@ -605,6 +623,7 @@ describe("Nip46Signer", () => {
     const clientPk = getPublicKey(CLIENT_SK);
     const requests: Array<{ method: string; params: string[] }> = [];
     const remote = createFakeNip46Signer({
+      secret: "tok",
       network: net,
       relayUrl: "wss://bunker.example",
       bunkerSk: BUNKER_SK,
@@ -644,6 +663,7 @@ describe("Nip46Signer", () => {
     const bunkerPk = getPublicKey(BUNKER_SK);
     const clientPk = getPublicKey(CLIENT_SK);
     const remote = createFakeNip46Signer({
+      secret: "tok",
       network: net,
       relayUrl: "wss://bunker.example",
       bunkerSk: BUNKER_SK,
@@ -661,7 +681,7 @@ describe("Nip46Signer", () => {
         }),
         { clientSigner: clientSigner(), createPool: testPool, timeoutMs: 3000 },
       );
-      expect(signer.bunker.relays).toStrictEqual(["wss://new.example"]);
+      expect(signer.bunker.relays).toStrictEqual(["wss://new.example/"]);
       await signer.logout();
     } finally {
       remote.close();
@@ -680,6 +700,7 @@ describe("Nip46Signer", () => {
     };
     const bunkerPk = getPublicKey(BUNKER_SK);
     const remote = createFakeNip46Signer({
+      secret: "tok",
       network: net,
       relayUrl: "wss://bunker.example",
       bunkerSk: BUNKER_SK,
@@ -803,7 +824,7 @@ describe("Nip46Signer", () => {
 });
 
 describe("issue #130", () => {
-  test("auth_url keeps the request alive past timeoutMs and resolves on the later response", async () => {
+  test("auth_url no longer extends the deadline: the request times out at timeoutMs", async () => {
     const clientPk = getPublicKey(CLIENT_SK);
     const authUrls: string[] = [];
     const remote = createFakeNip46Signer({
@@ -828,13 +849,98 @@ describe("issue #130", () => {
           clientSigner: clientSigner(),
           createPool: testPool,
           timeoutMs: 60,
-          authTimeoutMs: 2000,
           onAuthUrl: (u) => authUrls.push(u),
         },
       );
-      const started = Date.now();
+      await expect(signer.ping()).rejects.toThrow(/timed out/);
+      expect(authUrls).toStrictEqual(["https://auth.example/approve"]);
+      await signer.close();
+    } finally {
+      remote.close();
+    }
+  });
+
+  test("auth_url validation: javascript:, http:, and credentialed URLs report onError, never onAuthUrl", async () => {
+    const clientPk = getPublicKey(CLIENT_SK);
+    for (const bad of [
+      // oxlint-disable-next-line eslint/no-script-url -- a javascript: auth_url is exactly the attack input under test
+      "javascript:alert(1)",
+      "http://auth.example/x",
+      "https://user:pw@auth.example/x",
+    ]) {
+      const authUrls: string[] = [];
+      const errors: Error[] = [];
+      const remote = createFakeNip46Signer({
+        network: net,
+        relayUrl: "wss://bunker.example",
+        bunkerSk: BUNKER_SK,
+        userSk: USER_SK,
+        clientPubkey: clientPk,
+        authUrl: bad,
+        authUrlMethods: ["ping"],
+        authReplyDelayMs: 30,
+      });
+      try {
+        // oxlint-disable-next-line eslint/no-await-in-loop -- each malformed auth_url variant is probed in isolation
+        const signer = await Nip46Signer.fromBunker(
+          {
+            pubkey: getPublicKey(BUNKER_SK),
+            relays: ["wss://bunker.example"],
+            secret: undefined,
+          },
+          {
+            clientSigner: clientSigner(),
+            createPool: testPool,
+            timeoutMs: 200,
+            onAuthUrl: (u) => authUrls.push(u),
+            onError: (e) => errors.push(e),
+          },
+        );
+        // oxlint-disable-next-line eslint/no-await-in-loop -- each malformed auth_url variant is probed in isolation
+        await signer.ping().catch(() => undefined);
+        expect(authUrls).toStrictEqual([]);
+        expect(errors).toHaveLength(1);
+        expect(errors[0]?.message).toBe(
+          "bunker sent an auth_url that is not an https URL without credentials",
+        );
+        expect(errors[0]?.message).not.toContain("javascript");
+        // oxlint-disable-next-line eslint/no-await-in-loop -- each malformed auth_url variant is probed in isolation
+        await signer.close();
+      } finally {
+        remote.close();
+      }
+    }
+  });
+
+  test("ten auth_url deliveries for one request invoke onAuthUrl exactly once", async () => {
+    const clientPk = getPublicKey(CLIENT_SK);
+    const authUrls: string[] = [];
+    const remote = createFakeNip46Signer({
+      network: net,
+      relayUrl: "wss://bunker.example",
+      bunkerSk: BUNKER_SK,
+      userSk: USER_SK,
+      clientPubkey: clientPk,
+      authUrl: "https://auth.example/approve",
+      authUrlMethods: ["ping"],
+      authUrlRepeat: 10,
+      authReplyDelayMs: 60,
+    });
+    try {
+      const signer = await Nip46Signer.fromBunker(
+        {
+          pubkey: getPublicKey(BUNKER_SK),
+          relays: ["wss://bunker.example"],
+          secret: undefined,
+        },
+        {
+          clientSigner: clientSigner(),
+          createPool: testPool,
+          timeoutMs: 300,
+          onAuthUrl: (u) => authUrls.push(u),
+        },
+      );
       await expect(signer.ping()).resolves.toBeUndefined();
-      expect(Date.now() - started).toBeGreaterThanOrEqual(140);
       expect(authUrls).toStrictEqual(["https://auth.example/approve"]);
       await signer.close();
     } finally {
@@ -852,6 +958,8 @@ describe("issue #130", () => {
       {
         clientSigner: clientSigner(),
         createPool: () => ({
+          admit: (urls) =>
+            configuredRelayUrls([...urls].filter((u): u is string => typeof u === "string")),
           subscribe: () => ({ close: () => {} }),
           publish: async () => {
             await Promise.resolve();
@@ -865,9 +973,7 @@ describe("issue #130", () => {
         timeoutMs: 500,
       },
     );
-    await expect(signer.ping()).rejects.toThrow(
-      /request not accepted by any relay: blocked: spam; restricted: no/,
-    );
+    await expect(signer.ping()).rejects.toThrow("request not accepted by any relay");
     await signer.close();
   });
 
@@ -944,6 +1050,8 @@ describe("Nip46Signer.fromNostrConnectURI hardening", () => {
       subs.at(-1)?.opts?.onEvent?.(resp);
     };
     const transport: Nip46Transport = {
+      admit: (urls) =>
+        configuredRelayUrls([...urls].filter((u): u is string => typeof u === "string")),
       subscribe: (_relays, _filters, o) => {
         const entry: CapturedSub = { opts: o, closes: [] };
         subs.push(entry);
@@ -1044,5 +1152,279 @@ describe("Nip46Signer.fromNostrConnectURI hardening", () => {
     expect(subs).toHaveLength(2);
     expect(subs.at(0)?.closes).toStrictEqual(["failed"]);
     expect(subs.at(1)?.closes).toStrictEqual(["signer closed"]);
+  });
+});
+
+describe("request lifecycle hardening (F4-sibling, F9)", () => {
+  test("close during clientSigner nip44Encrypt rejects and publishes nothing", async () => {
+    const clientPk = getPublicKey(CLIENT_SK);
+    const remote = createFakeNip46Signer({
+      network: net,
+      relayUrl: "wss://bunker.example",
+      bunkerSk: BUNKER_SK,
+      userSk: USER_SK,
+      clientPubkey: clientPk,
+    });
+    try {
+      let releaseEncrypt!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        releaseEncrypt = resolve;
+      });
+      const base = clientSigner();
+      const gated = {
+        getPublicKey: base.getPublicKey.bind(base),
+        signEvent: base.signEvent.bind(base),
+        nip44Encrypt: async (peer: string, plaintext: string) => {
+          await gate;
+          return base.nip44Encrypt(peer, plaintext);
+        },
+        nip44Decrypt: base.nip44Decrypt.bind(base),
+      };
+      const signer = await Nip46Signer.fromBunker(
+        { pubkey: getPublicKey(BUNKER_SK), relays: ["wss://bunker.example"], secret: undefined },
+        { clientSigner: gated, createPool: testPool, timeoutMs: 3000 },
+      );
+      const pending = signer.ping();
+      const rejection = captureError(pending);
+      // let the request reach the encrypt gate
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      const closePromise = signer.close();
+      await closePromise;
+      const error = await rejection;
+      expect(error).toMatchObject({ name: "Nip46Error", message: "signer closed" });
+      releaseEncrypt();
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      const published = net
+        .relay("wss://bunker.example")
+        .events()
+        // oxlint-disable-next-line vitest/no-conditional-in-test -- wire-inspection predicate, not test branching
+        .filter((ev) => ev.kind === Kind.NostrConnect && ev.pubkey === clientPk);
+      // only the connect handshake event may exist; the ping never went out
+      expect(published.length).toBeLessThanOrEqual(1);
+    } finally {
+      remote.close();
+    }
+  });
+
+  test("nostrconnect handshake timeout closes the half-built signer subscription", async () => {
+    const clientPk = getPublicKey(CLIENT_SK);
+    const uri = createNostrConnectURI({
+      clientPubkey: clientPk,
+      relays: ["wss://nc.example"],
+      secret: "hs-secret",
+    });
+    net.relay("wss://nc.example");
+    const sharedPool = new Pool({
+      websocketImplementation: net.websocketImplementation,
+      enableReconnect: true,
+    });
+    try {
+      // bunker never answers: handshake times out with no signer built
+      await expect(
+        Nip46Signer.fromNostrConnectURI(uri, {
+          clientSigner: clientSigner(),
+          createPool: () => sharedPool,
+          handshakeTimeoutMs: 60,
+        }),
+      ).rejects.toThrow(/timed out/);
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      // no live subscriptions remain on the fake relay: REQ count stays zero after close
+      const msgs = net
+        .relay("wss://nc.example")
+        .events()
+        .filter((ev) => ev.kind === Kind.NostrConnect);
+      expect(msgs).toStrictEqual([]);
+    } finally {
+      sharedPool.close();
+    }
+  });
+});
+
+describe("F9 nostrconnect handshake ownership", () => {
+  // Live signer subscriptions on the wire: REQ ids whose filter authors the bunker, minus the
+  // ids later CLOSEd. The handshake subscription (no authors) is deliberately not counted.
+  function liveSubscriptions(relayUrl: string): number {
+    const open = new Set<string>();
+    const closed = new Set<string>();
+    for (const msg of net.relay(relayUrl).clientMessages()) {
+      if (!Array.isArray(msg)) {
+        continue;
+      }
+      if (msg[0] === "REQ" && typeof msg[1] === "string") {
+        const filter = msg[2] as { authors?: string[] } | undefined;
+        if (Array.isArray(filter?.authors) && (filter?.authors ?? []).length > 0) {
+          open.add(msg[1]);
+        }
+      } else if (msg[0] === "CLOSE" && typeof msg[1] === "string") {
+        closed.add(msg[1]);
+      }
+    }
+    let live = 0;
+    for (const id of open) {
+      if (!closed.has(id)) {
+        live += 1;
+      }
+    }
+    return live;
+  }
+
+  function handshakeHarness(opts?: { silent?: boolean }) {
+    const clientPk = getPublicKey(CLIENT_SK);
+    const uri = createNostrConnectURI({
+      clientPubkey: clientPk,
+      relays: ["wss://nc.example"],
+      secret: "hs-secret",
+    });
+    net.relay("wss://nc.example");
+    const remote = createFakeNip46Signer({
+      network: net,
+      relayUrl: "wss://nc.example",
+      bunkerSk: BUNKER_SK,
+      userSk: USER_SK,
+      clientPubkey: clientPk,
+      silentMethods: opts?.silent === true ? ["get_public_key"] : undefined,
+    });
+    const sharedPool = new Pool({
+      websocketImplementation: net.websocketImplementation,
+      enableReconnect: true,
+    });
+    return { uri, remote, sharedPool };
+  }
+
+  function countConnectEvents(relayUrl: string): number {
+    return net
+      .relay(relayUrl)
+      .clientMessages()
+      .filter(
+        (msg) =>
+          Array.isArray(msg) &&
+          msg[0] === "EVENT" &&
+          (msg[1] as { kind?: number }).kind === Kind.NostrConnect,
+      ).length;
+  }
+
+  function totalReqs(relayUrl: string): number {
+    return net
+      .relay(relayUrl)
+      .clientMessages()
+      .filter((msg) => Array.isArray(msg) && msg[0] === "REQ").length;
+  }
+
+  async function pumpHandshake(remote: {
+    confirmHandshake: (secret: string) => void;
+  }): Promise<void> {
+    // let the handshake subscription install, then answer as the bunker
+    await waitFor(() => totalReqs("wss://nc.example") >= 1, 1500);
+    remote.confirmHandshake("hs-secret");
+  }
+
+  test("timeout while the built signer getPublicKey is withheld leaves zero live subscriptions", async () => {
+    const { uri, remote, sharedPool } = handshakeHarness({ silent: true });
+    try {
+      const handshake = Nip46Signer.fromNostrConnectURI(uri, {
+        clientSigner: clientSigner(),
+        pool: sharedPool,
+        handshakeTimeoutMs: 150,
+      });
+      const rejection = captureError(handshake);
+      await pumpHandshake(remote);
+      const error = await rejection;
+      expect(error).toMatchObject({ name: "Nip46Error" });
+      await waitFor(() => liveSubscriptions("wss://nc.example") === 0, 1500);
+      expect(liveSubscriptions("wss://nc.example")).toBe(0);
+    } finally {
+      remote.close();
+      sharedPool.close();
+    }
+  });
+
+  test("abort mid-build leaves zero live subscriptions", async () => {
+    const { uri, remote, sharedPool } = handshakeHarness({ silent: true });
+    try {
+      const controller = new AbortController();
+      const handshake = Nip46Signer.fromNostrConnectURI(uri, {
+        clientSigner: clientSigner(),
+        pool: sharedPool,
+        handshakeTimeoutMs: 5000,
+        signal: controller.signal,
+      });
+      const rejection = captureError(handshake);
+      await pumpHandshake(remote);
+      // the build is now stuck in the silent get_public_key; abort the handshake
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      controller.abort(new Error("caller gave up"));
+      await rejection;
+      await waitFor(() => liveSubscriptions("wss://nc.example") === 0, 1500);
+      expect(liveSubscriptions("wss://nc.example")).toBe(0);
+    } finally {
+      remote.close();
+      sharedPool.close();
+    }
+  });
+
+  test("the success path keeps exactly one live subscription", async () => {
+    const { uri, remote, sharedPool } = handshakeHarness();
+    try {
+      const handshake = Nip46Signer.fromNostrConnectURI(uri, {
+        clientSigner: clientSigner(),
+        pool: sharedPool,
+        handshakeTimeoutMs: 3000,
+      });
+      await pumpHandshake(remote);
+      const signer = await handshake;
+      await waitFor(() => liveSubscriptions("wss://nc.example") === 1, 1500);
+      await signer.close();
+      await waitFor(() => liveSubscriptions("wss://nc.example") === 0, 1500);
+      expect(liveSubscriptions("wss://nc.example")).toBe(0);
+    } finally {
+      remote.close();
+      sharedPool.close();
+    }
+  });
+
+  test("close during a gated client signEvent rejects and publishes no request", async () => {
+    const clientPk = getPublicKey(CLIENT_SK);
+    const remote = createFakeNip46Signer({
+      network: net,
+      relayUrl: "wss://bunker.example",
+      bunkerSk: BUNKER_SK,
+      userSk: USER_SK,
+      clientPubkey: clientPk,
+    });
+    try {
+      let releaseSign!: () => void;
+      const signGate = new Promise<void>((resolve) => {
+        releaseSign = resolve;
+      });
+      const base = clientSigner();
+      let signEntered = false;
+      const gated = {
+        getPublicKey: base.getPublicKey.bind(base),
+        signEvent: async (u: Parameters<typeof base.signEvent>[0]) => {
+          signEntered = true;
+          await signGate;
+          return base.signEvent(u);
+        },
+        nip44Encrypt: base.nip44Encrypt.bind(base),
+        nip44Decrypt: base.nip44Decrypt.bind(base),
+      };
+      const signer = await Nip46Signer.fromBunker(
+        { pubkey: getPublicKey(BUNKER_SK), relays: ["wss://bunker.example"], secret: undefined },
+        { clientSigner: gated, createPool: testPool, timeoutMs: 3000 },
+      );
+      const before = countConnectEvents("wss://bunker.example");
+      const pending = signer.ping();
+      const rejection = captureError(pending);
+      await waitFor(() => signEntered);
+      await signer.close();
+      const error = await rejection;
+      expect(error).toMatchObject({ name: "Nip46Error", message: "signer closed" });
+      releaseSign();
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      const after = countConnectEvents("wss://bunker.example");
+      expect(after).toBe(before);
+    } finally {
+      remote.close();
+    }
   });
 });

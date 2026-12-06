@@ -1,4 +1,5 @@
 import type { Event, UnsignedEvent } from "../core/event.ts";
+import type { Nip44DecryptOptions } from "../nips/nip44.ts";
 import type { Rumor } from "../nips/nip59.ts";
 
 /**
@@ -15,7 +16,7 @@ export type NostrSigner = {
 
   /** Optional NIP-44 v2. Unsupported signers reject. */
   nip44Encrypt?: (peer: string, plaintext: string) => Promise<string>;
-  nip44Decrypt?: (peer: string, payload: string) => Promise<string>;
+  nip44Decrypt?: (peer: string, payload: string, options?: Nip44DecryptOptions) => Promise<string>;
 
   /**
    * Optional NIP-59 batch unwrap: one entry per input event, preserving order — a Rumor on success,

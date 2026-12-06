@@ -83,9 +83,10 @@ async function deriveKey(
   kdf: Scrypt,
 ): Promise<Uint8Array> {
   assertLogn(logn);
+  const passwordBytes = utf8Encoder.encode(password.normalize("NFKC"));
   let key: Uint8Array;
   try {
-    key = await kdf(utf8Encoder.encode(password.normalize("NFKC")), salt, {
+    key = await kdf(passwordBytes, salt, {
       N: 2 ** logn,
       r: SCRYPT_R,
       p: SCRYPT_P,
@@ -95,6 +96,8 @@ async function deriveKey(
     throw new Nip49Error("scrypt failed", {
       cause: error,
     });
+  } finally {
+    passwordBytes.fill(0);
   }
   if (key.length !== 32) {
     throw new Nip49Error(`scrypt returned ${key.length} bytes, expected 32`);
@@ -109,21 +112,31 @@ export async function encrypt(
   opts?: Nip49EncryptOptions,
 ): Promise<Ncryptsec> {
   assertSecretKeyBytes(secretKey);
+  const ksb = opts?.ksb ?? 0x02;
+  // Runtime validation mirrors decrypt(): the byte is embedded unencrypted, and a value outside
+  // the three defined ones makes the payload undecryptable by conforming implementations.
+  if (ksb !== 0x00 && ksb !== 0x01 && ksb !== 0x02) {
+    throw new Nip49Error(`invalid key security byte ${String(ksb)}, expected 0x00, 0x01, or 0x02`);
+  }
   const logn = opts?.logn ?? 16;
   const salt = randomBytes(SALT_LEN);
   const key = await deriveKey(password, salt, logn, opts?.scrypt ?? nobleScrypt);
-  const nonce = randomBytes(NONCE_LEN);
-  const aad = Uint8Array.from([opts?.ksb ?? 0x02]);
-  const ciphertext = xchacha20poly1305(key, nonce, aad).encrypt(secretKey);
-  const bytes = concatBytes(
-    Uint8Array.from([VERSION]),
-    Uint8Array.from([logn]),
-    salt,
-    nonce,
-    aad,
-    ciphertext,
-  );
-  return encodeBytes("ncryptsec", bytes);
+  try {
+    const nonce = randomBytes(NONCE_LEN);
+    const aad = Uint8Array.from([ksb]);
+    const ciphertext = xchacha20poly1305(key, nonce, aad).encrypt(secretKey);
+    const bytes = concatBytes(
+      Uint8Array.from([VERSION]),
+      Uint8Array.from([logn]),
+      salt,
+      nonce,
+      aad,
+      ciphertext,
+    );
+    return encodeBytes("ncryptsec", bytes);
+  } finally {
+    key.fill(0);
+  }
 }
 
 /** Decrypt an `ncryptsec` bech32 string to a 32-byte secret key. */
@@ -142,13 +155,12 @@ export async function decrypt(
     const decoded = bech32.decode(ncryptsec, Bech32MaxSize);
     ({ prefix } = decoded);
     b = new Uint8Array(bech32.fromWords(decoded.words));
-  } catch (error) {
-    throw new Nip49Error("invalid ncryptsec", {
-      cause: error,
-    });
+  } catch {
+    // No cause: the scure bech32 error quotes the ncryptsec input.
+    throw new Nip49Error("invalid ncryptsec");
   }
   if (prefix !== "ncryptsec") {
-    throw new Nip49Error(`invalid prefix ${prefix}, expected 'ncryptsec'`);
+    throw new Nip49Error("invalid ncryptsec prefix");
   }
   if (b.length !== PAYLOAD_LEN) {
     throw new Nip49Error("invalid ncryptsec length");

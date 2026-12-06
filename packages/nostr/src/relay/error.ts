@@ -1,12 +1,29 @@
 import { NostrError } from "../core/error.ts";
 
+/**
+ * The URL as it may appear in an error message: credentials stripped (`wss://user:pass@host` is a
+ * valid way to configure a relay, and the password must never leak into logs). Returns undefined
+ * when the URL does not parse — the message then omits it entirely.
+ */
+function displayUrl(url: string): string | undefined {
+  try {
+    const parsed = new URL(url);
+    parsed.username = "";
+    parsed.password = "";
+    return parsed.href;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Base class for relay errors; carries the relay URL when known. */
 export class RelayError extends NostrError {
   override name = "RelayError";
   readonly url: string | undefined;
 
   constructor(message: string, url?: string, options?: ErrorOptions) {
-    super(url !== undefined && url !== "" ? `${message} (${url})` : message, options);
+    const display = url !== undefined && url !== "" ? displayUrl(url) : undefined;
+    super(display === undefined ? message : `${message} (${display})`, options);
     this.url = url;
   }
 }

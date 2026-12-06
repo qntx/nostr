@@ -6,9 +6,12 @@
 import { NostrError } from "../core/error.ts";
 import type { Mutable } from "../core/util.ts";
 import { isHex32, isRecord, lowerAscii, trimAscii } from "../core/util.ts";
-import { fetchManual, requireGlobalFetch } from "./http.ts";
+import { httpRequest, requireGlobalFetch } from "./http.ts";
 import type { ManualFetch } from "./http.ts";
 import type { ProfilePointer } from "./nip19.ts";
+
+export { HTTP_TIMEOUT_MS, HttpError, MAX_JSON_BYTES, MAX_SERVER_TEXT_CHARS } from "./http.ts";
+export type { HttpErrorCode } from "./http.ts";
 
 /** Root local-part (`_@domain` rendered as just the domain). */
 export const NIP05_ROOT_LOCAL = "_";
@@ -76,7 +79,7 @@ export function parseNip05(input: string): Nip05Address {
   const match = NIP05_REGEX.exec(trimAscii(input));
   const domain = match?.at(2);
   if (match === null || domain === undefined || domain === "") {
-    throw new Nip05Error(`invalid NIP-05 identifier: ${input}`);
+    throw new Nip05Error("invalid NIP-05 identifier");
   }
   const localRaw = match.at(1) ?? NIP05_ROOT_LOCAL;
   return { local: lowerAscii(localRaw), domain: lowerAscii(domain) };
@@ -131,29 +134,29 @@ export function parseNip05Document(json: unknown): Nip05Document {
     throw new Nip05Error("NIP-05 document missing names map");
   }
 
-  const names: Record<string, string> = {};
-  for (const [k, v] of Object.entries(raw["names"])) {
-    if (typeof v !== "string" || !isHex32(v)) {
-      continue;
-    }
-    if (/^[a-z0-9._-]+$/.test(k)) {
-      names[k] = v;
-    }
-  }
+  // Object.fromEntries writes own data keys even for "__proto__" — a plain
+  // `names[k] = v` assignment would write onto the prototype chain instead.
+  const names: Record<string, string> = Object.fromEntries(
+    Object.entries(raw["names"]).filter(
+      (e): e is [string, string] =>
+        /^[a-z0-9._-]+$/.test(e[0]) && typeof e[1] === "string" && isHex32(e[1]),
+    ),
+  );
 
   const rawRelays = raw["relays"];
   let relays: Record<string, string[]> | undefined;
   if (isRecord(rawRelays)) {
-    relays = {};
+    const entries: Array<[string, string[]]> = [];
     for (const [pk, list] of Object.entries(rawRelays)) {
       if (!isHex32(pk)) {
         continue;
       }
       const urls = stringUrls(list);
       if (urls !== undefined && urls.length > 0) {
-        relays[pk] = urls;
+        entries.push([pk, urls]);
       }
     }
+    relays = Object.fromEntries(entries);
   }
 
   const doc: Mutable<Nip05Document> = { names };
@@ -172,12 +175,23 @@ export function lookupFromDocument(
   doc: Nip05Document,
   address: Nip05Address,
 ): ProfilePointer | undefined {
-  const pubkey = doc.names[address.local];
-  if (pubkey === undefined) {
+  // Own-property lookups: names like "constructor" or "__proto__" must never
+  // resolve through the prototype chain.
+  if (!Object.hasOwn(doc.names, address.local)) {
     return undefined;
   }
-  const relays = doc.relays?.[pubkey];
-  return relays !== undefined && relays.length > 0 ? { pubkey, relays: [...relays] } : { pubkey };
+  const pubkey = doc.names[address.local];
+  if (typeof pubkey !== "string" || !isHex32(pubkey)) {
+    return undefined;
+  }
+  const relays =
+    doc.relays !== undefined && Object.hasOwn(doc.relays, pubkey) ? doc.relays[pubkey] : undefined;
+  return relays !== undefined &&
+    Array.isArray(relays) &&
+    relays.length > 0 &&
+    relays.every((u) => typeof u === "string")
+    ? { pubkey, relays: [...relays] }
+    : { pubkey };
 }
 
 /**
@@ -187,7 +201,7 @@ export function lookupFromDocument(
  */
 export async function queryNip05Document(
   identifier: string,
-  opts?: { fetch?: Nip05Fetch; signal?: AbortSignal },
+  opts?: { fetch?: Nip05Fetch; signal?: AbortSignal; timeoutMs?: number | undefined },
 ): Promise<{ address: Nip05Address; doc: Nip05Document } | undefined> {
   let address: Nip05Address;
   try {
@@ -202,17 +216,19 @@ export async function queryNip05Document(
     requireGlobalFetch(() => new Nip05Error("no fetch implementation available; pass opts.fetch"));
 
   try {
-    const res = await fetchManual(fetchImpl, url, { signal: opts?.signal }, (err) =>
-      err instanceof Error ? err : new Error("NIP-05 request failed"),
+    const res = await httpRequest(
+      fetchImpl,
+      url,
+      { signal: opts?.signal, timeoutMs: opts?.timeoutMs },
+      "json",
     );
     // Redirects and errors must not be trusted (NIP-05 security).
-    if (res.status !== 200) {
+    if (res.status !== 200 || res.data === undefined) {
       return undefined;
     }
-    const json = await res.json();
-    return { address, doc: parseNip05Document(json) };
+    return { address, doc: parseNip05Document(res.data) };
   } catch (error) {
-    if (error instanceof Error && error.name === "AbortError") {
+    if (opts?.signal?.aborted === true) {
       throw error;
     }
     return undefined;
@@ -226,7 +242,7 @@ export async function queryNip05Document(
  */
 export async function queryProfile(
   identifier: string,
-  opts?: { fetch?: Nip05Fetch; signal?: AbortSignal },
+  opts?: { fetch?: Nip05Fetch; signal?: AbortSignal; timeoutMs?: number | undefined },
 ): Promise<ProfilePointer | undefined> {
   const fetched = await queryNip05Document(identifier, opts);
   if (fetched === undefined) {
@@ -239,7 +255,7 @@ export async function queryProfile(
 export async function verifyNip05(
   pubkey: string,
   identifier: string,
-  opts?: { fetch?: Nip05Fetch; signal?: AbortSignal },
+  opts?: { fetch?: Nip05Fetch; signal?: AbortSignal; timeoutMs?: number | undefined },
 ): Promise<boolean> {
   if (!isHex32(pubkey.toLowerCase())) {
     return false;

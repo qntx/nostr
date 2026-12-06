@@ -3,6 +3,7 @@ import type { Event, EventTemplate, UnsignedEvent } from "../core/event.ts";
 import { signedMatchesUnsigned, validateSignedEvent } from "../core/event.ts";
 import { assertHex32 } from "../core/util.ts";
 import { verifyEvent } from "../core/verifier.ts";
+import type { Nip44DecryptOptions } from "../nips/nip44.ts";
 import type { NostrSigner } from "./types.ts";
 
 /**
@@ -122,7 +123,14 @@ export class Nip07Signer implements NostrSigner {
     return nip44.encrypt(peer, plaintext);
   }
 
-  async nip44Decrypt(peer: string, payload: string): Promise<string> {
+  // The cache hint is accepted for interface conformance and intentionally not forwarded: the
+  // extension owns its own key material policy, and NIP-07 defines no third argument.
+  async nip44Decrypt(
+    peer: string,
+    payload: string,
+    options?: Nip44DecryptOptions,
+  ): Promise<string> {
+    void options;
     const { nip44 } = this.#resolve();
     if (!nip44?.decrypt) {
       throw new CryptoError("NIP-07 provider does not support nip44.decrypt");

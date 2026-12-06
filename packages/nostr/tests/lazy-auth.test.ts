@@ -3,6 +3,7 @@ import { describe, expect, test } from "vite-plus/test";
 import { Client, EventBuilder, Keys, KeysSigner, Pool, finalizeEvent } from "../src/index.ts";
 import type { NostrSigner, UnsignedEvent } from "../src/index.ts";
 import { createFakeRelayNetwork } from "../src/testing/index.ts";
+import { MockWebSocket, MockWebSocketCtor } from "./helpers/mock-ws.ts";
 
 const SK = "d217c1ff2f8a65c3e3a1740db3b9f58b8c848bb45e26d00ed4714e4a0f4ceecf";
 const GATED = "wss://gated.example";
@@ -230,6 +231,67 @@ describe("lazy NIP-42 AUTH", () => {
       await client.shutdown();
     } finally {
       net.close();
+    }
+  });
+
+  test("default Client under an AUTH challenge flood obeys the per-connection budget", async () => {
+    MockWebSocket.reset();
+    const keys = Keys.fromSecretKey(SK);
+    const inner = new KeysSigner(keys);
+    let authSigns = 0;
+    const counting: NostrSigner = {
+      getPublicKey: async () => inner.getPublicKey(),
+      signEvent: async (unsigned) => {
+        authSigns += Number(unsigned.kind === 22242);
+        return inner.signEvent(unsigned);
+      },
+    };
+    const client = new Client({
+      signer: counting,
+      relays: ["wss://gated.example"],
+      websocketImplementation: MockWebSocketCtor,
+    });
+    try {
+      await client.connect();
+      const ws = MockWebSocket.last();
+      const authFrames = (): unknown[][] =>
+        ws.sent.map((raw) => JSON.parse(raw) as unknown[]).filter((m) => m[0] === "AUTH");
+
+      for (let i = 0; i < 500; i += 1) {
+        ws.receive(JSON.stringify(["AUTH", `ch${i}`]));
+      }
+      await sleep(30);
+      // One signature in flight; every concurrent challenge coalesces onto one follow-up.
+      expect(authSigns).toBe(1);
+
+      await waitUntil(() => authFrames().length === 1);
+      ws.receive(JSON.stringify(["OK", (authFrames()[0]![1] as { id: string }).id, true, ""]));
+      await waitUntil(() => authSigns === 2);
+      await waitUntil(() => authFrames().length === 2);
+      ws.receive(JSON.stringify(["OK", (authFrames()[1]![1] as { id: string }).id, true, ""]));
+      await sleep(20);
+      expect(authSigns).toBe(2);
+
+      // Sequential rotation keeps costing one signature per round until the budget
+      // of 8 is spent; later challenges are ignored on this connection.
+      for (let round = 0; round < 10; round += 1) {
+        ws.receive(JSON.stringify(["AUTH", `rc${round}`]));
+        const sent = authFrames().length;
+        try {
+          // oxlint-disable-next-line eslint/no-await-in-loop -- rounds are sequential by design
+          await waitUntil(() => authFrames().length > sent, 200);
+          ws.receive(
+            JSON.stringify(["OK", (authFrames().at(-1)![1] as { id: string }).id, true, ""]),
+          );
+          // oxlint-disable-next-line eslint/no-await-in-loop -- rounds are sequential by design
+          await sleep(10);
+        } catch {
+          // budget exhausted: no more AUTH frames
+        }
+      }
+      expect(authSigns).toBe(8);
+    } finally {
+      await client.shutdown();
     }
   });
 

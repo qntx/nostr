@@ -72,7 +72,7 @@ describe("event loader nsec/npub", () => {
     const nsec = nsecEncode(keys.secretKey.bytes);
     expect(nsec.startsWith("nsec1")).toBe(true);
     const loaders = createLoaders({
-      pool: new Pool(),
+      dialer: new Pool(),
       relays: [],
       index: new ReactiveEventStore(),
     });
@@ -88,7 +88,7 @@ describe("event loader nsec/npub", () => {
     const npub = npubEncode(keys.publicKey);
     expect(npub.startsWith("npub1")).toBe(true);
     const loaders = createLoaders({
-      pool: new Pool(),
+      dialer: new Pool(),
       relays: [],
       index: new ReactiveEventStore(),
     });
@@ -104,7 +104,7 @@ describe("OutboxFeed closed", () => {
   test("start after close throws OutboxError via sync assertOpen", async () => {
     const keys = Keys.fromSecretKey(SK);
     const feed = new OutboxFeed({
-      pool: new Pool({ websocketImplementation: MockWebSocketCtor }),
+      dialer: new Pool({ websocketImplementation: MockWebSocketCtor }),
       gossip: new Gossip(),
       storage: new MemoryEventStore(),
       discoveryRelays: ["wss://discovery.example"],
@@ -411,5 +411,32 @@ describe("NoSignerError", () => {
     } finally {
       MockWebSocket.reset();
     }
+  });
+});
+
+describe("RelayError credentials scrubbing (item-12)", () => {
+  test("a relay URL with userinfo never leaks credentials into the message", async () => {
+    const { RelayConnectionError } = await import("../src/relay/error.ts");
+    const error = new RelayConnectionError("connection failed", "wss://alice:s3cret@relay.example");
+    expect(error.message).toContain("relay.example");
+    expect(error.message).not.toContain("alice");
+    expect(error.message).not.toContain("s3cret");
+    expect(String(error)).not.toContain("alice");
+    expect(String(error)).not.toContain("s3cret");
+    // the url property keeps the verbatim configured URL for programmatic use
+    expect(error.url).toBe("wss://alice:s3cret@relay.example");
+  });
+
+  test("an unparseable URL is omitted from the message entirely", async () => {
+    const { RelayConnectionError } = await import("../src/relay/error.ts");
+    const error = new RelayConnectionError("connection failed", "not a url %%%");
+    expect(error.message).toBe("connection failed");
+    expect(error.url).toBe("not a url %%%");
+  });
+
+  test("a clean URL still appears in the message", async () => {
+    const { RelayConnectionError } = await import("../src/relay/error.ts");
+    const error = new RelayConnectionError("connection failed", "wss://relay.example");
+    expect(error.message).toContain("wss://relay.example/");
   });
 });

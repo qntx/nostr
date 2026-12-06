@@ -1,3 +1,4 @@
+/* oxlint-disable vitest/no-conditional-in-test -- fake-fetch adapters compose headers, routes and abort timing with boolean logic rather than test branching */
 import { base64, base64urlnopad } from "@scure/base";
 import { describe, expect, test, vi } from "vite-plus/test";
 
@@ -27,6 +28,7 @@ import {
   verifyBlob,
 } from "../src/nips/blossom.ts";
 import type { BlobDescriptor, BlossomFetch } from "../src/nips/blossom.ts";
+import { HttpError } from "../src/nips/http.ts";
 
 const HASH = "b1674191a88ec5cdd733e4240a81803105dc412d6c6708d53ab94fc248f4f553";
 const ABC_SHA256 = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
@@ -369,7 +371,7 @@ describe("http", () => {
     expect(seen).toBe("https://cdn.example.com/v1/upload");
   });
 
-  test("upload network TypeError is BlossomError; AbortError propagates", async () => {
+  test("upload network TypeError is HttpError network; AbortError propagates", async () => {
     const file = new Blob(["abc"]);
     const auth = await createUploadAuth(async (t) => {
       await Promise.resolve();
@@ -383,9 +385,10 @@ describe("http", () => {
     const error = await captureError(
       upload("https://cdn.example.com", file, auth, { fetch: fetchNet }),
     );
-    expect(error).toBeInstanceOf(BlossomError);
-    expect((error as BlossomError).cause).toBe(net);
-    expect(error).not.toBe(net);
+    expect(error).toBeInstanceOf(HttpError);
+    expect((error as HttpError).code).toBe("network");
+    expect((error as HttpError).message).toBe("HTTP request failed");
+    expect((error as HttpError).cause).toBeUndefined();
 
     const aborted = abortError();
     const fetchAbort: BlossomFetch = async () => {
@@ -419,7 +422,7 @@ describe("http", () => {
     ).rejects.toThrow(/sha256 mismatch/);
   });
 
-  test("non-OK with an empty x-reason falls back to the status message", async () => {
+  test("non-OK is HttpError bad-status; empty x-reason yields no serverText", async () => {
     const file = new Blob(["abc"]);
     const auth = await createUploadAuth(async (t) => {
       await Promise.resolve();
@@ -429,9 +432,33 @@ describe("http", () => {
       await Promise.resolve();
       return new Response("err", { status: 500, headers: { "x-reason": "   " } });
     };
-    await expect(
+    const error = await captureError(
       upload("https://cdn.example.com", file, auth, { fetch: fetchImpl }),
-    ).rejects.toThrow("blossom PUT https://cdn.example.com/upload failed (500)");
+    );
+    expect(error).toBeInstanceOf(HttpError);
+    expect((error as HttpError).code).toBe("bad-status");
+    expect((error as HttpError).message).toBe("HTTP status 500");
+    expect((error as HttpError).serverText).toBeUndefined();
+  });
+
+  test("non-OK x-reason is capped serverText, never the message", async () => {
+    const file = new Blob(["abc"]);
+    const auth = await createUploadAuth(async (t) => {
+      await Promise.resolve();
+      return signAuth(t);
+    }, file);
+    const reason = `secret ${"x".repeat(300)}`;
+    const fetchImpl: BlossomFetch = async () => {
+      await Promise.resolve();
+      return new Response("err", { status: 500, headers: { "x-reason": reason } });
+    };
+    const error = await captureError(
+      upload("https://cdn.example.com", file, auth, { fetch: fetchImpl }),
+    );
+    expect((error as HttpError).code).toBe("bad-status");
+    expect((error as HttpError).message).toBe("HTTP status 500");
+    expect((error as HttpError).message).not.toContain("secret");
+    expect((error as HttpError).serverText?.length).toBe(256);
   });
 
   test("listBlobs rejects non-integer size", async () => {
@@ -490,7 +517,7 @@ describe("http", () => {
       // oxlint-disable-next-line eslint/no-await-in-loop -- each status is probed in turn
       await expect(
         checkUpload("https://cdn.example.com", file, auth, { fetch: fetchImpl }),
-      ).rejects.toMatchObject({ name: "BlossomError", status });
+      ).rejects.toMatchObject({ name: "HttpError", code: "bad-status", status });
     }
   });
 
@@ -630,7 +657,7 @@ describe("blobExists", () => {
     };
     await expect(
       blobExists("https://cdn.example.com", ABC_SHA256, { fetch: fetchImpl }),
-    ).rejects.toMatchObject({ name: "BlossomError", status: 500 });
+    ).rejects.toMatchObject({ name: "HttpError", code: "bad-status", status: 500 });
   });
 
   test("HEAD 405 throws and does not retry GET", async () => {
@@ -642,7 +669,7 @@ describe("blobExists", () => {
     };
     await expect(
       blobExists("https://cdn.example.com", ABC_SHA256, { fetch: fetchImpl }),
-    ).rejects.toThrow(BlossomError);
+    ).rejects.toThrow(HttpError);
     expect(seenInits.map((i) => i?.method)).toStrictEqual(["HEAD"]);
   });
 
@@ -653,16 +680,16 @@ describe("blobExists", () => {
     };
     await expect(
       blobExists("https://cdn.example.com", ABC_SHA256, { fetch: fetchImpl }),
-    ).rejects.toThrow(BlossomError);
+    ).rejects.toThrow(HttpError);
   });
 
-  test("network error throws BlossomError; AbortError propagates", async () => {
+  test("network error throws HttpError; AbortError propagates", async () => {
     const net: BlossomFetch = async () => {
       await Promise.resolve();
       throw new TypeError("fetch failed");
     };
     await expect(blobExists("https://cdn.example.com", ABC_SHA256, { fetch: net })).rejects.toThrow(
-      BlossomError,
+      HttpError,
     );
 
     const aborted = abortError();
@@ -711,16 +738,16 @@ describe("getBlob", () => {
     };
     await expect(
       getBlob("https://cdn.example.com", ABC_SHA256, { fetch: fetchImpl }),
-    ).rejects.toThrow(BlossomError);
+    ).rejects.toThrow(HttpError);
   });
 
-  test("network error throws BlossomError; AbortError propagates", async () => {
+  test("network error throws HttpError; AbortError propagates", async () => {
     const net: BlossomFetch = async () => {
       await Promise.resolve();
       throw new TypeError("fetch failed");
     };
     await expect(getBlob("https://cdn.example.com", ABC_SHA256, { fetch: net })).rejects.toThrow(
-      BlossomError,
+      HttpError,
     );
     const aborted = abortError();
     const abortFetch: BlossomFetch = async () => {
@@ -892,32 +919,45 @@ describe("healBlobUrl", () => {
     ).resolves.toBe(`https://cdn.example.com/v1/${HASH}.png`);
   });
 
-  test("AbortError on original HEAD propagates and does not probe servers", async () => {
-    const aborted = abortError();
+  test("caller abort during the original HEAD propagates and does not probe servers", async () => {
+    const controller = new AbortController();
+    const reason = new Error("caller gone");
     const seen: string[] = [];
     const fetchImpl: BlossomFetch = async (input) => {
       await Promise.resolve();
       seen.push(input);
-      throw aborted;
+      controller.abort(reason);
+      return new Promise(() => undefined) as never;
     };
     await expect(
-      healBlobUrl(originalPng, ["https://server.example"], { fetch: fetchImpl }),
-    ).rejects.toBe(aborted);
+      healBlobUrl(originalPng, ["https://server.example"], {
+        fetch: fetchImpl,
+        signal: controller.signal,
+      }),
+    ).rejects.toBe(reason);
     expect(seen).toStrictEqual([originalPng]);
   });
 
-  test("AbortError on a candidate HEAD aborts remaining servers", async () => {
-    const aborted = abortError();
+  test("caller abort on a candidate HEAD aborts remaining servers", async () => {
+    const controller = new AbortController();
+    const reason = new Error("caller gone");
     const seen: string[] = [];
     const fetchImpl: BlossomFetch = async (input) => {
       await Promise.resolve();
       const url = input;
       seen.push(url);
-      return pickResponse({ [originalPng]: new Response(null, { status: 404 }) }, url, aborted);
+      if (url !== originalPng) {
+        controller.abort(reason);
+        return new Promise(() => undefined) as never;
+      }
+      return new Response(null, { status: 404 });
     };
     await expect(
-      healBlobUrl(originalPng, ["https://a.example", "https://b.example"], { fetch: fetchImpl }),
-    ).rejects.toBe(aborted);
+      healBlobUrl(originalPng, ["https://a.example", "https://b.example"], {
+        fetch: fetchImpl,
+        signal: controller.signal,
+      }),
+    ).rejects.toBe(reason);
     expect(seen).toStrictEqual([originalPng, `https://a.example/${HASH}.png`]);
   });
 });
@@ -1035,11 +1075,15 @@ describe("uploadToServers", () => {
     expect(result.server).toBe("https://b.example");
     expect(result.failures).toHaveLength(1);
     expect(result.failures[0]?.server).toBe("https://a.example");
-    expect(result.failures[0]?.error).toMatchObject({ name: "BlossomError", status: 500 });
+    expect(result.failures[0]?.error).toMatchObject({
+      name: "HttpError",
+      code: "bad-status",
+      status: 500,
+    });
     expect(seen).toStrictEqual(["https://a.example/upload", "https://b.example/upload"]);
   });
 
-  test("all fail throws BlossomUploadError with every failure and the last status", async () => {
+  test("all fail throws BlossomUploadError with every failure", async () => {
     const file = new Blob(["abc"]);
     const auth = await createUploadAuth(async (t) => {
       await Promise.resolve();
@@ -1059,13 +1103,16 @@ describe("uploadToServers", () => {
     );
     expect(error).toBeInstanceOf(BlossomUploadError);
     const uploadError = error as BlossomUploadError;
-    expect(uploadError).toMatchObject({ name: "BlossomUploadError", status: 503 });
+    expect(uploadError).toMatchObject({ name: "BlossomUploadError" });
+    expect(uploadError.message).toBe("blossom upload failed on every server");
     expect(uploadError.failures.map((f) => f.server)).toStrictEqual([
       "https://a.example",
       "https://b.example",
     ]);
-    expect(uploadError.failures.map((f) => f.error.status)).toStrictEqual([500, 503]);
-    expect(uploadError.failures.every((f) => f.error instanceof BlossomError)).toBe(true);
+    expect(
+      uploadError.failures.map((f) => (f.error instanceof HttpError ? f.error.status : undefined)),
+    ).toStrictEqual([500, 503]);
+    expect(uploadError.failures.every((f) => f.error instanceof HttpError)).toBe(true);
   });
 
   test("preflight below the threshold skips the HEAD", async () => {
@@ -1171,45 +1218,207 @@ describe("uploadToServers", () => {
     expect(file.reads).toBe(1);
   });
 
-  test("AbortError aborts the loop", async () => {
+  test("caller abort stops the server loop", async () => {
     const file = new Blob(["abc"]);
     const auth = await createUploadAuth(async (t) => {
       await Promise.resolve();
       return signAuth(t);
     }, file);
-    const aborted = abortError();
+    const controller = new AbortController();
+    const reason = new Error("caller gone");
     const seen: string[] = [];
     const fetchImpl: BlossomFetch = async (input) => {
       await Promise.resolve();
       seen.push(input);
-      throw aborted;
+      controller.abort(reason);
+      return new Promise(() => undefined) as never;
     };
     await expect(
-      uploadToServers(["https://a.example", "https://b.example"], file, auth, { fetch: fetchImpl }),
-    ).rejects.toBe(aborted);
+      uploadToServers(["https://a.example", "https://b.example"], file, auth, {
+        fetch: fetchImpl,
+        signal: controller.signal,
+      }),
+    ).rejects.toBe(reason);
     expect(seen).toStrictEqual(["https://a.example/upload"]);
   });
 
-  test("AbortError inside a preflight rethrows", async () => {
+  test("caller abort inside a preflight rethrows and skips remaining servers", async () => {
     const file = new Blob(["abc"]);
     const auth = signAuth(createAuthTemplate("upload", { sha256: ABC_SHA256 }));
-    const aborted = abortError();
+    const controller = new AbortController();
+    const reason = new Error("caller gone");
     const calls: FetchCall[] = [];
-    const fetchImpl = routedFetch(calls, {
-      "HEAD https://a.example/upload": new Response(null, { status: 200 }),
-      "PUT https://a.example/upload": jsonResponse({}, 500),
-      "HEAD https://b.example/upload": aborted,
-    });
+    const fetchImpl: BlossomFetch = async (input, init) => {
+      await Promise.resolve();
+      calls.push({ input, method: init?.method });
+      if (input === "https://b.example/upload") {
+        controller.abort(reason);
+        return new Promise(() => undefined) as never;
+      }
+      if (init?.method === "HEAD") {
+        return new Response(null, { status: 200 });
+      }
+      return jsonResponse({}, 500);
+    };
     await expect(
       uploadToServers(["https://a.example", "https://b.example", "https://c.example"], file, auth, {
         fetch: fetchImpl,
         preflight: { minBytes: 1 },
+        signal: controller.signal,
       }),
-    ).rejects.toBe(aborted);
+    ).rejects.toBe(reason);
     expect(calls).toStrictEqual([
       { input: "https://a.example/upload", method: "HEAD" },
       { input: "https://a.example/upload", method: "PUT" },
       { input: "https://b.example/upload", method: "HEAD" },
     ]);
+  });
+});
+
+describe("getBlob hardening", () => {
+  test("a hanging fetch rejects HttpError timeout at the deadline", async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchImpl: BlossomFetch = async () => new Promise(() => undefined);
+      const promise = getBlob("https://cdn.example.com", ABC_SHA256, { fetch: fetchImpl });
+      const error = captureError(promise);
+      await vi.advanceTimersByTimeAsync(10_000);
+      const reason = await error;
+      expect(reason).toBeInstanceOf(HttpError);
+      expect((reason as HttpError).code).toBe("timeout");
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("content-length over the blob cap is too-large before the body is touched", async () => {
+    let arrayBufferCalled = false;
+    const fetchImpl: BlossomFetch = async () => {
+      await Promise.resolve();
+      return {
+        ok: true,
+        status: 200,
+        headers: {
+          get: (name: string) => (name.toLowerCase() === "content-length" ? "20971520" : null),
+        },
+        arrayBuffer: async () => {
+          await Promise.resolve();
+          arrayBufferCalled = true;
+          return new ArrayBuffer(0);
+        },
+      };
+    };
+    const error = await captureError(
+      getBlob("https://cdn.example.com", ABC_SHA256, { fetch: fetchImpl }),
+    );
+    expect((error as HttpError).code).toBe("too-large");
+    expect(arrayBufferCalled).toBe(false);
+  });
+
+  test("per-call maxBytes overrides the blob default", async () => {
+    const body = new Uint8Array([0x61, 0x62, 0x63]);
+    const fetchImpl: BlossomFetch = async () => {
+      await Promise.resolve();
+      return new Response(body, { status: 200 });
+    };
+    const error = await captureError(
+      getBlob("https://cdn.example.com", ABC_SHA256, { fetch: fetchImpl, maxBytes: 2 }),
+    );
+    expect((error as HttpError).code).toBe("too-large");
+    await expect(
+      getBlob("https://cdn.example.com", ABC_SHA256, { fetch: fetchImpl, maxBytes: 3 }),
+    ).resolves.toStrictEqual(body);
+  });
+});
+
+describe("I5 descriptor acceptance", () => {
+  const file = new Blob(["abc"]);
+
+  async function uploadWith(desc: unknown, server = "https://cdn.example.com"): Promise<unknown> {
+    const auth = await createUploadAuth(async (t) => {
+      await Promise.resolve();
+      return signAuth(t);
+    }, file);
+    const fetchImpl: BlossomFetch = async () => {
+      await Promise.resolve();
+      return jsonResponse(desc);
+    };
+    return captureError(upload(server, file, auth, { fetch: fetchImpl }));
+  }
+
+  test("https server descriptor with http URL is rejected", async () => {
+    const error = await uploadWith({
+      url: `http://cdn.example.com/${ABC_SHA256}`,
+      sha256: ABC_SHA256,
+      size: 3,
+    });
+    expect(error).toBeInstanceOf(BlossomError);
+    expect((error as BlossomError).message).toBe("blob descriptor url rejected");
+    expect((error as BlossomError).message).not.toContain("http://");
+  });
+
+  test("a URL path without the hash is rejected", async () => {
+    const error = await uploadWith({
+      url: "https://cdn.example.com/elsewhere/file.bin",
+      sha256: ABC_SHA256,
+      size: 3,
+    });
+    expect((error as BlossomError).message).toBe("blob descriptor url rejected");
+  });
+
+  test("an unparseable URL is rejected without echoing it", async () => {
+    const error = await uploadWith({ url: "not a url at all", sha256: ABC_SHA256, size: 3 });
+    expect((error as BlossomError).message).toBe("blob descriptor url rejected");
+    expect((error as BlossomError).message).not.toContain("not a url");
+  });
+
+  test("a good https descriptor is accepted", async () => {
+    const auth = await createUploadAuth(async (t) => {
+      await Promise.resolve();
+      return signAuth(t);
+    }, file);
+    const desc = { url: `https://cdn.example.com/${ABC_SHA256}`, sha256: ABC_SHA256, size: 3 };
+    const fetchImpl: BlossomFetch = async () => {
+      await Promise.resolve();
+      return jsonResponse(desc);
+    };
+    await expect(
+      upload("https://cdn.example.com", file, auth, { fetch: fetchImpl }),
+    ).resolves.toStrictEqual(desc);
+  });
+
+  test("an http dev server may return an http URL carrying the hash", async () => {
+    const auth = await createUploadAuth(async (t) => {
+      await Promise.resolve();
+      return signAuth(t);
+    }, file);
+    const desc = { url: `http://127.0.0.1:7778/${ABC_SHA256}`, sha256: ABC_SHA256, size: 3 };
+    const fetchImpl: BlossomFetch = async () => {
+      await Promise.resolve();
+      return jsonResponse(desc);
+    };
+    await expect(
+      upload("http://127.0.0.1:7778", file, auth, { fetch: fetchImpl }),
+    ).resolves.toStrictEqual(desc);
+  });
+});
+
+describe("error message scrubbing", () => {
+  test("no blossom error message carries the server URL or userinfo", async () => {
+    expect(() => createAuthTemplate("bogus" as never)).toThrow("invalid blossom auth verb");
+    expect(() => createAuthTemplate("bogus" as never)).not.toThrow(/bogus/);
+    const file = new Blob(["abc"]);
+    const auth = signAuth(createAuthTemplate("upload", { sha256: ABC_SHA256 }));
+    const fetchImpl: BlossomFetch = async () => {
+      await Promise.resolve();
+      return new Response(null, { status: 500 });
+    };
+    const error = await captureError(
+      upload("https://user:pass@cdn.example.com", file, auth, { fetch: fetchImpl }),
+    );
+    expect((error as HttpError).message).toBe("HTTP status 500");
+    expect((error as HttpError).message).not.toContain("user:pass");
+    expect((error as HttpError).message).not.toContain("cdn.example.com");
   });
 });

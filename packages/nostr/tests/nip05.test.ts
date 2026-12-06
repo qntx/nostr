@@ -1,4 +1,5 @@
-import { describe, expect, test } from "vite-plus/test";
+/* oxlint-disable vitest/no-conditional-in-test -- fake-fetch adapters compose headers, routes and abort timing with boolean logic rather than test branching */
+import { afterEach, beforeEach, describe, expect, test, vi } from "vite-plus/test";
 
 import {
   NIP05_REGEX,
@@ -167,17 +168,19 @@ describe("nip05 parse", () => {
 
 describe("nip05 query", () => {
   function jsonResponse(status: number, body: unknown): Awaited<ReturnType<Nip05Fetch>> {
+    const bytes = new TextEncoder().encode(JSON.stringify(body));
     return {
       ok: status >= 200 && status < 300,
       status,
-      headers: { get: () => null },
-      json: async () => {
-        await Promise.resolve();
-        return body;
+      headers: {
+        get: (name: string) =>
+          name.toLowerCase() === "content-length" ? String(bytes.length) : null,
       },
       arrayBuffer: async () => {
         await Promise.resolve();
-        return new ArrayBuffer(0);
+        const buffer = new ArrayBuffer(bytes.length);
+        new Uint8Array(buffer).set(bytes);
+        return buffer;
       },
     };
   }
@@ -192,12 +195,6 @@ describe("nip05 query", () => {
       }
       return jsonResponse(entry.status, entry.body);
     };
-  }
-
-  function abortError(): Error {
-    const err = new Error("aborted");
-    err.name = "AbortError";
-    return err;
   }
 
   test("queryProfile resolves names and relays", async () => {
@@ -252,18 +249,31 @@ describe("nip05 query", () => {
     await expect(queryProfile("%%%", { fetch: fetchImpl })).resolves.toBeUndefined();
   });
 
-  test("aborted signal throws AbortError, not null", async () => {
+  test("caller abort rejects with the caller reason even mid-flight", async () => {
+    const controller = new AbortController();
+    const reason = new Error("caller gone");
+    const fetchImpl: Nip05Fetch = async () => new Promise(() => undefined);
+    const promise = queryNip05Document("bob@example.com", {
+      fetch: fetchImpl,
+      signal: controller.signal,
+    });
+    controller.abort(reason);
+    await expect(promise).rejects.toBe(reason);
+  });
+
+  test("an already-aborted signal rejects before any fetch", async () => {
     const controller = new AbortController();
     controller.abort();
-    const aborted = abortError();
-    const fetchImpl: Nip05Fetch = (_url, init) => {
-      expect(init?.signal).toBe(controller.signal);
-      expect(init?.signal?.aborted).toBe(true);
-      throw aborted;
+    let called = false;
+    const fetchImpl: Nip05Fetch = async () => {
+      called = true;
+      await Promise.resolve();
+      return jsonResponse(200, { names: {} });
     };
     await expect(
       queryNip05Document("bob@example.com", { fetch: fetchImpl, signal: controller.signal }),
-    ).rejects.toBe(aborted);
+    ).rejects.toMatchObject({ name: "AbortError" });
+    expect(called).toBe(false);
   });
 
   test("network and parse failures return null, not Nip05Error", async () => {
@@ -291,5 +301,81 @@ describe("nip05 query", () => {
     await expect(verifyNip05(PK, "bob@example.com", { fetch: fetchImpl })).resolves.toBe(true);
     await expect(verifyNip05(PK2, "bob@example.com", { fetch: fetchImpl })).resolves.toBe(false);
     await expect(verifyNip05("zz", "bob@example.com", { fetch: fetchImpl })).resolves.toBe(false);
+  });
+});
+
+describe("nip05 query hardening", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  test("a hanging fetch resolves undefined after the deadline", async () => {
+    const fetchImpl: Nip05Fetch = async () => new Promise(() => undefined);
+    const promise = queryProfile("bob@example.com", { fetch: fetchImpl });
+    const result = promise.then((value) => value);
+    await vi.advanceTimersByTimeAsync(10_000);
+    await expect(result).resolves.toBeUndefined();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  test("per-call timeoutMs is respected", async () => {
+    const fetchImpl: Nip05Fetch = async () => new Promise(() => undefined);
+    const promise = queryProfile("bob@example.com", { fetch: fetchImpl, timeoutMs: 250 });
+    const result = promise.then((value) => value);
+    await vi.advanceTimersByTimeAsync(249);
+    expect(vi.getTimerCount()).toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(result).resolves.toBeUndefined();
+  });
+
+  test("F11: prototype-chain names never resolve when the document omits them", () => {
+    const doc = parseNip05Document({ names: { bob: PK } });
+    // "constructor" and "tostring" are inherited Object.prototype members: an untrusted-key
+    // read without an own-property check would resolve them to garbage instead of undefined.
+    expect(
+      lookupFromDocument(doc, { local: "constructor", domain: "example.com" }),
+    ).toBeUndefined();
+    expect(lookupFromDocument(doc, { local: "tostring", domain: "example.com" })).toBeUndefined();
+    expect(lookupFromDocument(doc, { local: "__proto__", domain: "example.com" })).toBeUndefined();
+    expect(lookupFromDocument(doc, { local: "bob", domain: "example.com" })).toStrictEqual({
+      pubkey: PK,
+    });
+  });
+
+  test("F11: crafted objects with prototype-chain keys do not pollute or crash", () => {
+    const crafted = JSON.parse(
+      `{"names":{"__proto__":${JSON.stringify(PK)},"bob":${JSON.stringify(PK2)}},"relays":{"__proto__":["wss://evil.example"]}}`,
+    ) as unknown;
+    const doc = parseNip05Document(crafted);
+    // The own data key is kept (it is published data) without touching the prototype.
+    expect(({} as Record<string, unknown>)["polluted"]).toBeUndefined();
+    expect(Object.getPrototypeOf(doc.names)).toBe(Object.prototype);
+    expect(Object.getPrototypeOf(doc.relays ?? {})).toBe(Object.prototype);
+    expect(lookupFromDocument(doc, { local: "bob", domain: "example.com" })).toStrictEqual({
+      pubkey: PK2,
+    });
+  });
+
+  test("F11: non-hex values are never returned even when planted as own keys", () => {
+    const doc = parseNip05Document({ names: { bob: PK } });
+    const mutated = {
+      names: { ...doc.names, carol: "not-hex-at-all" },
+    };
+    expect(lookupFromDocument(mutated, { local: "carol", domain: "example.com" })).toBeUndefined();
+  });
+
+  test("error messages never carry the identifier or URL userinfo", async () => {
+    expect(() => parseNip05("not an id")).toThrow("invalid NIP-05 identifier");
+    expect(() => parseNip05("not an id")).not.toThrow(/not an id/);
+    const fetchImpl: Nip05Fetch = () => {
+      throw new TypeError("network down at user:pass@example.com");
+    };
+    // Network failures resolve undefined; nothing leaks even in the worst path.
+    await expect(
+      queryNip05Document("bob@example.com", { fetch: fetchImpl }),
+    ).resolves.toBeUndefined();
   });
 });

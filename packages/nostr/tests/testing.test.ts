@@ -439,6 +439,42 @@ describe("FakeRelay NIP-42 auth", () => {
     expect(res.message).toMatch(/^auth-required:|error:/);
     relay.close();
   });
+
+  test("stale and future AUTH events are rejected (created_at window)", async () => {
+    const probe = async (offset: number): Promise<void> => {
+      net.relay("wss://auth-window.example", {
+        auth: { challenge: "window-challenge", writes: true },
+      });
+      const relay = await Relay.connect("wss://auth-window.example", {
+        websocketImplementation: net.websocketImplementation,
+        authSigner: async (template) =>
+          Promise.resolve(
+            finalizeEvent(
+              { ...template, created_at: Math.floor(Date.now() / 1000) + offset },
+              keys.secretKey,
+            ),
+          ),
+      });
+      const res = await relay.publish(note("stale auth"));
+      expect(res.ok).toBe(false);
+      relay.close();
+    };
+    await probe(-3600);
+    await probe(3600);
+  });
+
+  test("an in-window AUTH event is accepted", async () => {
+    net.relay("wss://auth-window2.example", {
+      auth: { challenge: "window-challenge2", writes: true },
+    });
+    const relay = await Relay.connect("wss://auth-window2.example", {
+      websocketImplementation: net.websocketImplementation,
+      authSigner,
+    });
+    const res = await relay.publish(note("fresh auth"));
+    expect(res.ok).toBe(true);
+    relay.close();
+  });
 });
 
 describe("serveFakeRelay over real ws", () => {
@@ -477,6 +513,7 @@ describe("createFakeNip46Signer", () => {
         network: net,
         relayUrl: "wss://sign.example",
         clientPubkey: clientKeys.publicKey,
+        secret: "s",
       });
       const signer = await Nip46Signer.connect(
         {

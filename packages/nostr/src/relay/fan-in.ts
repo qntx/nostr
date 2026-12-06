@@ -3,6 +3,7 @@ import type { Event } from "../core/event.ts";
 import type { Filter } from "../core/filter.ts";
 import { invokeSafely } from "../core/report.ts";
 import type { Pool } from "./pool.ts";
+import { RecentIds } from "./recent-ids.ts";
 import type { Relay } from "./relay.ts";
 import type { Closer } from "./subscription.ts";
 import { uniqueRelayUrls } from "./url.ts";
@@ -22,7 +23,10 @@ export type FanInOptions = {
   /** Armed at fan-in only. Never forwarded to relay.subscribe. */
   eoseTimeoutMs?: number | undefined;
   alreadyHaveEvent?: ((id: string) => boolean) | undefined;
-  /** Every receipt from every relay, including skipped duplicates. */
+  /**
+   * Every verified, filter-matching receipt from every relay, including duplicates skipped by
+   * dedupe.
+   */
   onEventSeen?: ((id: string, relayUrl: string) => void) | undefined;
   closeOnEose?: boolean | undefined;
   /** Optional. ensureRelay uses Pool.#opts.connectTimeoutMs when omitted. */
@@ -34,7 +38,7 @@ export type FanInOptions = {
  * (duplicates included). `pendingEose` counts unique `jobIndex:url` keys.
  */
 export function fanIn(pool: Pool, jobs: ReadonlyArray<RoutedJob>, opts: FanInOptions = {}): Closer {
-  const seen = new Set<string>();
+  const seen = new RecentIds();
   const closers: Closer[] = [];
   let closed = false;
   let eoseFired = false;

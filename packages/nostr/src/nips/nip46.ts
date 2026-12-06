@@ -126,7 +126,7 @@ export function parseNostrConnectURI(uri: string): NostrConnectParams {
     throw new Nip46Error("invalid nostrconnect URI");
   }
   if (url.protocol !== "nostrconnect:") {
-    throw new Nip46Error(`expected nostrconnect: scheme, got ${url.protocol}`);
+    throw new Nip46Error("expected nostrconnect: scheme");
   }
   const clientPubkey = url.hostname || url.pathname.replace(/^\/*/, "");
   if (!isHex32(clientPubkey)) {

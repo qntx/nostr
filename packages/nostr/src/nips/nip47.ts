@@ -256,6 +256,25 @@ export class NwcTimeoutError extends NwcError {
   override name = "NwcTimeoutError";
 }
 
+/**
+ * A wallet request was cancelled by the caller's abort signal or by `close()`. `not-sent` means the
+ * request never reached a relay and is safe to retry; `outcome-unknown` means the signed request
+ * may have reached the wallet — a payment must not be retried blindly.
+ */
+export class NwcCancelledError extends NwcError {
+  override name = "NwcCancelledError";
+  readonly code: "not-sent" | "outcome-unknown";
+  constructor(code: "not-sent" | "outcome-unknown", options?: { cause?: unknown }) {
+    super(
+      code === "not-sent"
+        ? "NWC request cancelled before it was sent"
+        : "NWC request cancelled after it was sent; the wallet may have received it",
+      options,
+    );
+    this.code = code;
+  }
+}
+
 function invalid(message: string): NwcError {
   return new NwcError(message);
 }
@@ -568,7 +587,7 @@ export function isResponseTo(
     event.pubkey === walletPubkey &&
     tagValues(event, "e").includes(sent.event.id) &&
     tagValues(event, "p").includes(sent.event.pubkey) &&
-    verify(event)
+    (verify(event) as unknown) === true
   );
 }
 
@@ -874,7 +893,7 @@ export async function decodeNotification(
     event.kind !== expectedKind ||
     event.pubkey !== opts.walletPubkey ||
     !tagValues(event, "p").includes(self) ||
-    !(opts.verify ?? verifyEvent)(event)
+    ((opts.verify ?? verifyEvent)(event) as unknown) !== true
   ) {
     throw invalid("event is not an authentic wallet notification");
   }
@@ -899,7 +918,7 @@ export type NwcCallOptions = {
   readonly timeoutMs?: number | undefined;
 };
 
-type InFlight = { reject: (error: Error) => void };
+type InFlight = { cancel: () => void };
 
 function deferred<T>(): {
   promise: Promise<T>;
@@ -926,6 +945,10 @@ export class NwcClient {
   #info: Promise<NwcInfo> | undefined;
   #encryption: Promise<NwcEncryption> | undefined;
   readonly #inFlight = new Set<InFlight>();
+  // I9: monotonic encryption — once an authentic info event advertised nip44_v2, this client
+  // never negotiates nip04 for the wallet again, even if a later (or the newest) info event
+  // omits the encryption tag.
+  #nip44Observed = false;
   readonly #notificationClosers = new Set<{ close: () => void }>();
   #closed = false;
 
@@ -953,12 +976,22 @@ export class NwcClient {
       );
       let newest: Event | undefined;
       for (const event of events) {
+        if (event.pubkey !== this.walletPubkey || (this.#verify(event) as unknown) !== true) {
+          continue;
+        }
+        for (const [key, value] of event.tags) {
+          if (
+            key === "encryption" &&
+            value !== undefined &&
+            splitAscii(value).includes("nip44_v2")
+          ) {
+            this.#nip44Observed = true;
+          }
+        }
         if (
-          event.pubkey === this.walletPubkey &&
-          this.#verify(event) &&
-          (newest === undefined ||
-            event.created_at > newest.created_at ||
-            (event.created_at === newest.created_at && event.id < newest.id))
+          newest === undefined ||
+          event.created_at > newest.created_at ||
+          (event.created_at === newest.created_at && event.id < newest.id)
         ) {
           newest = event;
         }
@@ -981,14 +1014,23 @@ export class NwcClient {
     return raceSignal(pending, opts?.signal);
   }
 
-  /** Negotiate and memoize the encryption scheme from the wallet info event. */
+  /**
+   * Negotiate and memoize the encryption scheme from the wallet info event. Once any authentic info
+   * event for this wallet advertised `nip44_v2`, the result is `nip44_v2` forever (I9 — a downgrade
+   * back to NIP-04 is never accepted). Residual risk: on first contact a relay that withholds every
+   * nip44-advertising info event can still force NIP-04, because the spec treats an absent
+   * `encryption` tag as NIP-04-only.
+   */
   async encryption(opts?: NwcCallOptions): Promise<NwcEncryption> {
     throwIfAborted(opts?.signal);
     this.#assertOpen();
     if (this.#encryption !== undefined) {
       return raceSignal(this.#encryption, opts?.signal);
     }
-    const pending = (async (): Promise<NwcEncryption> => negotiateEncryption(await this.info()))();
+    const pending = (async (): Promise<NwcEncryption> => {
+      const negotiated = negotiateEncryption(await this.info());
+      return this.#nip44Observed ? "nip44_v2" : negotiated;
+    })();
     this.#encryption = pending;
     void (async (): Promise<void> => {
       try {
@@ -1090,162 +1132,206 @@ export class NwcClient {
   }
 
   async #call(request: NwcRequest, opts?: NwcCallOptions): Promise<NwcResult> {
-    throwIfAborted(opts?.signal);
     this.#assertOpen();
     const timeoutMs = opts?.timeoutMs ?? this.#timeoutMs;
     if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) {
       throw invalid("timeoutMs must be a positive safe integer");
     }
-    const encryption = await raceSignal(this.encryption(), opts?.signal);
-    throwIfAborted(opts?.signal);
-    const createdAt = nowSeconds();
-    const sent = await encodeRequest(this.#signer, this.walletPubkey, request, {
-      encryption,
-      createdAt,
-      expiration: createdAt + Math.ceil(timeoutMs / 1000),
-    });
-    return new Promise<NwcResult>((resolve, reject) => {
-      let settled = false;
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      let disposeAbort: (() => void) | undefined;
-      let inFlight: InFlight | undefined;
-      const subs: Array<{ close: (reason?: string) => void }> = [];
 
-      const cleanup = (): void => {
-        if (timer !== undefined) {
-          clearTimeout(timer);
-          timer = undefined;
-        }
-        disposeAbort?.();
-        disposeAbort = undefined;
-        for (const sub of subs.splice(0)) {
-          sub.close("nwc request complete");
-        }
-        if (inFlight !== undefined) {
-          this.#inFlight.delete(inFlight);
-          inFlight = undefined;
-        }
-      };
-      const finish = (fn: () => void): void => {
-        if (settled) {
-          return;
-        }
-        settled = true;
-        cleanup();
-        fn();
-      };
-      const fail = (error: Error): void => {
-        finish(() => reject(error));
-      };
-      const succeed = (result: NwcResult): void => {
-        finish(() => resolve(result));
-      };
+    // One request scope, registered before the first await: caller abort or close() settles the
+    // result synchronously, and every await below goes through step() so the background work
+    // stops at its next step without reaching a side effect (subscribe/publish).
+    let settled = false;
+    let sent = false;
+    let cancelledError: NwcCancelledError | undefined;
+    const result = deferred<NwcResult>();
+    const cancellation = deferred<never>();
+    // oxlint-disable-next-line promise/prefer-await-to-then -- fire-and-forget swallow so the cancellation rejection is never unhandled
+    void cancellation.promise.catch(() => undefined);
+    const subs: Array<{ close: (reason?: string) => void }> = [];
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const signal = opts?.signal;
 
-      inFlight = { reject: (error) => fail(error) };
-      this.#inFlight.add(inFlight);
+    const throwIfCancelled = (): void => {
+      if (cancelledError !== undefined) {
+        throw cancelledError;
+      }
+    };
+    const cleanup = (): void => {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+      disposeAbort();
+      for (const sub of subs.splice(0)) {
+        sub.close("nwc request complete");
+      }
+      this.#inFlight.delete(entry);
+    };
+    const finish = (fn: () => void): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanup();
+      fn();
+    };
+    const fail = (error: Error): void => {
+      finish(() => result.reject(error));
+    };
+    const succeed = (value: NwcResult): void => {
+      finish(() => result.resolve(value));
+    };
+    const cancel = (cause?: unknown): void => {
+      const error = new NwcCancelledError(
+        sent ? "outcome-unknown" : "not-sent",
+        cause === undefined ? undefined : { cause },
+      );
+      cancelledError = error;
+      cancellation.reject(error);
+      finish(() => result.reject(error));
+    };
+    const entry: InFlight = {
+      cancel: () => cancel(),
+    };
+    const onCallerAbort = (): void => {
+      cancel(signal?.reason);
+    };
+    const disposeAbort = (): void => {
+      signal?.removeEventListener("abort", onCallerAbort);
+    };
+    if (signal?.aborted === true) {
+      cancel(signal.reason);
+    } else {
+      signal?.addEventListener("abort", onCallerAbort, { once: true });
+    }
+    this.#inFlight.add(entry);
 
-      let relayEosed = false;
-      let relaysEnded = 0;
-      const live = deferred<undefined>();
-      const firstLive = live.promise;
-      const onSubscriptionEose = (): void => {
-        if (!relayEosed) {
-          relayEosed = true;
-          live.resolve(undefined);
-        }
+    const step = async <T>(promise: Promise<T>): Promise<T> => {
+      const value = await Promise.race([promise, cancellation.promise]);
+      throwIfCancelled();
+      return value;
+    };
+    const signer = this.#signer;
+    const scoped = <A extends unknown[], R>(
+      fn: ((...args: A) => Promise<R>) | undefined,
+    ): ((...args: A) => Promise<R>) | undefined => {
+      if (fn === undefined) {
+        return undefined;
+      }
+      return async (...args: A): Promise<R> => {
+        const value = await step(fn.apply(signer, args));
+        return value;
       };
-      const onSubscriptionClose = (): void => {
-        relaysEnded += 1;
-        if (!relayEosed && relaysEnded === this.relays.length) {
-          live.reject(invalid("wallet response subscription failed"));
-        }
-      };
-      const filter = {
-        kinds: [NWC_RESPONSE_KIND],
-        authors: [this.walletPubkey],
-        "#e": [sent.event.id],
-        "#p": [sent.event.pubkey],
-      };
-      for (const relay of this.relays) {
-        subs.push(
-          this.#pool.subscribe([relay], [filter], {
-            onEvent: (event) => {
-              if (!isResponseTo(event, sent, this.#verify)) {
-                return;
-              }
-              void (async (): Promise<void> => {
-                try {
-                  const decoded = await decodeResponse(this.#signer, event, sent, {
-                    verify: this.#verify,
-                  });
-                  if (!decoded.ok) {
-                    fail(new NwcWalletError(decoded.error));
-                    return;
-                  }
-                  succeed(decoded.result);
-                } catch (error) {
-                  fail(error instanceof NwcError ? error : new NwcError("invalid wallet response"));
-                }
-              })();
-            },
-            onEose: onSubscriptionEose,
-            onClose: onSubscriptionClose,
+    };
+    const scopedSigner: NwcSigner = {
+      getPublicKey: async (): Promise<string> => {
+        const value = await step(signer.getPublicKey());
+        return value;
+      },
+      signEvent: async (unsigned): Promise<Event> => {
+        const value = await step(signer.signEvent(unsigned));
+        return value;
+      },
+      nip44Encrypt: scoped(signer.nip44Encrypt),
+      nip44Decrypt: scoped(signer.nip44Decrypt),
+      nip04Encrypt: scoped(signer.nip04Encrypt),
+      nip04Decrypt: scoped(signer.nip04Decrypt),
+    };
+
+    void (async (): Promise<void> => {
+      try {
+        const encryption = await step(this.encryption());
+        const createdAt = nowSeconds();
+        const sentRequest = await step(
+          encodeRequest(scopedSigner, this.walletPubkey, request, {
+            encryption,
+            createdAt,
+            expiration: createdAt + Math.ceil(timeoutMs / 1000),
           }),
         );
-      }
 
-      let publishStarted = false;
-      timer = setTimeout(() => {
-        if (publishStarted) {
-          fail(new NwcTimeoutError("wallet response timed out"));
-        } else {
-          fail(invalid("no wallet relay became ready before the request timeout"));
+        // Synchronous side effects only directly after a step: cancellation cannot interleave.
+        let relayEosed = false;
+        let relaysEnded = 0;
+        const live = deferred<undefined>();
+        const onSubscriptionEose = (): void => {
+          if (!relayEosed) {
+            relayEosed = true;
+            live.resolve(undefined);
+          }
+        };
+        const onSubscriptionClose = (): void => {
+          relaysEnded += 1;
+          if (!relayEosed && relaysEnded === this.relays.length) {
+            live.reject(invalid("wallet response subscription failed"));
+          }
+        };
+        const filter = {
+          kinds: [NWC_RESPONSE_KIND],
+          authors: [this.walletPubkey],
+          "#e": [sentRequest.event.id],
+          "#p": [sentRequest.event.pubkey],
+        };
+        for (const relay of this.relays) {
+          subs.push(
+            this.#pool.subscribe([relay], [filter], {
+              onEvent: (event) => {
+                if (!isResponseTo(event, sentRequest, this.#verify)) {
+                  return;
+                }
+                void (async (): Promise<void> => {
+                  try {
+                    const decoded = await decodeResponse(this.#signer, event, sentRequest, {
+                      verify: this.#verify,
+                    });
+                    if (!decoded.ok) {
+                      fail(new NwcWalletError(decoded.error));
+                      return;
+                    }
+                    succeed(decoded.result);
+                  } catch (error) {
+                    fail(
+                      error instanceof NwcError ? error : new NwcError("invalid wallet response"),
+                    );
+                  }
+                })();
+              },
+              onEose: onSubscriptionEose,
+              onClose: onSubscriptionClose,
+            }),
+          );
         }
-      }, timeoutMs);
-      disposeAbort = onAbort(opts?.signal, () => {
-        const signal = opts?.signal;
-        if (signal === undefined) {
-          return;
-        }
-        const reason = abortReason(signal);
-        // oxlint-disable-next-line typescript/prefer-promise-reject-errors -- abort must preserve signal.reason exactly
-        finish(() => reject(reason));
-      });
 
-      void (async (): Promise<void> => {
+        timer = setTimeout(() => {
+          if (sent) {
+            fail(new NwcTimeoutError("wallet response timed out"));
+          } else {
+            fail(invalid("no wallet relay became ready before the request timeout"));
+          }
+        }, timeoutMs);
+
         try {
-          await firstLive;
+          await step(live.promise);
         } catch (error) {
+          throwIfCancelled();
           fail(
-            error instanceof NwcError
-              ? error
-              : new NwcError("wallet response subscription failed", { cause: error }),
+            error instanceof NwcError ? error : new NwcError("wallet response subscription failed"),
           );
           return;
         }
-        if (settled) {
-          return;
-        }
-        publishStarted = true;
-        let outcomes;
-        try {
-          outcomes = await this.#pool.publish(this.relays, sent.event);
-        } catch (error) {
-          fail(new NwcError("wallet request publish failed", { cause: error }));
-          return;
-        }
+        sent = true;
+        const outcomes = await step(this.#pool.publish(this.relays, sentRequest.event));
         const accepted = outcomes.some((outcome) => outcome.status === "ok");
         if (!accepted) {
-          const details = outcomes
-            .map((outcome) => {
-              const reason = outcome.message ?? outcome.error?.message ?? "no reason given";
-              return `${outcome.url}: ${outcome.status} (${reason})`;
-            })
-            .join("; ");
-          fail(invalid(`no relay accepted the wallet request: ${details}`));
+          fail(invalid("no relay accepted the wallet request"));
         }
-      })();
-    });
+      } catch (error) {
+        fail(error instanceof Error ? error : new NwcError("wallet request failed"));
+      }
+    })();
+
+    return result.promise;
   }
 
   /**
@@ -1335,7 +1421,7 @@ export class NwcClient {
     }
     this.#notificationClosers.clear();
     for (const item of this.#inFlight) {
-      item.reject(invalid("client closed"));
+      item.cancel();
     }
     this.#inFlight.clear();
   }

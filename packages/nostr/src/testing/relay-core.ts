@@ -4,7 +4,7 @@ import { compareEventsDesc, validateSignedEvent } from "../core/event.ts";
 import { matchFilter } from "../core/filter.ts";
 import type { Filter } from "../core/filter.ts";
 import { Kind } from "../core/kind.ts";
-import { bytesToHex, isRecord, normalizeURL } from "../core/util.ts";
+import { bytesToHex, isRecord, normalizeURL, nowSeconds } from "../core/util.ts";
 import { verifyEvent } from "../core/verifier.ts";
 import { Negentropy, PROTOCOL_VERSION, storageFromEvents } from "../nips/nip77.ts";
 import { MemoryEventStore } from "../storage/memory.ts";
@@ -27,7 +27,15 @@ export type FakeRelayOptions = {
   rateLimited?: boolean | undefined;
   /** Out-of-order reply: send EOSE first, then the stored events. */
   eoseBeforeEvents?: boolean | undefined;
+  /**
+   * NEG-OPEN reconciles over the relay's full store instead of the filter-scoped match: a broken
+   * relay can thus push out-of-scope ids into the client's need set.
+   */
+  unscopedNegentropy?: boolean | undefined;
 };
+
+/** NIP-42's "roughly ten minutes" acceptance window for the auth event's created_at. */
+export const AUTH_CREATED_AT_WINDOW_SECONDS = 600;
 
 export type FakeRelay = {
   readonly url: string;
@@ -437,7 +445,8 @@ export class FakeRelayCore implements FakeRelay {
           rawAuth.kind === Kind.ClientAuth &&
           verifyEvent(rawAuth) &&
           challengeTag === auth.challenge &&
-          relayOk
+          relayOk &&
+          Math.abs(rawAuth.created_at - nowSeconds()) <= AUTH_CREATED_AT_WINDOW_SECONDS
         ) {
           session.authed = true;
           this.#send(session, ["OK", rawAuth.id, true, ""]);
@@ -459,7 +468,10 @@ export class FakeRelayCore implements FakeRelay {
           return;
         }
         // The NIP-77 filter is a plain NIP-01 filter — `limit` applies.
-        const matched = await this.#matched([rawFilter]);
+        const matched =
+          this.#opts.unscopedNegentropy === true
+            ? await this.#store.query([{}])
+            : await this.#matched([rawFilter]);
         const neg = new Negentropy(storageFromEvents(matched));
         let opened: string | undefined;
         try {
