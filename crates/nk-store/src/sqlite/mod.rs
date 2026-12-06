@@ -190,7 +190,7 @@ fn compile_filter(filter: &Filter) -> Vec<Plan> {
         params: vec![],
     }];
     for field in variants {
-        let mut next = Vec::with_capacity(plans.len() * field.len());
+        let mut next = Vec::with_capacity(plans.len().saturating_mul(field.len()));
         for plan in &plans {
             for variant in &field {
                 let mut wheres = plan.wheres.clone();

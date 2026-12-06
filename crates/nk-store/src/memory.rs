@@ -227,7 +227,7 @@ impl MemoryStore {
             let mut total = 0usize;
             let mut present: Vec<&'a Bucket> = Vec::new();
             for bucket in candidates.into_iter().flatten() {
-                total += bucket.len();
+                total = total.saturating_add(bucket.len());
                 present.push(bucket);
             }
             if total < best_total {
