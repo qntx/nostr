@@ -9,6 +9,21 @@ A `vX.Y.Z` tag runs `publish-npm.yml` (publishing `packages/nostr`, `packages/no
 
 ## [Unreleased]
 
+### Security
+
+- nk-core: duplicate object-key detection in the strict wire-JSON parser (`Event`, `UnsignedEvent`,
+  `Filter`, `COUNT` and relay-message decoding) was quadratic in the number of object members —
+  a sub-1MiB relay frame with tens of thousands of keys took seconds to reject. Detection is now
+  linear-log (`BTreeSet`), and the duplicate-key error no longer echoes the key text.
+
+### Changed
+
+- **BREAKING:** `isRegularKind` (TS) and `Kind::is_regular` (nk-core) now return `true` for kinds
+  40000–65535. `classifyKind`/`Kind::class()` is the single decision point — replaceable 0, 3,
+  10000–19999; ephemeral 20000–29999; addressable 30000–39999; everything else is stored like a
+  regular event — and every `is_*` predicate derives from it. Previously the predicates disagreed
+  with the classification for kinds 40000+.
+
 ## [0.18.0] - 2026-11-28
 
 ### Added

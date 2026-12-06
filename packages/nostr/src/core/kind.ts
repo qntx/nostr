@@ -1,10 +1,9 @@
 /**
- * Regular means relays store the event: every kind below 10000 except the replaceable kinds 0 and 3.
- * The NIP-01 enumerated regular ranges are a subset; kinds 45–999 are stored like regular events in
- * practice (nostr-tools and rust-nostr agree).
+ * Stored like a regular event: everything outside the replaceable, ephemeral and addressable
+ * ranges, including kinds 45–999 and 40000+. {@link classifyKind} is the single decision.
  */
 export function isRegularKind(kind: number): boolean {
-  return kind < 10000 && kind !== 0 && kind !== 3;
+  return classifyKind(kind) === "regular";
 }
 
 /** Replaceable: latest per (pubkey, kind) wins. */
@@ -26,9 +25,10 @@ export function isAddressableKind(kind: number): boolean {
 export type KindClassification = "regular" | "replaceable" | "ephemeral" | "addressable";
 
 /**
- * Classify a kind number into its NIP-01 storage class. NIP-01 leaves kinds 45–999 and 40000+
- * undefined (rather than forbidden); relays store them like regular events, so they classify
- * `"regular"` here even though {@link isRegularKind} returns false for kinds 40000+.
+ * Classify a kind number into its NIP-01 storage class, decided by the ranges alone: replaceable 0,
+ * 3, 10000–19999; ephemeral 20000–29999; addressable 30000–39999; everything else (including kinds
+ * 45–999 and 40000+, which NIP-01 leaves undefined rather than forbidden) is stored like a regular
+ * event.
  */
 export function classifyKind(kind: number): KindClassification {
   if (isReplaceableKind(kind)) {

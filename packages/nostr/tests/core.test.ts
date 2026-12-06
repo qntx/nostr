@@ -256,6 +256,20 @@ describe("kinds", () => {
       expect(classifyKind(kind)).toBe("regular");
     }
     expect(classifyKind(1000)).toBe("regular");
+    expect(isRegularKind(40000)).toBe(true);
+    expect(isRegularKind(65535)).toBe(true);
+  });
+
+  test("every kind satisfies exactly one predicate matching its class", () => {
+    for (let kind = 0; kind <= 65535; kind++) {
+      const hits = [
+        [isRegularKind(kind), "regular"],
+        [isReplaceableKind(kind), "replaceable"],
+        [isEphemeralKind(kind), "ephemeral"],
+        [isAddressableKind(kind), "addressable"],
+      ].filter(([hit]) => hit);
+      expect(hits).toStrictEqual([[true, classifyKind(kind)]]);
+    }
   });
 
   test("catalog is the 28 production names", () => {
