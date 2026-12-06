@@ -280,7 +280,6 @@ fn article(seed: u8, d: &str) -> Event {
 }
 
 #[tokio::test]
-#[ignore = "needs nk-core F-02 fix (lane codec): addressable kinds without #d are unbounded"]
 async fn fetch_addressable_without_d_is_unbounded() {
     let (mock, relay) = mock_and_relay().await;
     let a = article(31, "a");
@@ -1259,7 +1258,6 @@ async fn hostile_roundtrip(keys: usize) -> Duration {
 }
 
 #[tokio::test]
-#[ignore = "needs nk-core F-01 fix (lane codec): O(log n) duplicate-key check"]
 async fn hostile_frame_does_not_stall_runtime() {
     let small = hostile_roundtrip(10_000).await;
     let large = hostile_roundtrip(80_000).await;
