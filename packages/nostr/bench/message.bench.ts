@@ -2,31 +2,50 @@ import { describe, expect, test } from "vite-plus/test";
 
 import { parseRelayMessage } from "../src/core/message.ts";
 
-const N = 20_000;
 const HEX = "ab".repeat(32);
 const SIG = "cd".repeat(64);
-const eventJson =
-  `{"id":"${HEX}","pubkey":"${HEX}","created_at":1700000000,"kind":1,` +
-  `"tags":[["t","hello"]],"content":"gm\\nline \\"quoted\\" 你好世界 😀 text","sig":"${SIG}"}`;
 
-// Ordinary corpus: typical signed EVENT with escapes and non-ASCII, OK,
-// EOSE, NOTICE, CLOSED, COUNT — no surrogate-escape introducer anywhere.
-const ordinary = [
-  `["EVENT","s",${eventJson}]`,
-  `["OK","${HEX}",true,""]`,
-  '["EOSE","s"]',
-  '["NOTICE","rate limited"]',
-  '["CLOSED","s","auth-required: we only allow authd"]',
-  '["COUNT","s",{"count":42}]',
+function eventFrame(contentLen: number): string {
+  // ~half the content is escaped/non-ASCII text like real notes.
+  const unit = 'gm\nline "q" 你好世界 😀 abcdefgh';
+  const content = unit.repeat(Math.ceil(contentLen / unit.length)).slice(0, contentLen);
+  const json =
+    `{"id":"${HEX}","pubkey":"${HEX}","created_at":1700000000,"kind":1,` +
+    `"tags":[["t","hello"]],"content":${JSON.stringify(content)},"sig":"${SIG}"}`;
+  return `["EVENT","s",${json}]`;
+}
+
+const event50 = eventFrame(50);
+const event500 = eventFrame(500);
+const event4k = eventFrame(4096);
+const okFrame = `["OK","${HEX}",true,""]`;
+export const frames: Record<string, string> = {
+  event50,
+  event500,
+  event4k,
+  ok: okFrame,
+  eose: '["EOSE","s"]',
+  notice: '["NOTICE","rate limited"]',
+  closed: '["CLOSED","s","auth-required: x"]',
+  count: '["COUNT","s",{"count":42}]',
+};
+
+// 90% EVENT across the three sizes, 10% control frames — relay streams are
+// EVENT-dominated.
+export const mix: string[] = [
+  event50,
+  event500,
+  event4k,
+  event50,
+  event500,
+  event4k,
+  event50,
+  event500,
+  event4k,
+  okFrame,
 ];
 
-// Slow-path corpus: escaped pairs force the deep scan of the parsed value.
-const escapedPairs = [
-  String.raw`["NOTICE","\ud83d\ude00 pair"]`,
-  `["EVENT","s",${eventJson.replace('" gm', String.raw`"x":"\ud83d\ude00","sig":`).replace('"sig":', '"sig":')}]`,
-];
-
-function run(corpus: string[], iterations: number): number {
+export function run(corpus: string[], iterations: number): number {
   const t0 = performance.now();
   for (let i = 0; i < iterations; i++) {
     for (const raw of corpus) {
@@ -37,17 +56,14 @@ function run(corpus: string[], iterations: number): number {
 }
 
 describe("message bench", () => {
-  test(`${N} ordinary frames parse`, () => {
-    const ms = run(ordinary, N);
-    console.log(`[message bench] ordinary: ${ms.toFixed(1)}ms for ${N * ordinary.length} frames`);
+  test("per frame type + weighted mix", () => {
+    for (const [name, raw] of Object.entries(frames)) {
+      const iterations = Math.max(200, Math.ceil(200_000 / raw.length / 4));
+      const ms = run([raw], iterations);
+      console.log(`[message bench] ${name}: ${ms.toFixed(1)}ms for ${iterations} frames`);
+    }
+    const ms = run(mix, 5000);
+    console.log(`[message bench] mix: ${ms.toFixed(1)}ms for ${5000 * mix.length} frames`);
     expect(Number.isFinite(ms)).toBe(true);
-  }, 120_000);
-
-  test(`${N} escaped-pair frames parse (slow path)`, () => {
-    const ms = run(escapedPairs, N);
-    console.log(
-      `[message bench] escaped pairs: ${ms.toFixed(1)}ms for ${N * escapedPairs.length} frames`,
-    );
-    expect(Number.isFinite(ms)).toBe(true);
-  }, 120_000);
+  }, 300_000);
 });

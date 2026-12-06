@@ -202,12 +202,17 @@ export function normalizeRelayUrls(urls: Iterable<string>): string[] {
 
 // `isWellFormed` is es2024 — lib is es2023, so the method is typed through
 // this local shape and detected once at module load (Hermes may lack it).
-// Reflect access keeps this free of type assertions on the es2023 lib type.
+// Reflect access keeps this free of type assertions on the es2023 lib type;
+// the method is held directly and invoked with `.call` — no per-call closure
+// allocation or Reflect round trip.
 const maybeWellFormed: unknown = Reflect.get(String.prototype, "isWellFormed");
-const nativeIsWellFormed: ((text: string) => boolean) | undefined =
-  typeof maybeWellFormed === "function"
-    ? (text: string) => Reflect.apply(maybeWellFormed, text, []) === true
-    : undefined;
+const isWellFormedMethod = (value: unknown): value is (this: string) => boolean =>
+  typeof value === "function";
+const nativeIsWellFormed: ((this: string) => boolean) | undefined = isWellFormedMethod(
+  maybeWellFormed,
+)
+  ? maybeWellFormed
+  : undefined;
 
 /**
  * True when the raw JSON text carries an unpaired UTF-16 surrogate — literal or as a `\uXXXX`
@@ -228,10 +233,10 @@ const nativeIsWellFormed: ((text: string) => boolean) | undefined =
 export function hasLoneSurrogateJson(raw: string, parsed: unknown): boolean {
   if (nativeIsWellFormed !== undefined) {
     if (!raw.includes(String.raw`\u`)) {
-      return !nativeIsWellFormed(raw);
+      return !nativeIsWellFormed.call(raw);
     }
     if (!/\\u[dD]/.test(raw)) {
-      return !nativeIsWellFormed(raw);
+      return !nativeIsWellFormed.call(raw);
     }
   } else if (!/\\u[dD]/.test(raw)) {
     return hasLoneSurrogate(raw);

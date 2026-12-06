@@ -1,6 +1,6 @@
 import { MessageError } from "./error.ts";
 import type { Event } from "./event.ts";
-import { validateSignedEvent } from "./event.ts";
+import { isSignedEventShape } from "./event.ts";
 import { canonicalizeFilter, canonicalizeFilters } from "./filter.ts";
 import type { Filter } from "./filter.ts";
 import { SUBSCRIPTION_ID_MAX_CHARS } from "./limits.ts";
@@ -139,7 +139,7 @@ export function parseClientMessage(raw: string): ClientMessage {
   const [type] = items;
   switch (type) {
     case "EVENT":
-      if (items.length < 2 || !validateSignedEvent(items[1])) {
+      if (items.length < 2 || !isSignedEventShape(items[1])) {
         throw new MessageError("invalid EVENT client message");
       }
       return ["EVENT", items[1]];
@@ -157,7 +157,7 @@ export function parseClientMessage(raw: string): ClientMessage {
       return ["CLOSE", assertSubscriptionId(items[1])];
 
     case "AUTH":
-      if (items.length < 2 || !validateSignedEvent(items[1])) {
+      if (items.length < 2 || !isSignedEventShape(items[1])) {
         throw new MessageError("invalid AUTH client message");
       }
       return ["AUTH", items[1]];
@@ -229,7 +229,7 @@ export function parseRelayMessage(raw: string): RelayMessage {
   const [type] = items;
   switch (type) {
     case "EVENT":
-      if (items.length < 3 || typeof items[1] !== "string" || !validateSignedEvent(items[2])) {
+      if (items.length < 3 || typeof items[1] !== "string" || !isSignedEventShape(items[2])) {
         throw new MessageError("invalid EVENT relay message");
       }
       return ["EVENT", assertSubscriptionId(items[1]), items[2]];

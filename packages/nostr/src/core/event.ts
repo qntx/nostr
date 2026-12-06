@@ -54,8 +54,12 @@ export function isMarkedFailed(event: Event): boolean {
   return failedEvents.has(event);
 }
 
-/** Structural validation of an unsigned event (no crypto). */
-export function validateEvent(event: unknown): event is UnsignedEvent {
+/**
+ * Structural validation of an unsigned event, without the surrogate scans — for callers that
+ * already validated the whole JSON text the object was parsed from (the frame parsers). Objects
+ * that never were JSON text must use {@link validateEvent}.
+ */
+export function isEventShape(event: unknown): event is UnsignedEvent {
   if (!isRecord(event)) {
     return false;
   }
@@ -67,9 +71,7 @@ export function validateEvent(event: unknown): event is UnsignedEvent {
   ) {
     return false;
   }
-  // Lone surrogates are rejected per NIP-01: after JSON.parse they differ from
-  // what serde_json (and thus Rust) can express, so the event id would diverge.
-  if (typeof event["content"] !== "string" || hasLoneSurrogate(event["content"])) {
+  if (typeof event["content"] !== "string") {
     return false;
   }
   if (
@@ -89,6 +91,21 @@ export function validateEvent(event: unknown): event is UnsignedEvent {
     if (!isTag(tag)) {
       return false;
     }
+  }
+  return true;
+}
+
+/** Structural validation of an unsigned event (no crypto). */
+export function validateEvent(event: unknown): event is UnsignedEvent {
+  if (!isEventShape(event)) {
+    return false;
+  }
+  // Lone surrogates are rejected per NIP-01: after JSON.parse they differ from
+  // what serde_json (and thus Rust) can express, so the event id would diverge.
+  if (hasLoneSurrogate(event.content)) {
+    return false;
+  }
+  for (const tag of event.tags) {
     for (const item of tag) {
       if (hasLoneSurrogate(item)) {
         return false;
@@ -96,6 +113,23 @@ export function validateEvent(event: unknown): event is UnsignedEvent {
     }
   }
   return true;
+}
+
+/**
+ * Shape of a full event including id and sig hex, without the surrogate scans — the frame-path
+ * counterpart of {@link isEventShape}.
+ */
+export function isSignedEventShape(event: unknown): event is Event {
+  if (!isEventShape(event)) {
+    return false;
+  }
+  const e = event as Record<string, unknown>;
+  return (
+    typeof e["id"] === "string" &&
+    isHex32(e["id"]) &&
+    typeof e["sig"] === "string" &&
+    isHex64(e["sig"])
+  );
 }
 
 /** Structural validation of a full event including id and sig hex shape. */
