@@ -12,6 +12,12 @@ use super::options::RelayOptions;
 use super::transport::{Endpoint, Inbound, Transport};
 use super::{Error, Result};
 
+/// Up time after which a connection is considered stable enough to earn
+/// a fresh backoff sequence. A relay that accepts and drops at once must
+/// not pin the reconnect rate at `reconnect_min`; 30 s is one default
+/// ping interval.
+pub(crate) const STABLE_CONNECTION: Duration = Duration::from_secs(30);
+
 /// The single timer [`Connection`] can have armed — what its deadline
 /// is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,6 +39,8 @@ pub(crate) struct Connection {
     endpoint: Option<Endpoint>,
     /// Current backoff — doubles on each [`Self::disconnect`], capped.
     backoff: Duration,
+    /// When the live socket's handshake completed.
+    connected_at: Option<Instant>,
     /// The one armed timer: the reconnect while down, the idle ping
     /// while up, the pong deadline after a ping.
     timer: Option<(Instant, Timer)>,
@@ -55,6 +63,7 @@ impl Connection {
             transport: None,
             endpoint,
             backoff: options.reconnect_min,
+            connected_at: None,
             timer: None,
             connect_timeout: options.connect_timeout,
             ping_interval: options.ping_interval,
@@ -77,7 +86,9 @@ impl Connection {
     }
 
     /// Handshakes with the endpoint inside `connect_timeout`; on success
-    /// the backoff resets and the idle-ping timer arms.
+    /// the handshake time is recorded and the idle-ping timer arms. The
+    /// backoff resets only when [`Self::disconnect`] ends a connection
+    /// that stayed up for at least [`STABLE_CONNECTION`].
     ///
     /// # Errors
     ///
@@ -92,16 +103,24 @@ impl Connection {
         let transport =
             Transport::connect(endpoint, self.connect_timeout, self.max_message_size).await?;
         self.transport = Some(transport);
-        self.backoff = self.reconnect_min;
+        self.connected_at = Some(Instant::now());
         self.timer = Some((Instant::now() + self.ping_interval, Timer::Ping));
         Ok(())
     }
 
     /// Drops the socket and arms the jittered reconnect backoff when
     /// `reconnect` is enabled — called only from `Driver::disconnect` so
-    /// a failure doubles the backoff exactly once.
+    /// a failure doubles the backoff exactly once. Only a connection that
+    /// stayed up for [`STABLE_CONNECTION`] resets the backoff sequence.
     pub(crate) fn disconnect(&mut self) {
         self.transport = None;
+        if self
+            .connected_at
+            .take()
+            .is_some_and(|at| at.elapsed() >= STABLE_CONNECTION)
+        {
+            self.backoff = self.reconnect_min;
+        }
         if self.reconnect {
             self.timer = Some((Instant::now() + jittered(self.backoff), Timer::Reconnect));
             self.backoff = (self.backoff * 2).min(self.reconnect_max);
@@ -215,6 +234,28 @@ mod tests {
         assert_eq!(conn.backoff(), Duration::from_millis(200));
         conn.disconnect();
         assert_eq!(conn.backoff(), Duration::from_millis(400));
+    }
+
+    #[test]
+    fn short_connections_keep_backoff_growing() {
+        let mut conn = Connection::new(Endpoint::parse("ws://127.0.0.1:1").ok(), &opts());
+        conn.connected_at = Some(Instant::now());
+        conn.disconnect();
+        assert_eq!(conn.backoff(), Duration::from_millis(200));
+        conn.connected_at = Some(Instant::now());
+        conn.disconnect();
+        assert_eq!(conn.backoff(), Duration::from_millis(400));
+    }
+
+    #[test]
+    fn stable_connection_resets_backoff() {
+        let mut conn = Connection::new(Endpoint::parse("ws://127.0.0.1:1").ok(), &opts());
+        conn.disconnect();
+        conn.disconnect();
+        assert_eq!(conn.backoff(), Duration::from_millis(400));
+        conn.connected_at = Some(Instant::now() - STABLE_CONNECTION);
+        conn.disconnect();
+        assert_eq!(conn.backoff(), Duration::from_millis(200));
     }
 
     #[test]

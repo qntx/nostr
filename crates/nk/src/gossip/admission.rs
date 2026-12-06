@@ -136,10 +136,10 @@ pub(crate) fn is_private_host_str(host: &str) -> bool {
     let Ok(parsed) = url::Host::parse(host) else {
         return true;
     };
-    match &parsed {
-        url::Host::Domain(domain) => is_private_host(&url::Host::Domain(domain.as_str())),
-        url::Host::Ipv4(address) => is_private_host(&url::Host::Ipv4(*address)),
-        url::Host::Ipv6(address) => is_private_host(&url::Host::Ipv6(*address)),
+    match parsed {
+        url::Host::Domain(domain) => is_private_hostname(&domain),
+        url::Host::Ipv4(address) => is_private_ipv4(address),
+        url::Host::Ipv6(address) => is_private_ipv6(address),
     }
 }
 

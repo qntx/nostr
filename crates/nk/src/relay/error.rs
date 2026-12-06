@@ -10,6 +10,10 @@ pub enum Error {
     /// The operation did not finish inside its deadline.
     #[error("the relay did not answer in time")]
     Timeout,
+    /// A fetch exceeded `RelayOptions::max_fetch_events`; the collected
+    /// events are discarded — narrow the filter or raise the cap.
+    #[error("the relay sent too many events")]
+    TooManyEvents,
     /// The connection is down and the operation could not queue.
     #[error("the relay is disconnected")]
     Disconnected,

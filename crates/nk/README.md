@@ -50,7 +50,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         RelayOptions::default(),
     );
     assert_eq!(relay.status(), RelayStatus::Disconnected);
-    // Connects lazily on first use; fetch ends at EOSE, CLOSED, or timeout.
+    // Connects lazily on first use; fetch ends at EOSE, its limit bound, CLOSED, or timeout.
     let outcome: FetchOutcome = relay
         .fetch(vec![Filter::new().limit(1)], Duration::from_secs(5))
         .await?;
