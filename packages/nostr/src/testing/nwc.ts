@@ -3,6 +3,7 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import { bech32 } from "@scure/base";
 
 import type { Event } from "../core/event.ts";
+import { parseJson } from "../core/json.ts";
 import { Keys, finalizeEvent } from "../core/key.ts";
 import {
   bytesToHex,
@@ -583,7 +584,7 @@ export function createFakeNwcWallet(opts: FakeNwcWalletOptions): FakeNwcWallet {
       encryption === "nip44_v2"
         ? decryptNip44(event.pubkey, event.content)
         : decryptNip04(event.pubkey, event.content);
-    const parsed: unknown = JSON.parse(plaintext);
+    const parsed: unknown = parseJson(plaintext);
     if (!isRecord(parsed)) {
       throw new Error("invalid request payload");
     }

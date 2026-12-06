@@ -484,3 +484,15 @@ describe("fetchRelayInformation", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 });
+
+describe("lone surrogate JSON rejection", () => {
+  test("relay documents containing an escaped lone surrogate are bad content", async () => {
+    const fetchImpl: Nip11Fetch = async () => {
+      await Promise.resolve();
+      return Response.json({ name: "relay", "\uD800": true });
+    };
+    await expect(
+      fetchRelayInformation("wss://relay.example.com", { fetch: fetchImpl }),
+    ).rejects.toMatchObject({ name: "HttpError", code: "bad-content" });
+  });
+});

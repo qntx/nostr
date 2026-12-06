@@ -73,6 +73,7 @@ export {
   type SecretKeyInput,
   type NostrBackend,
   nobleBackend,
+  parseJson,
   createEventVerifier,
   verifyEvent,
   type EventVerifier,

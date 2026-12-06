@@ -379,3 +379,16 @@ describe("nip05 query hardening", () => {
     ).resolves.toBeUndefined();
   });
 });
+
+describe("lone surrogate JSON rejection", () => {
+  test("documents containing an escaped lone surrogate are rejected", async () => {
+    const body = { names: { bob: PK }, "\uD800": true };
+    const fetchImpl: Nip05Fetch = async () => {
+      await Promise.resolve();
+      return Response.json(body);
+    };
+    await expect(
+      queryNip05Document("bob@example.com", { fetch: fetchImpl }),
+    ).resolves.toBeUndefined();
+  });
+});

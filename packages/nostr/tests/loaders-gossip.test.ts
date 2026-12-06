@@ -685,3 +685,27 @@ describe("loaders on the reactive index (issue #136)", () => {
     }
   });
 });
+
+describe("lone surrogate JSON rejection", () => {
+  test("profile metadata containing an escaped lone surrogate is ignored", async () => {
+    const keys = Keys.fromSecretKey(SK);
+    const meta = new EventBuilder(Kind.Metadata, JSON.stringify({ name: "alice", "\uD800": true }))
+      .createdAt(11)
+      .signWithKeys(keys);
+
+    const pool = new Pool({ websocketImplementation: MockWebSocketCtor });
+    const loaders = createLoaders({
+      dialer: pool,
+      relays: ["wss://idx.example"],
+      index: new ReactiveEventStore(),
+    });
+
+    const p = loaders.profile(keys.publicKey);
+    await respondReplaceables([{ kind: Kind.Metadata, event: meta }]);
+    const user = await p;
+    expect(user.metadata).toStrictEqual({});
+    expect(user.shortName).toBe(bareNostrUser(keys.publicKey).shortName);
+
+    pool.close();
+  });
+});

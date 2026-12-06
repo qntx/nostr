@@ -10,6 +10,7 @@ import { randomBytes } from "@noble/hashes/utils.js";
 import { NostrError } from "../core/error.ts";
 import type { Event, UnsignedEvent } from "../core/event.ts";
 import { getEventHash, validateEvent, validateSignedEvent } from "../core/event.ts";
+import { parseJson as parseStrictJson } from "../core/json.ts";
 import { Keys, SecretKey, signEvent } from "../core/key.ts";
 import { Kind } from "../core/kind.ts";
 import type { Tag } from "../core/tag.ts";
@@ -307,12 +308,11 @@ export async function wrap(
 }
 
 function parseJson(text: string): unknown {
-  try {
-    return JSON.parse(text);
-  } catch {
-    // no cause: runtimes may embed an excerpt of the decrypted plaintext in the SyntaxError
+  const parsed = parseStrictJson(text);
+  if (parsed === undefined) {
     throw new Nip59Error("invalid JSON");
   }
+  return parsed;
 }
 
 function parseRumor(value: unknown): Rumor {

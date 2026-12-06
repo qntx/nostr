@@ -1422,3 +1422,23 @@ describe("error message scrubbing", () => {
     expect((error as HttpError).message).not.toContain("cdn.example.com");
   });
 });
+
+describe("lone surrogate JSON rejection", () => {
+  test("blob descriptor documents containing an escaped lone surrogate are bad content", async () => {
+    const keys = Keys.fromSecretKey(SK);
+    const fetchImpl: BlossomFetch = async () => {
+      await Promise.resolve();
+      return Response.json([
+        {
+          url: `https://cdn.example.com/${ABC_SHA256}`,
+          sha256: ABC_SHA256,
+          size: 3,
+          "\uD800": true,
+        },
+      ]);
+    };
+    await expect(
+      listBlobs("https://cdn.example.com", keys.publicKey, undefined, { fetch: fetchImpl }),
+    ).rejects.toMatchObject({ name: "HttpError", code: "bad-content" });
+  });
+});

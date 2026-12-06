@@ -1,4 +1,5 @@
 import { Keys, finalizeEvent } from "../core/index.ts";
+import { parseJson } from "../core/json.ts";
 import { Kind } from "../core/kind.ts";
 import { isTag } from "../core/tag.ts";
 import { isRecord, nowSeconds } from "../core/util.ts";
@@ -100,10 +101,8 @@ export function createFakeNip46Signer(opts: FakeNip46SignerOptions): FakeNip46Si
       return;
     }
     const { data } = ev;
-    let msg: unknown;
-    try {
-      msg = JSON.parse(String(data));
-    } catch {
+    const msg: unknown = parseJson(String(data));
+    if (msg === undefined) {
       return;
     }
     if (!Array.isArray(msg) || msg[0] !== "EVENT") {
@@ -168,7 +167,7 @@ export function createFakeNip46Signer(opts: FakeNip46SignerOptions): FakeNip46Si
           result = "ack";
           break;
         case "sign_event": {
-          const rawTemplate: unknown = JSON.parse(req.params.at(0) ?? "null");
+          const rawTemplate: unknown = parseJson(req.params.at(0) ?? "null");
           if (
             !isRecord(rawTemplate) ||
             typeof rawTemplate["kind"] !== "number" ||

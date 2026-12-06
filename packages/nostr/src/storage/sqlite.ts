@@ -3,6 +3,7 @@ import { compareEventsDesc, itemCompare, sortEvents } from "../core/event.ts";
 import type { Event } from "../core/event.ts";
 import { canonicalizeFilter, filterTagConditions } from "../core/filter.ts";
 import type { Filter } from "../core/filter.ts";
+import { parseJson } from "../core/json.ts";
 import { Kind } from "../core/kind.ts";
 import { SerialQueue } from "../core/serial.ts";
 import { eventAddress, formatEventAddress, parseEventAddress } from "../core/tag.ts";
@@ -180,13 +181,21 @@ type EventRow = {
 
 type TombstoneKind = "id" | "coord";
 
+function parseStoredTags(text: string): string[][] {
+  const parsed = parseJson(text);
+  if (parsed === undefined) {
+    throw new SyntaxError("invalid stored event tags JSON");
+  }
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the tags column is written by #insertEvent as JSON.stringify(event.tags)
+  return parsed as string[][];
+}
+
 function rowToEvent(row: EventRow): Event {
   // Key order mirrors finalizeEvent's canonical construction so a round-trip
   // through the store JSON-equals the originally signed object.
   return {
     kind: row.kind,
-    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the tags column is written by #insertEvent as JSON.stringify(event.tags)
-    tags: JSON.parse(row.tags) as string[][],
+    tags: parseStoredTags(row.tags),
     content: row.content,
     created_at: row.created_at,
     pubkey: row.pubkey,

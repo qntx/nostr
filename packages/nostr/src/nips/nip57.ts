@@ -11,6 +11,7 @@ import { bech32 } from "@scure/base";
 import { EventValidationError } from "../core/error.ts";
 import { validateSignedEvent } from "../core/event.ts";
 import type { Event, EventTemplate } from "../core/event.ts";
+import { parseJson } from "../core/json.ts";
 import { isAddressableKind, Kind } from "../core/kind.ts";
 import { eventAddress, firstTagValue, getDTag, parseEventAddress, Tag } from "../core/tag.ts";
 import type { Mutable } from "../core/util.ts";
@@ -322,7 +323,7 @@ export function parseZapRequestFromReceipt(receipt: Event): Event | undefined {
     if (raw === undefined) {
       return undefined;
     }
-    const parsed: unknown = JSON.parse(raw);
+    const parsed: unknown = parseJson(raw);
     if (!validateSignedEvent(parsed) || parsed.kind !== Kind.ZapRequest) {
       return undefined;
     }

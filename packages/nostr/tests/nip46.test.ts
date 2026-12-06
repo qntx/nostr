@@ -1428,3 +1428,19 @@ describe("F9 nostrconnect handshake ownership", () => {
     }
   });
 });
+
+describe("lone surrogate JSON rejection", () => {
+  test("requests with escaped or literal lone surrogates are invalid JSON", () => {
+    const escaped = String.raw`{"id":"1","method":"ping","params":[],"x":"\ud800"}`;
+    const literal = `{"id":"1","method":"ping","params":[],"x":"${String.fromCodePoint(0xd800)}"}`;
+    expect(() => decodeNip46Request(escaped)).toThrow("invalid NIP-46 request JSON");
+    expect(() => decodeNip46Request(literal)).toThrow("invalid NIP-46 request JSON");
+  });
+
+  test("responses with escaped or literal lone surrogates are invalid JSON", () => {
+    const escaped = String.raw`{"id":"1","result":"ok","x":"\ud800"}`;
+    const literal = `{"id":"1","result":"ok","x":"${String.fromCodePoint(0xd800)}"}`;
+    expect(() => decodeNip46Response(escaped)).toThrow("invalid NIP-46 response JSON");
+    expect(() => decodeNip46Response(literal)).toThrow("invalid NIP-46 response JSON");
+  });
+});

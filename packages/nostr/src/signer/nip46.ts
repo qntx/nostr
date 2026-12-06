@@ -4,6 +4,7 @@ import { throwIfAborted } from "../core/abort.ts";
 import type { Event, EventTemplate, UnsignedEvent } from "../core/event.ts";
 import { signedMatchesUnsigned, validateSignedEvent } from "../core/event.ts";
 import type { Filter } from "../core/filter.ts";
+import { parseJson } from "../core/json.ts";
 import { Kind } from "../core/kind.ts";
 import { invokeSafely } from "../core/report.ts";
 import { Tag } from "../core/tag.ts";
@@ -582,11 +583,8 @@ export class Nip46Signer implements NostrSigner {
     if (resp === "null") {
       return undefined;
     }
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(resp);
-    } catch {
-      // no cause: runtimes may embed a plaintext excerpt in the SyntaxError (same N11 rule)
+    const parsed: unknown = parseJson(resp);
+    if (parsed === undefined) {
       throw new Nip46Error("invalid switch_relays JSON");
     }
     if (
@@ -645,11 +643,8 @@ export class Nip46Signer implements NostrSigner {
       created_at: unsigned.created_at,
     };
     const resp = await this.#sendRequest("sign_event", [JSON.stringify(template)]);
-    let signed: unknown;
-    try {
-      signed = JSON.parse(resp);
-    } catch {
-      // no cause: runtimes may embed a plaintext excerpt in the SyntaxError (same N11 rule)
+    const signed: unknown = parseJson(resp);
+    if (signed === undefined) {
       throw new Nip46Error("bunker returned invalid sign_event JSON");
     }
     if (!validateSignedEvent(signed) || !verifyEvent(signed)) {

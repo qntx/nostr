@@ -4,6 +4,7 @@ import { abortReason, onAbort, raceSignal, throwIfAborted } from "../core/abort.
 import { NostrError } from "../core/error.ts";
 import type { Event, UnsignedEvent } from "../core/event.ts";
 import type { Filter } from "../core/filter.ts";
+import { parseJson } from "../core/json.ts";
 import { invokeSafely } from "../core/report.ts";
 import { bytesToHex, hexToBytes, isRecord, nowSeconds } from "../core/util.ts";
 import type { EventVerifier } from "../core/verifier.ts";
@@ -796,10 +797,8 @@ export function parseResponsePayload(method: NwcMethod, json: string): NwcRespon
   if (json.length > MAX_PAYLOAD_LEN) {
     throw invalid("response payload too large");
   }
-  let payload: unknown;
-  try {
-    payload = JSON.parse(json);
-  } catch {
+  const payload: unknown = parseJson(json);
+  if (payload === undefined) {
     throw invalid("response payload is not valid JSON");
   }
   if (!isRecord(payload)) {
@@ -856,10 +855,8 @@ export function parseNotificationPayload(json: string): NwcNotification | undefi
   if (json.length > MAX_PAYLOAD_LEN) {
     throw invalid("notification payload too large");
   }
-  let payload: unknown;
-  try {
-    payload = JSON.parse(json);
-  } catch {
+  const payload: unknown = parseJson(json);
+  if (payload === undefined) {
     throw invalid("notification payload is not valid JSON");
   }
   if (!isRecord(payload)) {

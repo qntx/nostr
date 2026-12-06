@@ -11,6 +11,13 @@ A `vX.Y.Z` tag runs `publish-npm.yml` (publishing `packages/nostr`, `packages/no
 
 ### Security
 
+- TS JSON parsing has one strict entry point, `parseJson` in `@qntx/nostr/core`: malformed text
+  and any document containing an unpaired UTF-16 surrogate (literal or escaped, in keys or values)
+  are rejected as `undefined` without carrying parser errors as `cause`. All SDK JSON consumers —
+  relay frames, NIP-05/NIP-11/Blossom documents, profiles, zap requests, NIP-46/NWC RPC payloads,
+  NIP-59 rumors, stored SQLite rows and test doubles — use it; the document allow-list is empty
+  because these values are re-serialized into events or parsed by both SDKs. The oxlint rule
+  `qntx/json-parse` keeps `JSON.parse` out of package source.
 - `NwcClient` never publishes a request after its `signal` aborted or `close()` ran: each request
   owns one cancellation scope registered before its first await, every step (encryption
   negotiation, encrypt, sign, response-subscription wait, publish) re-checks it, and cancellation

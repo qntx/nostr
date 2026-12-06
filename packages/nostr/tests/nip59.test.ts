@@ -568,3 +568,24 @@ describe("nip59", () => {
     ).rejects.toThrow(Nip59Error);
   });
 });
+
+describe("lone surrogate JSON rejection", () => {
+  test("rumor JSON containing an escaped lone surrogate is rejected", async () => {
+    const { alice, bob, aliceKeys, bobKeys } = pair();
+    const rumor = createRumor(aliceKeys.publicKey, { kind: 14, content: "x" });
+    const json = JSON.stringify(rumor);
+    const withLoneSurrogate = `${json.slice(0, -1)},"x":"\\ud800"}`;
+    const rumorJson = await alice.nip44Encrypt(bobKeys.publicKey, withLoneSurrogate);
+    const seal = finalizeEvent(
+      {
+        kind: Kind.Seal,
+        content: rumorJson,
+        created_at: Math.floor(Date.now() / 1000),
+        tags: [],
+      },
+      aliceKeys.secretKey,
+    );
+    const gift = createGiftWrap(seal, bobKeys.publicKey);
+    await expect(unwrap(bob, gift)).rejects.toThrow("invalid JSON");
+  });
+});

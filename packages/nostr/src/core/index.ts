@@ -84,6 +84,8 @@ export {
   nobleBackend,
 } from "./key.ts";
 
+export { parseJson } from "./json.ts";
+
 export { createEventVerifier, verifyEvent, type EventVerifier } from "./verifier.ts";
 
 export { EventBuilder, type ProfileMetadata } from "./builder.ts";

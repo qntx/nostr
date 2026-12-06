@@ -6,6 +6,7 @@
  */
 import { abortReason, onAbort, raceSignal } from "../core/abort.ts";
 import { NostrError } from "../core/error.ts";
+import { parseJson } from "../core/json.ts";
 import { utf8Decoder } from "../core/util.ts";
 
 /** Whole-exchange deadline: the request, response headers and the body read together. */
@@ -310,10 +311,8 @@ export async function httpRequest(
     if (read === "bytes") {
       return { ...exchange, data: bytes };
     }
-    let json: unknown;
-    try {
-      json = JSON.parse(utf8Decoder.decode(bytes));
-    } catch {
+    const json: unknown = parseJson(utf8Decoder.decode(bytes));
+    if (json === undefined) {
       throw new HttpError("bad-content");
     }
     return { ...exchange, data: json };

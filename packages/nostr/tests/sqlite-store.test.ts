@@ -418,3 +418,20 @@ describe("SqliteEventStore schema versioning", () => {
     rmSync(path, { force: true });
   });
 });
+
+describe("lone surrogate JSON rejection", () => {
+  test("stored tags containing an escaped lone surrogate use the corrupt-row error path", async () => {
+    const { driver, store } = await openStore();
+    try {
+      const event = note(alice(), "corrupt me", 1);
+      await store.put(event);
+      await driver.run("UPDATE events SET tags = ? WHERE id = ?", [
+        String.raw`[["x","\ud800"]]`,
+        event.id,
+      ]);
+      await expect(store.get(event.id)).rejects.toBeInstanceOf(StorageError);
+    } finally {
+      driver.close();
+    }
+  });
+});

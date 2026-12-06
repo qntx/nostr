@@ -5,6 +5,7 @@
 import { definePlugin, defineRule } from "vite-plus/lint/plugins";
 import type { Context, ESTree, Node, Plugin } from "vite-plus/lint/plugins";
 
+import { jsonParseRule } from "./json-parse.ts";
 import { classifySpecifier, layerMessage } from "./layers-classify.ts";
 
 type Layers = Record<string, string[]>;
@@ -101,7 +102,7 @@ const layersRule = defineRule({
 
 const plugin: Plugin = definePlugin({
   meta: { name: "qntx" },
-  rules: { layers: layersRule },
+  rules: { layers: layersRule, "json-parse": jsonParseRule },
 });
 
 export default plugin;
