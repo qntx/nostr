@@ -871,7 +871,7 @@ fn duplicate_key_detection_scales_linearly() {
         let mut best = core::time::Duration::MAX;
         for _ in 0..3 {
             let start = Instant::now();
-            let _ = RelayMessage::from_json(&frame);
+            drop(RelayMessage::from_json(&frame));
             best = best.min(start.elapsed());
         }
         best
