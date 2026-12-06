@@ -1,3 +1,4 @@
+export { CONVERSATION_KEY_CACHE_SIZE } from "./conversation-keys.ts";
 export { NoSignerError, SignerDisposedError } from "./error.ts";
 export type { NostrSigner } from "./types.ts";
 export { DelegatedSigner, type NostrKeyOperations } from "./delegated.ts";

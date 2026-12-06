@@ -102,6 +102,7 @@ export {
 } from "./core/index.ts";
 
 export {
+  CONVERSATION_KEY_CACHE_SIZE,
   DelegatedSigner,
   KeysSigner,
   Nip07Signer,
@@ -162,8 +163,7 @@ export {
   DEFAULT_MAX_FETCH_EVENTS,
   MAX_AUTH_SIGNATURES_PER_CONNECTION,
   Pool,
-  RECENT_EVENT_IDS,
-  RecentIds,
+  DEFAULT_MAX_RELAYS,
   Relay,
   STABLE_CONNECTION_MS,
   RelayClosedError,
@@ -175,6 +175,7 @@ export {
   RelayTimeoutError,
   RelayTooManyEventsError,
   isInsecureRelayUrl,
+  type AdmittedRoutedJob,
   type Closer,
   type InvalidEventPolicy,
   type PoolEventMap,
@@ -184,6 +185,7 @@ export {
   type PoolPublishResult,
   type PoolSubscribeOptions,
   type PublishResult,
+  type RelayDialer,
   type RelayEventMap,
   type RelayFetchEnd,
   type RelayFetchResult,
@@ -214,12 +216,18 @@ export {
   IndexedDbEventStore,
   SqliteEventStore,
   StorageError,
+  MAX_FILTER_PLANS,
+  MAX_PENDING_DELETIONS,
+  MAX_TOMBSTONES,
   type EventStore,
+  type MemoryEventStoreOptions,
   type PutResult,
   type NegentropyItem,
   type OutboxBound,
   type IndexedDbEventStoreOptions,
+  type SqliteEventStoreOptions,
   type SqlDriver,
+  type StorageErrorCode,
   type SqlValue,
 } from "./storage/index.ts";
 export {
@@ -234,6 +242,7 @@ export {
   OutboxFeed,
   groupAuthorsByOutboxRelay,
   bareNostrUser,
+  type CreateLoadersOptions,
   type Loaders,
   type ListResult,
   type NostrUser,
@@ -242,7 +251,12 @@ export {
   type ReplaceableLoadResult,
   type OutboxFeedOptions,
 } from "./loaders/index.ts";
-export { Gossip, type GossipRouting, type PubkeyRoutes } from "./gossip/index.ts";
+export {
+  Gossip,
+  type GossipOptions,
+  type GossipRouting,
+  type PubkeyRoutes,
+} from "./gossip/index.ts";
 export {
   admitRelayUrls,
   configuredRelayUrls,

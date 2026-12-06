@@ -11,7 +11,6 @@ import {
   Keys,
   KeysSigner,
   MemoryEventStore,
-  RECENT_EVENT_IDS,
   relayListEventBuilder,
   finalizeEvent,
 } from "../src/index.ts";
@@ -20,6 +19,7 @@ import { Nip17Error, dmRelayListEventBuilder } from "../src/nips/nip17.ts";
 import { encryptToPubkey } from "../src/nips/nip44.ts";
 import { createGiftWrap, createRumor, createSeal, eventToJson, wrap } from "../src/nips/nip59.ts";
 import type { Pool } from "../src/relay/pool.ts";
+import { RECENT_EVENT_IDS } from "../src/relay/recent-ids.ts";
 import { createFakeRelayNetwork } from "../src/testing/index.ts";
 import type { FakeRelayNetwork } from "../src/testing/index.ts";
 

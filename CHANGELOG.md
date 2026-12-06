@@ -183,12 +183,17 @@ A `vX.Y.Z` tag runs `publish-npm.yml` (publishing `packages/nostr`, `packages/no
   NIP-05/NIP-11/Blossom HTTP function and `maxBytes` on the Blossom functions that read a body.
 - `Nip44DecryptOptions` (optional third parameter of `NostrSigner.nip44Decrypt`),
   `CONVERSATION_KEY_CACHE_SIZE`.
-- `RecentIds`, `RECENT_EVENT_IDS`, `SYNC_MAX_NEED_PER_RELAY`, `SyncSummary.deferred`.
+- `SYNC_MAX_NEED_PER_RELAY`, `SyncSummary.deferred`; store limit constants
+  `MAX_PENDING_DELETIONS`, `MAX_TOMBSTONES`, and `MAX_FILTER_PLANS`; signer limit constant
+  `CONVERSATION_KEY_CACHE_SIZE`.
 - Testing: `createFakeNip46Signer` options `secret`, `authUrlRepeat`, `silentMethods`;
   `FakeRelayOptions.unscopedNegentropy`; `AUTH_CREATED_AT_WINDOW_SECONDS`.
 
 ### Changed
 
+- **BREAKING:** `RecentIds` and `RECENT_EVENT_IDS` are no longer exported from any package
+  entry point; they are relay/client implementation details. Tests and downstream experiments
+  must not depend on the dedupe cache.
 - **BREAKING:** TS `Gossip.route` now takes a filter array and returns `GossipRouting`
   (`perRelay`, `remainder`, `skipped`); `RoutedFilter` is removed. nk `Gossip::publish_relays`
   returns `PublishRouting` and `Routing` gains `skipped`. `PoolPublishResult` gains the
