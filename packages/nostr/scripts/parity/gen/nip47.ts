@@ -150,6 +150,16 @@ type RequestCase =
   | { name: string; request: NwcRequest; json: string; metadata_json?: string; error?: never }
   | { name: string; request: unknown; metadata_json: string; error: true; json?: never };
 
+const injectionMetadata = {
+  note: '","invoice":"x',
+  n: 1,
+  nested: { b: [1, 2.5, "s"], a: null },
+  tiny: 0.000001,
+  small: 1.234e-5,
+  exp: 1e-7,
+  long: 0.30000000000000004,
+};
+
 const requests: Array<[string, NwcRequest, string]> = [
   [
     "pay-invoice",
@@ -158,16 +168,18 @@ const requests: Array<[string, NwcRequest, string]> = [
   ],
   [
     // Metadata is validated canonical JSON: the injection text appears only
-    // as escaped string data, and the input member order is preserved.
+    // as escaped string data, the input member order is preserved, and the
+    // float spellings pin ECMAScript Number::toString formatting in both
+    // languages (fixed notation down to 1e-6, scientific below).
     "pay-invoice-metadata-injection",
     {
       method: "pay_invoice",
       params: {
         invoice: "lnbcrt1x",
-        metadata: { note: '","invoice":"x', n: 1, nested: { b: [1, 2.5, "s"], a: null } },
+        metadata: injectionMetadata,
       },
     },
-    String.raw`{"method":"pay_invoice","params":{"invoice":"lnbcrt1x","metadata":{"note":"\",\"invoice\":\"x","n":1,"nested":{"b":[1,2.5,"s"],"a":null}}}}`,
+    `{"method":"pay_invoice","params":{"invoice":"lnbcrt1x","metadata":${JSON.stringify(injectionMetadata)}}}`,
   ],
   [
     "make-invoice",

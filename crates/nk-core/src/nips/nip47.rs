@@ -335,9 +335,11 @@ impl Method {
 /// Constructing a `Metadata` is the only way to write metadata into a
 /// request, and construction validates: [`Metadata::parse`] accepts only a
 /// JSON object with unique member names at every depth, re-escapes strings
-/// (the `JSON.stringify` escapes), writes integers in `0..=2^53-1` as plain
-/// integers and finite non-integral numbers in `serde_json`'s f64 formatting,
-/// and preserves the input's member order. Integral-valued floats (`1.0`,
+/// (the `JSON.stringify` escapes), writes integers with |n| <= 2^53-1 as
+/// plain integers and finite non-integral numbers in ECMA-262
+/// `Number::toString` formatting, and preserves the input's member order:
+/// the canonical form is byte-identical to what `JSON.stringify` writes for
+/// the same value in TypeScript. Integral-valued floats (`1.0`,
 /// `1e3`, `-0`) and integers outside the safe range are rejected — they are
 /// the wire profile's non-canonical forms. Splicing unvalidated text into
 /// the request JSON is therefore impossible.
@@ -425,8 +427,84 @@ mod metadata_json {
         if !value.is_finite() || value.fract() == 0.0 {
             return Err(E::custom("non-canonical number"));
         }
+        push_ecma_f64::<E>(out, value)
+    }
+
+    /// Writes a finite non-integral f64 exactly as ECMA-262 `Number::toString`
+    /// (and therefore `JSON.stringify`) would: `serde_json`'s ryu output already
+    /// carries the shortest round-trip digits, only the notation differs
+    /// (fixed vs scientific cutovers). Returns `Err` instead of panicking if
+    /// the ryu text ever deviates from the expected shape.
+    fn push_ecma_f64<E: DeError>(out: &mut String, value: f64) -> Result<(), E> {
+        let bad = || E::custom("non-canonical number");
         let encoded = serde_json::to_string(&value).map_err(E::custom)?;
-        out.push_str(&encoded);
+        let unsigned = encoded.strip_prefix('-').unwrap_or(&encoded);
+        let negative = encoded.len() != unsigned.len();
+        let (mantissa, exponent) = match unsigned.split_once(['e', 'E']) {
+            Some((m, e)) => (m, e.parse::<i32>().map_err(|_| bad())?),
+            None => (unsigned, 0),
+        };
+        let (int_part, frac_part) = match mantissa.split_once('.') {
+            Some((i, fr)) => (i, fr),
+            None => (mantissa, ""),
+        };
+        if !int_part.bytes().all(|b| b.is_ascii_digit())
+            || !frac_part.bytes().all(|b| b.is_ascii_digit())
+            || int_part.is_empty() && frac_part.is_empty()
+        {
+            return Err(bad());
+        }
+        // value = digits x 10^(exponent - len(frac)); renormalize to
+        // value = 0.digits x 10^n with leading zeros of the digit run
+        // stripped (z of them) and trailing zeros dropped.
+        let digits_raw = alloc::format!("{int_part}{frac_part}");
+        let z = digits_raw.len() - digits_raw.trim_start_matches('0').len();
+        let digits = digits_raw.trim_start_matches('0').trim_end_matches('0');
+        if digits.is_empty() {
+            return Err(bad());
+        }
+        let point = i32::try_from(int_part.len()).map_err(|_| bad())?;
+        let zi = i32::try_from(z).map_err(|_| bad())?;
+        let n = point.saturating_add(exponent).saturating_sub(zi);
+        let k = i32::try_from(digits.len()).map_err(|_| bad())?;
+
+        if negative {
+            out.push('-');
+        }
+        if k <= n && n <= 21 {
+            // Integral form — unreachable for non-integral values, kept per
+            // spec for completeness.
+            out.push_str(digits);
+            for _ in 0..n - k {
+                out.push('0');
+            }
+        } else if 0 < n && n <= 21 {
+            let split = usize::try_from(n).map_err(|_| bad())?;
+            let (head, tail) = digits.split_at(split.min(digits.len()));
+            out.push_str(head);
+            out.push('.');
+            out.push_str(tail);
+        } else if -6 < n && n <= 0 {
+            out.push_str("0.");
+            for _ in 0..-n {
+                out.push('0');
+            }
+            out.push_str(digits);
+        } else {
+            out.push_str(&digits[..1]);
+            if digits.len() > 1 {
+                out.push('.');
+                out.push_str(&digits[1..]);
+            }
+            out.push('e');
+            let e = n - 1;
+            if e < 0 {
+                out.push('-');
+            } else {
+                out.push('+');
+            }
+            out.push_str(&e.unsigned_abs().to_string());
+        }
         Ok(())
     }
 
@@ -1360,6 +1438,39 @@ mod tests {
         assert_eq!(
             request.to_json(),
             "{\"method\":\"pay_invoice\",\"params\":{\"invoice\":\"lnbcrt1x\",\"metadata\":{\"note\":\"\\\",\\\"invoice\\\":\\\"x\",\"n\":1,\"nested\":{\"b\":[1,2.5,\"s\"],\"a\":null}}}}"
+        );
+    }
+
+    #[test]
+    fn metadata_floats_use_ecmascript_formatting() {
+        // Expected strings captured from `JSON.stringify` (bun).
+        let cases = [
+            ("1.5", "1.5"),
+            ("-2.5e-10", "-2.5e-10"),
+            ("123.456", "123.456"),
+            ("0.1", "0.1"),
+            ("0.000001", "0.000001"),
+            ("0.0000012345", "0.0000012345"),
+            ("1.234e-5", "0.00001234"),
+            ("0.00001", "0.00001"),
+            ("1e-7", "1e-7"),
+            ("1.5e-7", "1.5e-7"),
+            ("5e-324", "5e-324"),
+            ("123456789012.5", "123456789012.5"),
+            ("0.30000000000000004", "0.30000000000000004"),
+        ];
+        for (input, expected) in cases {
+            let parsed = Metadata::parse(&alloc::format!("{{\"n\":{input}}}")).unwrap();
+            assert_eq!(
+                parsed.as_str(),
+                alloc::format!("{{\"n\":{expected}}}"),
+                "{input}"
+            );
+        }
+        // DBL_MAX is integral-valued and therefore rejected.
+        assert_eq!(
+            Metadata::parse("{\"n\":1.7976931348623157e308}"),
+            Err(Error::Metadata)
         );
     }
 

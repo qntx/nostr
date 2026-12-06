@@ -369,12 +369,16 @@
                 "s"
               ],
               "a": null
-            }
+            },
+            "tiny": 0.000001,
+            "small": 0.00001234,
+            "exp": 1e-7,
+            "long": 0.30000000000000004
           }
         }
       },
-      "json": "{\"method\":\"pay_invoice\",\"params\":{\"invoice\":\"lnbcrt1x\",\"metadata\":{\"note\":\"\\\",\\\"invoice\\\":\\\"x\",\"n\":1,\"nested\":{\"b\":[1,2.5,\"s\"],\"a\":null}}}}",
-      "metadata_json": "{\"note\":\"\\\",\\\"invoice\\\":\\\"x\",\"n\":1,\"nested\":{\"b\":[1,2.5,\"s\"],\"a\":null}}"
+      "json": "{\"method\":\"pay_invoice\",\"params\":{\"invoice\":\"lnbcrt1x\",\"metadata\":{\"note\":\"\\\",\\\"invoice\\\":\\\"x\",\"n\":1,\"nested\":{\"b\":[1,2.5,\"s\"],\"a\":null},\"tiny\":0.000001,\"small\":0.00001234,\"exp\":1e-7,\"long\":0.30000000000000004}}}",
+      "metadata_json": "{\"note\":\"\\\",\\\"invoice\\\":\\\"x\",\"n\":1,\"nested\":{\"b\":[1,2.5,\"s\"],\"a\":null},\"tiny\":0.000001,\"small\":0.00001234,\"exp\":1e-7,\"long\":0.30000000000000004}"
     },
     {
       "name": "make-invoice",
