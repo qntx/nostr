@@ -42,8 +42,8 @@ async fn expired_put_is_refused_and_never_served() {
         .reconcile(Filter::new().kinds([Kind::new(1)]).expect("filter"), vec![])
         .await
         .expect("reconcile");
-    assert!(reconciliation.have.is_empty());
-    assert!(reconciliation.need.is_empty());
+    assert_eq!(reconciliation.have.len(), 0);
+    assert_eq!(reconciliation.need.len(), 0);
 }
 
 #[tokio::test]

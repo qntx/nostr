@@ -475,7 +475,7 @@ async fn sync_down_reports_locally_expired_event() {
         nk::store::MemoryStore::new().with_clock(move || Timestamp::from_secs(expires + 1)),
     );
     let client = client(vec![mock.url()], |options| {
-        options.store = local_store.clone();
+        options.store = Arc::<nk::store::MemoryStore>::clone(&local_store);
     });
     let report = client
         .sync_with(
