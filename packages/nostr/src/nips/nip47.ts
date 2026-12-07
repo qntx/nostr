@@ -1237,12 +1237,14 @@ export class NwcClient {
     void (async (): Promise<void> => {
       try {
         const encryption = await step(this.encryption());
-        const createdAt = nowSeconds();
+        const startedAt = Date.now();
+        const deadline = startedAt + timeoutMs;
+        const createdAt = Math.floor(startedAt / 1000);
         const sentRequest = await step(
           encodeRequest(scopedSigner, this.walletPubkey, request, {
             encryption,
             createdAt,
-            expiration: createdAt + Math.ceil(timeoutMs / 1000),
+            expiration: Math.ceil(deadline / 1000),
           }),
         );
 
@@ -1298,13 +1300,16 @@ export class NwcClient {
           );
         }
 
-        timer = setTimeout(() => {
-          if (sent) {
-            fail(new NwcTimeoutError("wallet response timed out"));
-          } else {
-            fail(invalid("no wallet relay became ready before the request timeout"));
-          }
-        }, timeoutMs);
+        timer = setTimeout(
+          () => {
+            if (sent) {
+              fail(new NwcTimeoutError("wallet response timed out"));
+            } else {
+              fail(invalid("no wallet relay became ready before the request timeout"));
+            }
+          },
+          Math.max(0, deadline - Date.now()),
+        );
 
         try {
           await step(live.promise);

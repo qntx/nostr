@@ -409,7 +409,8 @@ export function createFakeNwcWallet(opts: FakeNwcWalletOptions): FakeNwcWallet {
     const from = typeof params["from"] === "number" ? params["from"] : 0;
     const until = typeof params["until"] === "number" ? params["until"] : now;
     const offset = typeof params["offset"] === "number" ? params["offset"] : 0;
-    const filtered = transactions
+    const filtered = [...transactions]
+      .reverse()
       .filter((tx) => tx.created_at >= from && tx.created_at <= until)
       .filter((tx) =>
         params["type"] === "incoming" || params["type"] === "outgoing"
