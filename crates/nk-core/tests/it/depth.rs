@@ -465,12 +465,21 @@ fn nip47_deep_rejected() {
 /// The small-stack budget a bounded (≤128 levels) `serde_json::Value` parse
 /// needs, with 2x margin over the measured minimum — see
 /// `measure_nip47_stack` for the measurement. Measured minimum at depth 120
-/// on aarch64-apple-darwin: 17 304 bytes in both the debug-assertions test
-/// profile (opt-level 2) and release — macOS rounds thread stacks to 16 KiB
-/// pages, so identical figures are expected; the probe resolution is 1 KiB.
-/// 2x margin, rounded up: 36 KiB.
+/// (probe resolution 1 KiB):
+///
+/// - aarch64-apple-darwin: 17 304 bytes debug, 17 304 release — macOS
+///   rounds thread stacks to 16 KiB pages, so identical figures are
+///   expected.
+/// - x86_64-unknown-linux-gnu: 34 576 bytes debug, 37 624 release — glibc
+///   honors stack sizes at or above its ~24 KiB floor exactly, and x86_64
+///   frames cost about twice the aarch64 ones per recursion level.
+/// - aarch64-unknown-linux-gnu: not measurable — glibc clamps every thread
+///   stack to a 137 216-byte minimum, so any requested size passes.
+///
+/// 2x margin over the worst measurement (37 624), rounded up to a 4 KiB
+/// multiple: 76 KiB.
 fn nip47_small_stack() -> usize {
-    36 * 1024
+    76 * 1024
 }
 
 #[test]
