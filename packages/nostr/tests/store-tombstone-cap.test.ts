@@ -111,7 +111,9 @@ describe("direct tombstone cap", () => {
     await assertRealCap(async (event) => store.put(event));
     const rows = await driver.all<{ total: number }>(`SELECT total FROM tombstone_total`);
     expect(rows[0]?.total).toBe(MAX_TOMBSTONES);
-  }, 30_000);
+    // hang guard only: filling the real 100k-tombstone cap in sqlite is CPU-bound
+    // real work (34 s worst under CPU load, x3 margin); no timing is asserted.
+  }, 105_000);
 
   describe("IndexedDbEventStore", () => {
     let mock: IdbMock;

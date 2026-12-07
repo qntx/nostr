@@ -7,6 +7,7 @@ import type { Context, ESTree, Node, Plugin } from "vite-plus/lint/plugins";
 
 import { jsonParseRule } from "./json-parse.ts";
 import { classifySpecifier, layerMessage } from "./layers-classify.ts";
+import { realTimeWaitRule } from "./real-time-wait.ts";
 
 type Layers = Record<string, string[]>;
 
@@ -102,7 +103,7 @@ const layersRule = defineRule({
 
 const plugin: Plugin = definePlugin({
   meta: { name: "qntx" },
-  rules: { layers: layersRule, "json-parse": jsonParseRule },
+  rules: { layers: layersRule, "json-parse": jsonParseRule, "real-time-wait": realTimeWaitRule },
 });
 
 export default plugin;

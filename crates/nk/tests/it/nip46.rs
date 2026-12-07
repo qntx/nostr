@@ -63,6 +63,8 @@ struct BunkerCfg {
     /// This method is never answered.
     silent: Option<Method>,
     tamper: Tamper,
+    /// Counts every decrypted request the bunker receives (for barriers).
+    requests_seen: Arc<AtomicUsize>,
     /// Counts `auth_url` replies sent (for assertions).
     auth_sent: Arc<AtomicUsize>,
     /// Records when each `auth_url` reply send starts.
@@ -209,6 +211,7 @@ async fn bunker_loop(relays: Vec<RelayUrl>, remote: Keys, user: Keys, cfg: Bunke
         let Ok(req) = Request::from_json(&payload) else {
             continue;
         };
+        cfg.requests_seen.fetch_add(1, AOrd::Relaxed);
         if cfg.silent.as_ref() == Some(&req.method) {
             continue;
         }
@@ -257,6 +260,7 @@ async fn bunker_loop(relays: Vec<RelayUrl>, remote: Keys, user: Keys, cfg: Bunke
                     },
                 )
                 .await;
+                // real-time: bunker answer spacing — the margin the deadline tests measure
                 tokio::time::sleep(cfg.auth_delay).await;
             }
             if cfg.auth_then_silent {
@@ -491,7 +495,7 @@ async fn auth_url_extends_the_deadline() {
         &mut [&mut mock],
         BunkerCfg {
             auth_url_for: Some(Method::SignEvent),
-            auth_delay: Duration::from_millis(600),
+            auth_delay: Duration::from_secs(4),
             ..BunkerCfg::default()
         },
     )
@@ -502,8 +506,8 @@ async fn auth_url_extends_the_deadline() {
         &uri_for(&b, &[&mut mock], ""),
         keys_n(0xC5),
         opts(|o| {
-            o.request_timeout = Duration::from_millis(300);
-            o.auth_timeout = Duration::from_secs(3);
+            o.request_timeout = Duration::from_secs(2);
+            o.auth_timeout = Duration::from_secs(10);
             o.on_auth_url = Some(Arc::new(move |u| {
                 seen2.lock().expect("lock").push(u.to_owned());
             }));
@@ -511,6 +515,10 @@ async fn auth_url_extends_the_deadline() {
     )
     .await
     .expect("connect");
+    // Margins: the auth_url is loopback-prompt against the 2s bare request
+    // deadline (~2s of slack); the answer lands 4s after the auth_url — 2s
+    // past the bare deadline, so completing at all proves the auth_url
+    // extended it; the extended 10s deadline leaves another ~6s of slack.
     let unsigned = EventBuilder::new(Kind::new(1), "auth me").build(b.user.public_key());
     signer
         .sign_event(unsigned)
@@ -569,7 +577,13 @@ async fn auth_url_accepts_the_first_valid_https_only() {
 async fn repeated_auth_url_does_not_rearm_the_deadline() {
     let mut mock = MockRelay::start().await.expect("mock");
     let valid = "https://auth.example/again";
-    let auth_timeout = Duration::from_millis(600);
+    // Margins: the correct deadline is first_send + auth_timeout (4s); the
+    // second auth_url is sent 2s after the first — 2s before the correct
+    // deadline, so it provably arrives while the request is still pending —
+    // and the re-armed deadline it must not set is second_send + 4s, another
+    // 2s past the correct one. The first auth_url is loopback-prompt against
+    // the 2s bare request deadline.
+    let auth_timeout = Duration::from_secs(4);
     let sent = Arc::new(AtomicUsize::new(0));
     let send_times = Arc::new(Mutex::new(Vec::new()));
     let b = bunker(
@@ -577,7 +591,7 @@ async fn repeated_auth_url_does_not_rearm_the_deadline() {
         BunkerCfg {
             auth_url_for: Some(Method::SignEvent),
             auth_urls: vec![String::from(valid), String::from(valid)],
-            auth_delay: Duration::from_millis(400),
+            auth_delay: Duration::from_secs(2),
             auth_then_silent: true,
             auth_sent: Arc::clone(&sent),
             auth_send_times: Arc::clone(&send_times),
@@ -591,7 +605,7 @@ async fn repeated_auth_url_does_not_rearm_the_deadline() {
         &uri_for(&b, &[&mut mock], ""),
         keys_n(0xCB),
         opts(|o| {
-            o.request_timeout = Duration::from_millis(300);
+            o.request_timeout = Duration::from_secs(2);
             o.auth_timeout = auth_timeout;
             o.on_auth_url = Some(Arc::new(move |u| {
                 seen2.lock().expect("lock").push(u.to_owned());
@@ -607,12 +621,18 @@ async fn repeated_auth_url_does_not_rearm_the_deadline() {
         Err(Nip46Error::Timeout) => {}
         other => panic!("expected Timeout, got {other:?}"),
     }
+    // Both are ordering statements between recorded instants with the 2s
+    // margins named above — not measurements of elapsed time.
     assert_eq!(sent.load(AOrd::Relaxed), 2);
     let second_sent = {
         let times = send_times.lock().expect("lock");
         assert_eq!(times.len(), 2);
         times[1]
     };
+    assert!(
+        second_sent < ended_at,
+        "the repeated auth_url must arrive while the request is pending"
+    );
     let rearmed_deadline = second_sent + auth_timeout;
     assert!(
         ended_at < rearmed_deadline,
@@ -641,6 +661,8 @@ async fn silent_method_times_out() {
     )
     .await
     .expect("attach");
+    // Not a race: the bunker never answers, so the timeout is the only
+    // possible outcome — a slow machine only delays it.
     match signer.ping().await {
         Err(Nip46Error::Timeout) => {}
         other => panic!("expected Timeout, got {other:?}"),
@@ -850,10 +872,12 @@ async fn nostrconnect_client_mismatch() {
 #[tokio::test]
 async fn close_resolves_pending_with_closed() {
     let mut mock = MockRelay::start().await.expect("mock");
+    let requests_seen = Arc::new(AtomicUsize::new(0));
     let b = bunker(
         &mut [&mut mock],
         BunkerCfg {
             silent: Some(Method::Ping),
+            requests_seen: Arc::clone(&requests_seen),
             ..BunkerCfg::default()
         },
     )
@@ -865,11 +889,19 @@ async fn close_resolves_pending_with_closed() {
     )
     .await
     .expect("attach");
+    let baseline = requests_seen.load(AOrd::Relaxed);
     let pending = tokio::spawn({
         let signer = signer.clone();
         async move { signer.ping().await }
     });
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    // Ordering barrier: close only after the ping request has provably
+    // reached the bunker, so the ping is in flight when close() runs.
+    wait_until(
+        Duration::from_secs(5),
+        || requests_seen.load(AOrd::Relaxed) > baseline,
+        "ping never reached the bunker",
+    )
+    .await;
     signer.close().await;
     match pending.await.expect("join") {
         Err(Nip46Error::Closed) => {}

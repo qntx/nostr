@@ -135,6 +135,7 @@ async fn send_fails_without_dm_relays() {
         matches!(err, ClientError::NoDmRelays(pk) if pk == bob.public_key()),
         "{err:?}"
     );
+    // Absence window: a slow machine only weakens it.
     assert!(
         mock_b
             .wait_for_frame("EVENT", Duration::from_millis(200))

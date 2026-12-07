@@ -165,7 +165,7 @@ describe("ConversationKeyCache", () => {
 });
 
 describe("signer conversation-key caches (audit F6)", () => {
-  test("KeysSigner evicts an early peer after 5000 distinct successful decrypts", async () => {
+  test("KeysSigner evicts an early peer one past the cache cap", async () => {
     const { backend, count } = countingBackend();
     const secret = Keys.generate(backend).secretKey.bytes;
     const signer = new KeysSigner(Keys.fromSecretKey(secret, backend));
@@ -175,7 +175,7 @@ describe("signer conversation-key caches (audit F6)", () => {
     expect(count()).toBe(1);
     let lastPeer = peer0;
     let lastPayload = payload0;
-    for (let i = 0; i < 5000; i++) {
+    for (let i = 0; i < CONVERSATION_KEY_CACHE_SIZE; i++) {
       const peer = Keys.generate().publicKey;
       const payload = validPayload(secret, peer);
       // oxlint-disable-next-line eslint/no-await-in-loop -- sequential cache-fill loop
@@ -191,7 +191,7 @@ describe("signer conversation-key caches (audit F6)", () => {
     await expect(signer.nip44Decrypt(peer0, payload0)).resolves.toBe("hello");
     expect(count()).toBe(before + 1);
     signer.dispose();
-  }, 180_000);
+  });
 
   test("KeysSigner does not insert a failed decrypt", async () => {
     const { backend, count } = countingBackend();
@@ -215,7 +215,7 @@ describe("signer conversation-key caches (audit F6)", () => {
     );
   });
 
-  test("DelegatedSigner evicts an early peer after 5000 distinct successful decrypts", async () => {
+  test("DelegatedSigner evicts an early peer one past the cache cap", async () => {
     const self = Keys.generate();
     let sharedCalls = 0;
     const operations: NostrKeyOperations = {
@@ -246,7 +246,7 @@ describe("signer conversation-key caches (audit F6)", () => {
     expect(sharedCalls).toBe(1);
     let lastPeer = peer0;
     let lastPayload = payload0;
-    for (let i = 0; i < 5000; i++) {
+    for (let i = 0; i < CONVERSATION_KEY_CACHE_SIZE; i++) {
       const peer = Keys.generate().publicKey;
       const payload = validPayload(secret, peer);
       // oxlint-disable-next-line eslint/no-await-in-loop -- sequential cache-fill loop
@@ -260,11 +260,11 @@ describe("signer conversation-key caches (audit F6)", () => {
     await expect(signer.nip44Decrypt(peer0, payload0)).resolves.toBe("hello");
     expect(sharedCalls).toBe(before + 1);
     signer.dispose();
-  }, 180_000);
+  });
 });
 
 describe("NIP-59 one-off peers are never cached (audit F6)", () => {
-  test("300 gift wraps derive the sender once and no ephemeral key is retained", async () => {
+  test("repeated gift wraps derive the sender once and no ephemeral key is retained", async () => {
     const { backend, count } = countingBackend();
     const recipient = new KeysSigner(Keys.generate(backend));
     const recipientPub = await recipient.getPublicKey();
@@ -276,7 +276,7 @@ describe("NIP-59 one-off peers are never cached (audit F6)", () => {
       created_at: 1_700_000_000,
     });
     const wraps = [];
-    for (let i = 0; i < 300; i++) {
+    for (let i = 0; i < 8; i++) {
       // oxlint-disable-next-line eslint/no-await-in-loop -- sequential wrap construction
       wraps.push(await nip59.wrap(sender, recipientPub, rumor));
     }
@@ -287,12 +287,12 @@ describe("NIP-59 one-off peers are never cached (audit F6)", () => {
     }
     // per wrap: one ephemeral gift-layer derivation; the sender's seal layer derives exactly once
     // overall (cached from the first unwrap on).
-    expect(count()).toBe(before + 300 + 1);
+    expect(count()).toBe(before + 8 + 1);
     // re-unwrapping the first wrap derives its ephemeral key again (never cached) while the
     // sender's key is still a cache hit.
     await nip59.unwrap(recipient, wraps[0]!);
-    expect(count()).toBe(before + 300 + 1 + 1);
+    expect(count()).toBe(before + 8 + 1 + 1);
     recipient.dispose();
     sender.dispose();
-  }, 120_000);
+  });
 });

@@ -29,17 +29,22 @@ async fn settle() {
 }
 
 async fn assert_returns_to_baseline(baseline: usize) {
-    for _ in 0..500 {
-        if alive_tasks() == baseline {
-            return;
-        }
+    // Real-time budget: several callers pause the tokio clock, so a tokio
+    // sleep costs no real time while socket teardown is real I/O — the
+    // iteration count must be bounded by the wall clock instead. The 10s
+    // budget only bounds a hang; each iteration still yields so the runtime
+    // can process the teardown.
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while alive_tasks() != baseline {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "tasks did not return to baseline: baseline {baseline}, alive {}",
+            alive_tasks()
+        );
         tokio::task::yield_now().await;
+        // real-time: wall-clock poll — under a paused clock a virtual sleep costs nothing
         tokio::time::sleep(Duration::from_millis(1)).await;
     }
-    panic!(
-        "tasks did not return to baseline: baseline {baseline}, alive {}",
-        alive_tasks()
-    );
 }
 
 #[tokio::test]

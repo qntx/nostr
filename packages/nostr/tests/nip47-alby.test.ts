@@ -11,6 +11,7 @@ import { Pool } from "../src/relay/pool.ts";
 import { KeysSigner } from "../src/signer/keys.ts";
 import { createFakeNwcWallet } from "../src/testing/nwc.ts";
 import { serveFakeRelay } from "../src/testing/serve.ts";
+import { waitUntil } from "./helpers/wait.ts";
 
 const WALLET_SK = "05".padStart(64, "0");
 const CLIENT_SK = "06".padStart(64, "0");
@@ -31,24 +32,13 @@ const tx = (overrides: Partial<Nip47Transaction> = {}): Nip47Transaction => ({
   ...overrides,
 });
 
-async function waitFor(check: () => boolean, timeoutMs = 5000): Promise<void> {
-  const start = Date.now();
-  while (Date.now() - start < timeoutMs) {
-    if (check()) {
-      return;
-    }
-    // oxlint-disable-next-line eslint/no-await-in-loop -- subscription registration is inherently polled
-    await new Promise((resolve) => setTimeout(resolve, 20));
-  }
-  throw new Error("timed out waiting for condition");
-}
-
 function ourClient(uri: string, signer: KeysSigner, pool: Pool): NwcClient {
   const connection = parseNwcUri(uri);
   return new NwcClient({
     connection: { walletPubkey: connection.walletPubkey, relays: connection.relays },
     signer,
     pool,
+    // real-time: the wallet service runs over a real loopback relay — hang-guard budget
     timeoutMs: 8000,
   });
 }
@@ -117,7 +107,7 @@ describe("NwcClient × @getalby/sdk NWCWalletService", () => {
         ["payment_received"],
       );
       stop = await service.subscribe(keypair, handlers);
-      await waitFor(() => served.relay.events().some((event) => event.kind === 13194));
+      await waitUntil(() => served.relay.events().some((event) => event.kind === 13194));
 
       const info = await client.getInfo();
       expect(info.alias).toBe("alby-interop");
@@ -145,7 +135,7 @@ describe("NwcClient × @getalby/sdk NWCWalletService", () => {
         notification_type: "payment_received",
         notification: tx(),
       });
-      await waitFor(() => seen.length === 1);
+      await waitUntil(() => seen.length === 1);
       expect(seen).toStrictEqual(["payment_received"]);
       notifications.close();
 
@@ -228,12 +218,19 @@ describe("@getalby/sdk NWCClient × createFakeNwcWallet", () => {
         });
 
         const seen: string[] = [];
+        const reqsBefore = served.relay
+          .clientMessages()
+          .filter((msg) => Array.isArray(msg) && msg[0] === "REQ").length;
         unsubscribe = await alby.subscribeNotifications((notification) => {
           seen.push(notification.notification_type);
         });
-        await new Promise((resolve) => setTimeout(resolve, 200));
+        await waitUntil(
+          () =>
+            served.relay.clientMessages().filter((msg) => Array.isArray(msg) && msg[0] === "REQ")
+              .length > reqsBefore,
+        );
         await wallet.receive({ amount: 500 });
-        await waitFor(() => seen.includes("payment_received"));
+        await waitUntil(() => seen.includes("payment_received"));
         expect(wallet.requests.every((request) => request.encryption === scheme)).toBe(true);
       } finally {
         unsubscribe?.();

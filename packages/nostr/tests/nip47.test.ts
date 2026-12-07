@@ -29,6 +29,7 @@ import type {
   FakeNwcWalletOptions,
 } from "../src/testing/index.ts";
 import { expectNoSecretLeak } from "./helpers/error-leak.ts";
+import { turn, waitUntil } from "./helpers/wait.ts";
 
 const URL1 = "wss://nwc-one.test";
 const URL2 = "wss://nwc-two.test";
@@ -41,6 +42,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   for (const close of closers.splice(0)) {
     close();
   }
@@ -77,6 +79,7 @@ async function setup(
     connection: { walletPubkey: connection.walletPubkey, relays: connection.relays },
     signer,
     pool: clientPool,
+    // real-time: shared setup helper — virtual under the fake-clock tests, a hang guard otherwise
     timeoutMs: 1500,
   });
   closers.push(() => {
@@ -97,20 +100,8 @@ async function captureError(promise: Promise<unknown>): Promise<unknown> {
   throw new Error("expected rejection");
 }
 
-async function waitFor(check: () => boolean, timeoutMs = 1500): Promise<void> {
-  const start = Date.now();
-  while (Date.now() - start < timeoutMs) {
-    if (check()) {
-      return;
-    }
-    // oxlint-disable-next-line eslint/no-await-in-loop -- polling requires sequential sleeps
-    await new Promise((resolve) => setTimeout(resolve, 5));
-  }
-  throw new Error("timed out waiting for condition");
-}
-
 async function waitForNotificationReq(kind: number): Promise<void> {
-  await waitFor(() =>
+  await waitUntil(() =>
     clientMessages().some(
       (msg) =>
         Array.isArray(msg) &&
@@ -451,6 +442,7 @@ describe("NwcClient methods and errors", () => {
   });
 
   test("hand-encoded nip04 request to a nip44-only wallet returns UNSUPPORTED_ENCRYPTION", async () => {
+    vi.useFakeTimers();
     const { wallet, signer, pool: clientPool } = await setup({ encryptions: ["nip44_v2"] });
     const sent = await encodeRequest(
       signer,
@@ -554,7 +546,7 @@ describe("NwcClient transport behavior", () => {
     expect((preErr as { cause?: unknown }).cause).toBe(reason);
     const mid = new AbortController();
     const pending = client.getBalance({ signal: mid.signal });
-    await waitFor(() =>
+    await waitUntil(() =>
       clientMessages().some(
         (msg) => Array.isArray(msg) && msg[0] === "EVENT" && (msg[1] as Event).kind === 23194,
       ),
@@ -563,7 +555,7 @@ describe("NwcClient transport behavior", () => {
     const midErr = await captureError(pending);
     expect(midErr).toMatchObject({ name: "NwcCancelledError", code: "outcome-unknown" });
     expect((midErr as { cause?: unknown }).cause).toBe(reason);
-    await waitFor(() => clientMessages().some((msg) => Array.isArray(msg) && msg[0] === "CLOSE"));
+    await waitUntil(() => clientMessages().some((msg) => Array.isArray(msg) && msg[0] === "CLOSE"));
   });
 
   test("close() rejects in-flight requests synchronously with NwcCancelledError", async () => {
@@ -577,6 +569,7 @@ describe("NwcClient transport behavior", () => {
   });
 
   test("abort during signing publishes nothing (not-sent), close during encrypt rejects", async () => {
+    vi.useFakeTimers();
     // gated signer: encryption and signEvent block on gates the test controls
     const wallet = createFakeNwcWallet({
       balance: 100_000,
@@ -622,14 +615,14 @@ describe("NwcClient transport behavior", () => {
     const reason = new Error("abort mid-sign");
     const pending = client.getBalance({ signal: controller.signal });
     const rejection = captureError(pending);
-    await waitFor(() => signEntered);
+    await waitUntil(() => signEntered);
     controller.abort(reason);
     const error = await rejection;
     expect(error).toMatchObject({ name: "NwcCancelledError", code: "not-sent" });
     expect((error as { cause?: unknown }).cause).toBe(reason);
     releaseSign();
     // even after the gate opens, the cancelled pipeline must not reach the wire
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    await turn();
     expect(
       clientMessages().filter(
         (msg) => Array.isArray(msg) && msg[0] === "EVENT" && (msg[1] as Event).kind === 23194,
@@ -647,7 +640,7 @@ describe("NwcClient transport behavior", () => {
     };
     const second = client.makeInvoice({ amount: 100 });
     const rejection2 = captureError(second);
-    await waitFor(() => clientMessages().some((msg) => Array.isArray(msg) && msg[0] === "REQ"));
+    await waitUntil(() => clientMessages().some((msg) => Array.isArray(msg) && msg[0] === "REQ"));
     client.close();
     const err2 = await rejection2;
     expect(err2).toMatchObject({ name: "NwcCancelledError", code: "not-sent" });
@@ -656,18 +649,23 @@ describe("NwcClient transport behavior", () => {
   });
 
   test("publish refused by every relay fails immediately instead of timing out", async () => {
+    vi.useFakeTimers({ now: 1_800_000_000_000 });
     const { client } = await setup();
     net.relay(URL1, { rateLimited: true });
     const start = Date.now();
     await expect(client.getBalance({ timeoutMs: 1000 })).rejects.toThrow(NwcError);
-    expect(Date.now() - start).toBeLessThan(600);
+    expect(Date.now() - start).toBe(0);
   });
 
   test("instant replies survive relay latency (REQ reaches the relay before EVENT)", async () => {
+    vi.useFakeTimers();
     const url = "wss://nwc-latency.test";
-    net.relay(url, { latencyMs: 20 });
     const { client } = await setup({}, [url]);
-    const latencyBalance = await client.getBalance();
+    // Latency is set only after the handshake so setup does not depend on it.
+    net.relay(url, { latencyMs: 20 });
+    const balanceP = client.getBalance();
+    await vi.advanceTimersByTimeAsync(100);
+    const latencyBalance = await balanceP;
     expect(latencyBalance.balance).toBe(100_000);
     const messages = clientMessages(url);
     const reqIndex = messages.findIndex(
@@ -691,9 +689,13 @@ describe("NwcClient transport behavior", () => {
   });
 
   test("a timeout before any relay is ready is NwcError rather than NwcTimeoutError", async () => {
+    vi.useFakeTimers({ now: 1_800_000_000_000 });
     const { client } = await setup();
+    await client.encryption();
     net.relay(URL1, { latencyMs: 400 });
-    const failure = await client.getBalance({ timeoutMs: 60 }).catch((error: unknown) => error);
+    const failureP = client.getBalance({ timeoutMs: 60 }).catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(60);
+    const failure = await failureP;
     expect(failure).toBeInstanceOf(NwcError);
     expect(failure).not.toBeInstanceOf(NwcTimeoutError);
     expect((failure as Error).message).toContain("no wallet relay became ready");
@@ -714,6 +716,7 @@ describe("NwcClient transport behavior", () => {
   });
 
   test("close rejects in-flight requests with NwcError and messages never leak the secret", async () => {
+    vi.useFakeTimers();
     const { wallet, client, secretHex } = await setup();
     wallet.setSilent(true);
     const pending = client.getBalance({ timeoutMs: 2000 });
@@ -744,7 +747,7 @@ describe("NIP-04 wallets and notifications", () => {
     const sub = await client.subscribeNotifications((n) => seen.push(n.type));
     await waitForNotificationReq(23196);
     await wallet.receive({ amount: 500, description: "gift" });
-    await waitFor(() => seen.includes("payment_received"));
+    await waitUntil(() => seen.includes("payment_received"));
     sub.close();
     expect(seen).toStrictEqual(["payment_received"]);
   });
@@ -755,10 +758,10 @@ describe("NIP-04 wallets and notifications", () => {
     const sub = await client.subscribeNotifications((n) => seen.push(n.type));
     await waitForNotificationReq(23197);
     await wallet.receive({ amount: 400 });
-    await waitFor(() => seen.length === 1);
+    await waitUntil(() => seen.length === 1);
     const invoice = await client.makeInvoice({ amount: 1000 });
     await client.payInvoice({ invoice: invoice.invoice ?? "" });
-    await waitFor(() => seen.includes("payment_sent"));
+    await waitUntil(() => seen.includes("payment_sent"));
     expect(seen.filter((type) => type === "payment_received")).toHaveLength(2);
     expect(seen.filter((type) => type === "payment_sent")).toHaveLength(1);
 
@@ -773,13 +776,13 @@ describe("NIP-04 wallets and notifications", () => {
       forgedKey,
     );
     net.relay(URL1).deliver(forged);
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    await turn();
     const delivered = seen.length;
     expect(delivered).toBe(3);
 
     sub.close();
     await wallet.receive({ amount: 400 });
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    await turn();
     expect(seen).toHaveLength(delivered);
 
     const controller = new AbortController();
@@ -788,7 +791,7 @@ describe("NIP-04 wallets and notifications", () => {
     });
     controller.abort();
     await wallet.receive({ amount: 400 });
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    await turn();
     expect(seen).toHaveLength(delivered);
     forgedKey.secretKey.zeroize();
   });
@@ -796,6 +799,7 @@ describe("NIP-04 wallets and notifications", () => {
 
 describe("forged and replayed responses", () => {
   test("wrong author, replay, wrong recipient, tampered content, and wrong kind are ignored", async () => {
+    vi.useFakeTimers();
     const walletSk = "07".padStart(64, "0");
     const walletKeys = Keys.fromSecretKey(walletSk);
     const walletSigner = new KeysSigner(Keys.fromSecretKey(walletSk));
@@ -805,7 +809,7 @@ describe("forged and replayed responses", () => {
       const capture = clientPool.subscribe([URL1], [{ kinds: [23195] }], {
         onEvent: (event) => captured.push(event),
       });
-      await waitFor(() =>
+      await waitUntil(() =>
         clientMessages().some(
           (msg) =>
             Array.isArray(msg) &&
@@ -813,9 +817,11 @@ describe("forged and replayed responses", () => {
             ((msg[2] as { kinds?: number[] }).kinds ?? []).includes(23195),
         ),
       );
-      const first = await client.getBalance();
+      const firstP = client.getBalance();
+      await vi.advanceTimersByTimeAsync(150);
+      const first = await firstP;
       expect(first.balance).toBe(100_000);
-      await waitFor(() => captured.length === 1);
+      await waitUntil(() => captured.length === 1);
       capture.close();
       const [replayed] = captured;
       expect(replayed).toBeDefined();
@@ -825,7 +831,7 @@ describe("forged and replayed responses", () => {
       await wallet.receive({ amount: 700 });
 
       const pending = client.getBalance({ timeoutMs: 1200 });
-      await waitFor(
+      await waitUntil(
         () =>
           clientMessages().filter(
             (msg) => Array.isArray(msg) && msg[0] === "EVENT" && (msg[1] as Event).kind === 23194,
@@ -899,6 +905,7 @@ describe("forged and replayed responses", () => {
       net.relay(URL1).deliver(tampered);
       net.relay(URL1).deliver(wrongKind);
       attacker.dispose();
+      await vi.advanceTimersByTimeAsync(150);
       await expect(pending).resolves.toMatchObject({ balance: 100_700 });
     } finally {
       walletSigner.dispose();
@@ -907,6 +914,7 @@ describe("forged and replayed responses", () => {
   }, 5000);
 
   test("a silent wallet plus only forged responses times out", async () => {
+    vi.useFakeTimers();
     const walletSk = "08".padStart(64, "0");
     const walletKeys = Keys.fromSecretKey(walletSk);
     const walletSigner = new KeysSigner(Keys.fromSecretKey(walletSk));
@@ -914,7 +922,7 @@ describe("forged and replayed responses", () => {
     try {
       wallet.setSilent(true);
       const pending = client.getBalance({ timeoutMs: 300 });
-      await waitFor(() =>
+      await waitUntil(() =>
         clientMessages().some(
           (msg) => Array.isArray(msg) && msg[0] === "EVENT" && (msg[1] as Event).kind === 23194,
         ),
@@ -948,7 +956,10 @@ describe("forged and replayed responses", () => {
         walletKeys,
       );
       net.relay(URL1).deliver(wrongP);
-      await expect(pending).rejects.toBeInstanceOf(NwcTimeoutError);
+      const rejection = pending.catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(300);
+      const timeoutError = await rejection;
+      expect(timeoutError).toBeInstanceOf(NwcTimeoutError);
     } finally {
       walletSigner.dispose();
       walletKeys.secretKey.zeroize();
@@ -1031,6 +1042,7 @@ describe("F4 request-lifecycle matrix", () => {
       connection: { walletPubkey: walletKeys.publicKey, relays: ["wss://x.test"] },
       signer,
       pool: transport,
+      // real-time: harness default — the tests drive virtual time past it deliberately
       timeoutMs: 30_000,
     });
     return {
@@ -1076,19 +1088,19 @@ describe("F4 request-lifecycle matrix", () => {
     const controller = new AbortController();
     const pending = h.client.getBalance({ signal: controller.signal });
     const rejection = captureError(pending);
-    await waitFor(() => h.encryptCalls() === 1);
+    await waitUntil(() => h.encryptCalls() === 1);
     controller.abort(new Error("mid-encrypt"));
     const error = await rejection;
     expect(error).toMatchObject({ name: "NwcCancelledError", code: "not-sent" });
     h.gates.encrypt.open();
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await turn();
     expect(h.published).toStrictEqual([]);
 
     const h2 = harness();
     h2.gates.sign.open();
     const pending2 = h2.client.getBalance();
     const rejection2 = captureError(pending2);
-    await waitFor(() => h2.encryptCalls() === 1);
+    await waitUntil(() => h2.encryptCalls() === 1);
     h2.client.close();
     const error2 = await rejection2;
     expect(error2).toMatchObject({ name: "NwcCancelledError", code: "not-sent" });
@@ -1103,12 +1115,12 @@ describe("F4 request-lifecycle matrix", () => {
     const controller = new AbortController();
     const pending = h.client.getBalance({ signal: controller.signal });
     const rejection = captureError(pending);
-    await waitFor(() => h.subs.length === 1);
+    await waitUntil(() => h.subs.length === 1);
     // EOSE never arrives; publish must not have started
     controller.abort(new Error("pre-eose abort"));
     const error = await rejection;
     expect(error).toMatchObject({ name: "NwcCancelledError", code: "not-sent" });
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await turn();
     expect(h.published).toStrictEqual([]);
   });
 
@@ -1124,10 +1136,10 @@ describe("F4 request-lifecycle matrix", () => {
     const controller = new AbortController();
     const pending = h.client.getBalance({ signal: controller.signal });
     const rejection = captureError(pending);
-    await waitFor(() => h.subs.length === 1);
+    await waitUntil(() => h.subs.length === 1);
     fireEose(h);
     // publish now in flight, gated
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await turn();
     controller.abort(new Error("mid-publish"));
     const error = await rejection;
     expect(error).toMatchObject({ name: "NwcCancelledError", code: "outcome-unknown" });
@@ -1138,9 +1150,9 @@ describe("F4 request-lifecycle matrix", () => {
     h2.gates.sign.open();
     const pending2 = h2.client.getBalance();
     const rejection2 = captureError(pending2);
-    await waitFor(() => h2.subs.length === 1);
+    await waitUntil(() => h2.subs.length === 1);
     fireEose(h2);
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await turn();
     h2.client.close();
     const error2 = await rejection2;
     expect(error2).toMatchObject({ name: "NwcCancelledError", code: "outcome-unknown" });
@@ -1155,11 +1167,11 @@ describe("F4 request-lifecycle matrix", () => {
     const controller = new AbortController();
     const pending = h.client.getBalance({ signal: controller.signal });
     const rejection = captureError(pending);
-    await waitFor(() => h.subs.length === 1);
+    await waitUntil(() => h.subs.length === 1);
     for (const sub of h.subs) {
       (sub.handlers as { onEose?: () => void }).onEose?.();
     }
-    await waitFor(() => h.published.length === 1);
+    await waitUntil(() => h.published.length === 1);
     controller.abort(new Error("waiting for response"));
     const error = await rejection;
     expect(error).toMatchObject({ name: "NwcCancelledError", code: "outcome-unknown" });
@@ -1171,12 +1183,12 @@ describe("F4 request-lifecycle matrix", () => {
     const controller = new AbortController();
     const pending = h.client.makeInvoice({ amount: 100 }, { signal: controller.signal });
     const rejection = captureError(pending);
-    await waitFor(() => h.signCalls() === 1);
+    await waitUntil(() => h.signCalls() === 1);
     controller.abort(new Error("mid-sign"));
     const error = await rejection;
     expect(error).toMatchObject({ name: "NwcCancelledError", code: "not-sent" });
     h.gates.sign.open();
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await turn();
     expect(h.published).toStrictEqual([]);
   });
 });

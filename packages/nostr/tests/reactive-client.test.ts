@@ -5,15 +5,12 @@ import { Client, EventBuilder, Keys } from "../src/index.ts";
 import { createFakeRelayNetwork } from "../src/testing/index.ts";
 import type { FakeRelayNetwork } from "../src/testing/index.ts";
 import { MockWebSocket, MockWebSocketCtor } from "./helpers/mock-ws.ts";
+import { turn, waitUntil } from "./helpers/wait.ts";
 
 const SK = "d217c1ff2f8a65c3e3a1740db3b9f58b8c848bb45e26d00ed4714e4a0f4ceecf";
 
 const A = normalizeURL("wss://a.example");
 const B = normalizeURL("wss://b.example");
-
-async function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
 
 const indexOrderLabel = (event: unknown): string =>
   event === undefined ? "index-late" : "index-first";
@@ -21,18 +18,6 @@ const indexOrderLabel = (event: unknown): string =>
 const lastSocketSentReq = (): boolean =>
   MockWebSocket.instances.length > 0 &&
   MockWebSocket.last().sent.some((s) => (JSON.parse(s) as unknown[])[0] === "REQ");
-
-async function waitUntil(pred: () => boolean, timeoutMs = 500): Promise<void> {
-  const start = Date.now();
-  while (Date.now() - start < timeoutMs) {
-    if (pred()) {
-      return;
-    }
-    // oxlint-disable-next-line eslint/no-await-in-loop -- polling helper must sleep between checks
-    await sleep(5);
-  }
-  throw new Error("timeout waiting for condition");
-}
 
 describe("Client + ReactiveEventStore", () => {
   let net: FakeRelayNetwork;
@@ -102,7 +87,7 @@ describe("Client + ReactiveEventStore", () => {
     );
 
     await waitUntil(() => received.length === 2);
-    await sleep(20);
+    await turn();
 
     expect(order).toStrictEqual(["index-first"]);
     expect(client.index.get(note.id)?.id).toBe(note.id);

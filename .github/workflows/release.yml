@@ -1,8 +1,8 @@
+# Tags create the GitHub release from publish-npm.yml after every package is
+# published; dispatch this workflow only to re-create a release by hand.
 name: Release
 
 on:
-  push:
-    tags: ["v*.*.*"]
   workflow_dispatch:
 
 permissions:

@@ -19,6 +19,7 @@ import {
 import type { Event } from "../src/index.ts";
 import * as nip77 from "../src/nips/nip77.ts";
 import { MockWebSocket, stubGlobalWebSocket, unstubGlobalWebSocket } from "./helpers/mock-ws.ts";
+import { turn } from "./helpers/wait.ts";
 
 const SK = "d217c1ff2f8a65c3e3a1740db3b9f58b8c848bb45e26d00ed4714e4a0f4ceecf";
 
@@ -60,7 +61,7 @@ describe("nip42", () => {
     });
 
     // The async signer resolves on a microtask; a macrotask flush guarantees the AUTH frame.
-    await new Promise((resolve) => setTimeout(resolve));
+    await turn();
     const ws = MockWebSocket.last();
     const authMsg = ws.sent.map((s) => JSON.parse(s)).find((m) => m[0] === "AUTH") as [
       string,
@@ -103,13 +104,13 @@ describe("nip42", () => {
     ws.receive(JSON.stringify(["AUTH", "retry-challenge"]));
     ws.receive(JSON.stringify(["CLOSED", sub.id, "auth-required: login"]));
 
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await turn();
     const authFrame = ws.sent
       .map((s) => JSON.parse(s) as unknown[])
       .find((m) => m[0] === "AUTH") as [string, { id: string }] | undefined;
     expect(authFrame?.[0]).toBe("AUTH");
     ws.receive(JSON.stringify(["OK", authFrame![1].id, true, ""]));
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await turn();
 
     const reqs = ws.sent.map((s) => JSON.parse(s) as unknown[]).filter((m) => m[0] === "REQ");
     expect(reqs.length).toBeGreaterThanOrEqual(2);

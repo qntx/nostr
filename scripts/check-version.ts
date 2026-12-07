@@ -1,6 +1,7 @@
 /// <reference types="node" />
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { parseArgs } from "node:util";
 
 // The repo does not depend on @types/bun; declare the used surface.
 declare const Bun: {
@@ -186,7 +187,18 @@ export function checkVersion(
   return errors;
 }
 
+/** A release tag must name the lockstep version: `v<[workspace.package].version>`. */
+export function checkTag(tag: string, cargoToml: unknown): string[] {
+  const { version } = asRecord(asRecord(asRecord(cargoToml)["workspace"])["package"]);
+  return tag === `v${String(version)}`
+    ? []
+    : [
+        `tag ${JSON.stringify(tag)} does not match the workspace version ${JSON.stringify(version)}`,
+      ];
+}
+
 if (import.meta.main) {
+  const { values } = parseArgs({ options: { tag: { type: "string" } } });
   const packages: PackageEntry[] = readdirSync("packages", { withFileTypes: true })
     .filter((entry) => entry.isDirectory())
     .map((entry) => {
@@ -202,15 +214,19 @@ if (import.meta.main) {
     const path = join("crates", entry.name, "Cargo.toml");
     memberTomls[path] = Bun.TOML.parse(readFileSync(path, "utf8"));
   }
+  const cargoToml = Bun.TOML.parse(cargoText);
   const errors = checkVersion(
     packages,
-    Bun.TOML.parse(cargoText),
+    cargoToml,
     cargoText,
     memberTomls,
     Bun.TOML.parse(readFileSync("Cargo.lock", "utf8")),
     Bun.TOML.parse(readFileSync("fuzz/Cargo.lock", "utf8")),
     Bun.JSONC.parse(readFileSync("bun.lock", "utf8")),
   );
+  if (values.tag !== undefined) {
+    errors.push(...checkTag(values.tag, cargoToml));
+  }
   for (const error of errors) {
     console.error(`check-version: ${error}`);
   }

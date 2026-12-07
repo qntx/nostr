@@ -4,25 +4,10 @@ import { Client, EventBuilder, Keys, KeysSigner, Pool, finalizeEvent } from "../
 import type { NostrSigner, UnsignedEvent } from "../src/index.ts";
 import { createFakeRelayNetwork } from "../src/testing/index.ts";
 import { MockWebSocket, MockWebSocketCtor } from "./helpers/mock-ws.ts";
+import { turn, waitUntil } from "./helpers/wait.ts";
 
 const SK = "d217c1ff2f8a65c3e3a1740db3b9f58b8c848bb45e26d00ed4714e4a0f4ceecf";
 const GATED = "wss://gated.example";
-
-async function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-async function waitUntil(pred: () => boolean, timeoutMs = 500): Promise<void> {
-  const start = Date.now();
-  while (Date.now() - start < timeoutMs) {
-    if (pred()) {
-      return;
-    }
-    // oxlint-disable-next-line eslint/no-await-in-loop -- polling must wait between iterations
-    await sleep(5);
-  }
-  throw new Error("timeout waiting for condition");
-}
 
 const challengeOf = (template: UnsignedEvent): string =>
   template.tags.find((t) => t[0] === "challenge")?.[1] ?? "";
@@ -51,7 +36,7 @@ describe("lazy NIP-42 AUTH", () => {
       const keys = Keys.fromSecretKey(SK);
       const client = gatedClient(net);
       await client.connect();
-      await sleep(20);
+      await turn();
       // Challenge arrived before any signer existed: ignored, nothing sent.
       expect(authFrames(net, GATED)).toHaveLength(0);
 
@@ -74,7 +59,7 @@ describe("lazy NIP-42 AUTH", () => {
       const keys = Keys.fromSecretKey(SK);
       const client = gatedClient(net);
       await client.connect();
-      await sleep(20);
+      await turn();
 
       const note = EventBuilder.textNote("anon").createdAt(6).signWithKeys(keys);
       const results = await client.publish(note);
@@ -106,7 +91,7 @@ describe("lazy NIP-42 AUTH", () => {
       client.setSigner(undefined);
       net.relay(GATED).disconnect();
       await client.pool.ensureRelay(GATED);
-      await sleep(20);
+      await turn();
 
       const second = EventBuilder.textNote("after removal").createdAt(8).signWithKeys(keys);
       const results = await client.publish(second);
@@ -135,7 +120,7 @@ describe("lazy NIP-42 AUTH", () => {
         automaticAuth: false,
       });
       await manual.connect();
-      await sleep(20);
+      await turn();
       const note = EventBuilder.textNote("no auth").createdAt(9).signWithKeys(keys);
       const manualResult = await manual.publish(note);
       expect(manualResult[0]?.status).toBe("rejected");
@@ -173,7 +158,7 @@ describe("lazy NIP-42 AUTH", () => {
       try {
         const relay = await pool.ensureRelay(GATED);
         await waitUntil(() => authFrames(net, GATED).length === 1);
-        await sleep(20);
+        await turn();
 
         const note = EventBuilder.textNote("gated").createdAt(12).signWithKeys(keys);
         const result = await relay.publish(note);
@@ -217,7 +202,7 @@ describe("lazy NIP-42 AUTH", () => {
       const client = gatedClient(net, wrongRelaySigner);
       await client.connect();
       await waitUntil(() => authFrames(net, GATED).length === 1);
-      await sleep(20);
+      await turn();
 
       const note = EventBuilder.textNote("gated").createdAt(13).signWithKeys(keys);
       const rejected = await client.publish(note);
@@ -260,7 +245,7 @@ describe("lazy NIP-42 AUTH", () => {
       for (let i = 0; i < 500; i += 1) {
         ws.receive(JSON.stringify(["AUTH", `ch${i}`]));
       }
-      await sleep(30);
+      await turn();
       // One signature in flight; every concurrent challenge coalesces onto one follow-up.
       expect(authSigns).toBe(1);
 
@@ -269,25 +254,31 @@ describe("lazy NIP-42 AUTH", () => {
       await waitUntil(() => authSigns === 2);
       await waitUntil(() => authFrames().length === 2);
       ws.receive(JSON.stringify(["OK", (authFrames()[1]![1] as { id: string }).id, true, ""]));
-      await sleep(20);
+      await turn();
       expect(authSigns).toBe(2);
 
       // Sequential rotation keeps costing one signature per round until the budget
       // of 8 is spent; later challenges are ignored on this connection.
-      for (let round = 0; round < 10; round += 1) {
+      // The 2 signatures above plus the first 6 sequential rounds spend the budget of 8.
+      for (let round = 0; round < 6; round += 1) {
         ws.receive(JSON.stringify(["AUTH", `rc${round}`]));
         const sent = authFrames().length;
-        try {
-          // oxlint-disable-next-line eslint/no-await-in-loop -- rounds are sequential by design
-          await waitUntil(() => authFrames().length > sent, 200);
-          ws.receive(
-            JSON.stringify(["OK", (authFrames().at(-1)![1] as { id: string }).id, true, ""]),
-          );
-          // oxlint-disable-next-line eslint/no-await-in-loop -- rounds are sequential by design
-          await sleep(10);
-        } catch {
-          // budget exhausted: no more AUTH frames
-        }
+        // oxlint-disable-next-line eslint/no-await-in-loop -- rounds are sequential by design
+        await turn();
+        expect(authFrames()).toHaveLength(sent + 1);
+        ws.receive(
+          JSON.stringify(["OK", (authFrames().at(-1)![1] as { id: string }).id, true, ""]),
+        );
+        // oxlint-disable-next-line eslint/no-await-in-loop -- rounds are sequential by design
+        await turn();
+      }
+      // Budget exhausted: later challenges are ignored on this connection.
+      for (let round = 6; round < 10; round += 1) {
+        ws.receive(JSON.stringify(["AUTH", `rc${round}`]));
+        const sent = authFrames().length;
+        // oxlint-disable-next-line eslint/no-await-in-loop -- rounds are sequential by design
+        await turn();
+        expect(authFrames()).toHaveLength(sent);
       }
       expect(authSigns).toBe(8);
     } finally {
@@ -310,7 +301,7 @@ describe("lazy NIP-42 AUTH", () => {
       relay.configure({ auth: { challenge: "c2", writes: true } });
       relay.disconnect();
       await client.pool.ensureRelay(GATED);
-      await sleep(20);
+      await turn();
       const second = EventBuilder.textNote("two").createdAt(11).signWithKeys(keys);
       const secondResult = await client.publish(second);
       expect(secondResult[0]?.status).toBe("ok");

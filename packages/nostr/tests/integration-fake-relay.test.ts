@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vite-plus/test";
 
 import {
   Client,
@@ -12,6 +12,12 @@ import {
 } from "../src/index.ts";
 import { createFakeRelayNetwork } from "../src/testing/index.ts";
 import type { FakeRelayNetwork } from "../src/testing/index.ts";
+import { turn } from "./helpers/wait.ts";
+
+// Fake timers are per-test; never leak them into the next test.
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 const SK = "d217c1ff2f8a65c3e3a1740db3b9f58b8c848bb45e26d00ed4714e4a0f4ceecf";
 const SK_B = "0000000000000000000000000000000000000000000000000000000000000001";
@@ -28,6 +34,7 @@ describe("integration via createFakeRelayNetwork", () => {
   });
 
   test("Client publish + fetch + local storage observe", async () => {
+    vi.useFakeTimers();
     const keys = Keys.fromSecretKey(SK);
     const store = new MemoryEventStore();
     const client = new Client({
@@ -43,7 +50,7 @@ describe("integration via createFakeRelayNetwork", () => {
     const results = await client.publish(EventBuilder.textNote("bus hello").createdAt(42));
     expect(results.every((r) => r.status === "ok")).toBe(true);
 
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    await turn();
     const local = await client.queryLocal({ kinds: [Kind.TextNote] });
     expect(local).toHaveLength(1);
     expect(local[0]!.content).toBe("bus hello");
@@ -58,6 +65,7 @@ describe("integration via createFakeRelayNetwork", () => {
   });
 
   test("Pool publishAny + multi-relay fetch dedupe", async () => {
+    vi.useFakeTimers();
     const keys = Keys.fromSecretKey(SK);
     const note = EventBuilder.textNote("shared").createdAt(1).signWithKeys(keys);
     net.relay("wss://a.example").seed([note]);
@@ -121,7 +129,7 @@ describe("integration via createFakeRelayNetwork", () => {
     // ensureRelay triggers connect → AUTH challenge → auto auth
     await pool.ensureRelay("wss://auth.example");
     expect(authCalls).toBe(1);
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    await turn();
 
     const results = await pool.publish(["wss://auth.example"], note);
     expect(results[0]?.status).toBe("ok");

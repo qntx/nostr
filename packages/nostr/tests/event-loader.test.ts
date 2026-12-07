@@ -4,6 +4,7 @@ import { EventBuilder, Keys, Pool, ReactiveEventStore, naddrEncode } from "../sr
 import type { Event, Filter } from "../src/index.ts";
 import { LoaderContext } from "../src/loaders/context.ts";
 import { createEventLoader } from "../src/loaders/event.ts";
+import { turn, waitUntil } from "./helpers/wait.ts";
 
 const SK = "d217c1ff2f8a65c3e3a1740db3b9f58b8c848bb45e26d00ed4714e4a0f4ceecf";
 const ID1 = "11".repeat(32);
@@ -18,10 +19,6 @@ async function captureError(p: Promise<unknown>): Promise<unknown> {
     return error;
   }
   throw new Error("expected reject");
-}
-
-async function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 const elemAt = <T>(items: ReadonlyArray<T>, index: number): T => {
@@ -45,18 +42,6 @@ const deliverOnCall = (
 
 const lowerId = (x: Event, y: Event): Event => (x.id < y.id ? x : y);
 const higherId = (x: Event, y: Event): Event => (x.id < y.id ? y : x);
-
-async function waitUntil(pred: () => boolean, timeoutMs = 500): Promise<void> {
-  const start = Date.now();
-  while (Date.now() - start < timeoutMs) {
-    if (pred()) {
-      return;
-    }
-    // oxlint-disable-next-line eslint/no-await-in-loop -- polling helper must sleep between checks
-    await sleep(5);
-  }
-  throw new Error("timeout waiting for condition");
-}
 
 function idsOf(filters: ReadonlyArray<Filter>): string[] {
   const ids = filters[0]?.ids;
@@ -199,7 +184,7 @@ describe("createEventLoader overlapping fetches", () => {
       maxInflight = Math.max(maxInflight, inflight);
       calls.push(idsOf(filters));
       try {
-        await sleep(20);
+        await turn();
         return [];
       } finally {
         inflight -= 1;

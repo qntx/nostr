@@ -115,6 +115,12 @@ const config: UserConfig = defineConfig({
         },
       },
       {
+        files: ["packages/*/tests/**", "packages/*/src/**/*.test.ts", "scripts/**/*.test.ts"],
+        rules: {
+          "qntx/real-time-wait": "error",
+        },
+      },
+      {
         files: ["packages/*/src/**"],
         rules: {
           "qntx/json-parse": "error",

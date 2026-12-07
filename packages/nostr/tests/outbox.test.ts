@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vite-plus/test";
 
 import {
   Client,
@@ -22,6 +22,7 @@ import {
   stubGlobalWebSocket,
   unstubGlobalWebSocket,
 } from "./helpers/mock-ws.ts";
+import { turn, waitUntil } from "./helpers/wait.ts";
 
 const SK_A = "d217c1ff2f8a65c3e3a1740db3b9f58b8c848bb45e26d00ed4714e4a0f4ceecf";
 const SK_B = "0000000000000000000000000000000000000000000000000000000000000001";
@@ -36,33 +37,17 @@ const first = <T>(items: ReadonlyArray<T>): T => {
   return item;
 };
 
-async function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+async function waitForReq(): Promise<void> {
+  await waitUntil(() => collectReqFilters().length > 0);
 }
 
-async function waitForReq(timeoutMs = 500): Promise<void> {
-  const start = Date.now();
-  while (Date.now() - start < timeoutMs) {
-    if (collectReqFilters().length > 0) {
-      return;
-    }
-    // oxlint-disable-next-line eslint/no-await-in-loop -- polling helper must sleep between checks
-    await sleep(5);
-  }
-  throw new Error("timeout waiting for REQ");
-}
-
-async function waitForReqSockets(minCount: number, timeoutMs = 500): Promise<MockWebSocket[]> {
-  const start = Date.now();
-  while (Date.now() - start < timeoutMs) {
-    const sockets = MockWebSocket.instances.filter((ws) => reqMessages(ws).length > 0);
-    if (sockets.length >= minCount) {
-      return sockets;
-    }
-    // oxlint-disable-next-line eslint/no-await-in-loop -- polling helper must sleep between checks
-    await sleep(5);
-  }
-  throw new Error("timeout waiting for REQ sockets");
+async function waitForReqSockets(minCount: number): Promise<MockWebSocket[]> {
+  let sockets: MockWebSocket[] = [];
+  await waitUntil(() => {
+    sockets = MockWebSocket.instances.filter((ws) => reqMessages(ws).length > 0);
+    return sockets.length >= minCount;
+  });
+  return sockets;
 }
 
 function collectReqFilters(): ReqFilter[] {
@@ -97,19 +82,16 @@ function kind1ReqFilters(msg: unknown[]): ReqFilter[] {
 }
 
 async function waitForSharedKind1Reqs(minCount = 1): Promise<unknown[][]> {
-  const start = Date.now();
-  while (Date.now() - start < 500) {
+  let reqs: unknown[][] = [];
+  await waitUntil(() => {
     const ws = MockWebSocket.instances.find((s) => s.url.includes("shared.example"));
-    if (ws) {
-      const reqs = reqMessages(ws).filter((msg) => kind1ReqFilters(msg).length > 0);
-      if (reqs.length >= minCount) {
-        return reqs;
-      }
+    if (!ws) {
+      return false;
     }
-    // oxlint-disable-next-line eslint/no-await-in-loop -- polling helper must sleep between checks
-    await sleep(5);
-  }
-  throw new Error("timeout waiting for shared kind-1 REQ");
+    reqs = reqMessages(ws).filter((msg) => kind1ReqFilters(msg).length > 0);
+    return reqs.length >= minCount;
+  });
+  return reqs;
 }
 
 function eoseAllReqs(): void {
@@ -245,6 +227,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   MockWebSocket.reset();
   unstubGlobalWebSocket();
 });
@@ -444,13 +427,13 @@ describe("OutboxFeed", () => {
 
     const feed = client.outbox({ authors: [a.publicKey], kinds: [Kind.TextNote] });
     const syncP = feed.sync({ skipHydrate: true, limit: 20 });
-    await new Promise((resolve) => setTimeout(resolve, 15));
+    await turn();
 
     answerKind1ReqsFor(note, a.publicKey);
 
     const events = await syncP;
     expect(events.some((e) => e.id === note.id)).toBe(true);
-    await new Promise((resolve) => setTimeout(resolve, 5));
+    await turn();
     await expect(store.get(note.id)).resolves.toBeDefined();
     expect(feed.getBound(a.publicKey, Kind.TextNote)).toStrictEqual({ oldest: 50, newest: 50 });
 
@@ -486,7 +469,7 @@ describe("OutboxFeed", () => {
     });
 
     const live = feed.startLive({ since: 0 });
-    await new Promise((resolve) => setTimeout(resolve, 15));
+    await turn();
 
     answerAllReqs(note);
 
@@ -497,6 +480,7 @@ describe("OutboxFeed", () => {
   });
 
   test("live bound persistence batches into one trailing flush", async () => {
+    vi.useFakeTimers();
     const a = Keys.fromSecretKey(SK_A);
     const notes = [0, 1, 2].map((i) =>
       EventBuilder.textNote(`live bound ${i}`)
@@ -523,10 +507,10 @@ describe("OutboxFeed", () => {
     for (const note of notes) {
       answerAllReqs(note);
     }
-    await sleep(20);
+    await vi.advanceTimersByTimeAsync(20);
     expect(store.boundCalls).toStrictEqual([]);
 
-    await sleep(BOUND_FLUSH_MS + 100);
+    await vi.advanceTimersByTimeAsync(BOUND_FLUSH_MS + 100);
     expect(store.boundCalls).toStrictEqual([`${a.publicKey}:${Kind.TextNote}`]);
     await expect(inner.getOutboxBound(a.publicKey, Kind.TextNote)).resolves.toStrictEqual({
       oldest: 100,
@@ -539,6 +523,7 @@ describe("OutboxFeed", () => {
   });
 
   test("close flushes pending live bounds immediately", async () => {
+    vi.useFakeTimers();
     const a = Keys.fromSecretKey(SK_A);
     const note = EventBuilder.textNote("live bound").createdAt(200).signWithKeys(a);
     const inner = new MemoryEventStore();
@@ -559,11 +544,11 @@ describe("OutboxFeed", () => {
     const live = feed.startLive({ since: 0 });
     await waitForReq();
     answerAllReqs(note);
-    await sleep(20);
+    await vi.advanceTimersByTimeAsync(20);
     expect(store.boundCalls).toStrictEqual([]);
 
     feed.close();
-    await sleep(20);
+    await vi.advanceTimersByTimeAsync(20);
     expect(store.boundCalls).toStrictEqual([`${a.publicKey}:${Kind.TextNote}`]);
 
     live.close();
@@ -751,7 +736,7 @@ describe("OutboxFeed", () => {
 
     const live = feed.startLive({ since: 0 });
     await waitForReqSockets(3);
-    await sleep(20);
+    await turn();
 
     const reqUrls = MockWebSocket.instances
       .filter((ws) => reqMessages(ws).length > 0)
@@ -792,7 +777,7 @@ describe("OutboxFeed", () => {
 
     const live = feed.startLive({ since: 0 });
     await waitForReqSockets(1);
-    await sleep(20);
+    await turn();
 
     const other = MockWebSocket.instances.find((ws) => ws.url.includes("other.example"));
     expect(other).toBeDefined();
@@ -1045,7 +1030,7 @@ describe("OutboxFeed", () => {
     const live = feed.startLive({ since: 0 });
     await waitForReq();
     answerAllReqs(note);
-    await sleep(20);
+    await turn();
 
     expect(observed).toStrictEqual([note.id]);
     expect(got).toStrictEqual([note.id]);
@@ -1082,7 +1067,7 @@ describe("OutboxFeed", () => {
     const live = feed.startLive({ since: 0 });
     await waitForReq();
     answerAllReqs(note);
-    await sleep(20);
+    await turn();
 
     expect(got).toStrictEqual([note.id]);
     expect(store.persistCalls).toStrictEqual([]);
@@ -1100,6 +1085,7 @@ describe("OutboxFeed", () => {
 
 describe("OutboxFeed sync since clamp", () => {
   test("a bound with newest far in the future clamps sync since to wall clock", async () => {
+    vi.useFakeTimers({ now: 1_800_000_000_000 });
     const a = Keys.fromSecretKey(SK_A);
     const list = relayListEventBuilder([{ url: "wss://out.example", marker: "write" }])
       .createdAt(1)

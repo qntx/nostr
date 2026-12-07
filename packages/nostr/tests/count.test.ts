@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vite-plus/test";
 
 import {
   EventBuilder,
@@ -21,6 +21,12 @@ import {
   stubGlobalWebSocket,
   unstubGlobalWebSocket,
 } from "./helpers/mock-ws.ts";
+import { turn } from "./helpers/wait.ts";
+
+// Fake timers are per-test; never leak them into the next test.
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 const SK = "d217c1ff2f8a65c3e3a1740db3b9f58b8c848bb45e26d00ed4714e4a0f4ceecf";
 
@@ -121,11 +127,13 @@ describe("Relay.count", () => {
     stubGlobalWebSocket();
   });
   afterEach(() => {
+    vi.useRealTimers();
     MockWebSocket.reset();
     unstubGlobalWebSocket();
   });
 
   test("sends COUNT and resolves payload", async () => {
+    vi.useFakeTimers();
     const relay = await Relay.connect("wss://count.example", {
       websocketImplementation: MockWebSocketCtor,
     });
@@ -148,6 +156,7 @@ describe("Relay.count", () => {
   });
 
   test("CLOSED on COUNT id rejects", async () => {
+    vi.useFakeTimers();
     const relay = await Relay.connect("wss://count.example", {
       websocketImplementation: MockWebSocketCtor,
     });
@@ -159,6 +168,7 @@ describe("Relay.count", () => {
   });
 
   test("auth-required CLOSED without authSigner rejects", async () => {
+    vi.useFakeTimers();
     const relay = await Relay.connect("wss://count.example", {
       websocketImplementation: MockWebSocketCtor,
     });
@@ -172,6 +182,7 @@ describe("Relay.count", () => {
   });
 
   test("second count after non-auth CLOSED still works", async () => {
+    vi.useFakeTimers();
     const relay = await Relay.connect("wss://count.example", {
       websocketImplementation: MockWebSocketCtor,
     });
@@ -190,6 +201,7 @@ describe("Relay.count", () => {
   });
 
   test("CLOSED auth-required retries COUNT after AUTH", async () => {
+    vi.useFakeTimers();
     const keys = Keys.fromSecretKey(SK);
     const relay = await Relay.connect("wss://count-auth.example", {
       websocketImplementation: MockWebSocketCtor,
@@ -209,13 +221,13 @@ describe("Relay.count", () => {
     const ws = MockWebSocket.last();
     ws.receive(JSON.stringify(["AUTH", "count-challenge"]));
     ws.receive(JSON.stringify(["CLOSED", "count:auth", "auth-required: login"]));
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await turn();
     const authFrame = ws.sent
       .map((s) => JSON.parse(s) as unknown[])
       .find((m) => m[0] === "AUTH") as [string, { id: string }] | undefined;
     expect(authFrame?.[0]).toBe("AUTH");
     ws.receive(JSON.stringify(["OK", authFrame![1].id, true, ""]));
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await turn();
     const counts = ws.sent.map((s) => JSON.parse(s) as unknown[]).filter((m) => m[0] === "COUNT");
     expect(counts).toHaveLength(2);
     expect(counts[1]).toStrictEqual(["COUNT", "count:auth", filters[0]]);
@@ -225,6 +237,7 @@ describe("Relay.count", () => {
   });
 
   test("timeout does not fire while AUTH is in flight", async () => {
+    vi.useFakeTimers();
     const keys = Keys.fromSecretKey(SK);
     const relay = await Relay.connect("wss://count-auth-timeout.example", {
       websocketImplementation: MockWebSocketCtor,
@@ -243,29 +256,34 @@ describe("Relay.count", () => {
     const ws = MockWebSocket.last();
     ws.receive(JSON.stringify(["AUTH", "slow-challenge"]));
     ws.receive(JSON.stringify(["CLOSED", "count:slow", "auth-required: login"]));
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await turn();
     const authFrame = ws.sent
       .map((s) => JSON.parse(s) as unknown[])
       .find((m) => m[0] === "AUTH") as [string, { id: string }] | undefined;
     expect(authFrame?.[0]).toBe("AUTH");
-    await new Promise((resolve) => setTimeout(resolve, 80));
+    await vi.advanceTimersByTimeAsync(80);
     ws.receive(JSON.stringify(["OK", authFrame![1].id, true, ""]));
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await turn();
     ws.receive(JSON.stringify(["COUNT", "count:slow", { count: 2 }]));
     await expect(countP).resolves.toStrictEqual({ count: 2 });
     relay.close();
   });
 
   test("COUNT timeout rejects with RelayTimeoutError", async () => {
+    vi.useFakeTimers();
     const relay = await Relay.connect("wss://count-timeout.example", {
       websocketImplementation: MockWebSocketCtor,
     });
     const countP = relay.count([{ kinds: [1] }], { timeoutMs: 40 });
-    await expect(countP).rejects.toThrow(RelayTimeoutError);
+    const rejection = countP.catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(40);
+    const timeoutError = await rejection;
+    expect(timeoutError).toBeInstanceOf(RelayTimeoutError);
     relay.close();
   });
 
   test("COUNT times out after AUTH retry, not during AUTH", async () => {
+    vi.useFakeTimers();
     const keys = Keys.fromSecretKey(SK);
     const relay = await Relay.connect("wss://count-auth-post-timeout.example", {
       websocketImplementation: MockWebSocketCtor,
@@ -285,23 +303,27 @@ describe("Relay.count", () => {
     const ws = MockWebSocket.last();
     ws.receive(JSON.stringify(["AUTH", "post-timeout-challenge"]));
     ws.receive(JSON.stringify(["CLOSED", "count:post-auth-timeout", "auth-required: login"]));
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await turn();
     const authFrame = ws.sent
       .map((s) => JSON.parse(s) as unknown[])
       .find((m) => m[0] === "AUTH") as [string, { id: string }] | undefined;
     expect(authFrame?.[0]).toBe("AUTH");
-    await new Promise((resolve) => setTimeout(resolve, 80));
+    await vi.advanceTimersByTimeAsync(80);
     ws.receive(JSON.stringify(["OK", authFrame![1].id, true, ""]));
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await turn();
     const counts = ws.sent.map((s) => JSON.parse(s) as unknown[]).filter((m) => m[0] === "COUNT");
     expect(counts).toHaveLength(2);
     expect(counts[1]).toStrictEqual(["COUNT", "count:post-auth-timeout", filters[0]]);
-    await expect(countP).rejects.toThrow(RelayTimeoutError);
-    await expect(countP).rejects.toThrow(/count timed out/);
+    const failureP = countP.catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(40);
+    await expect(failureP).resolves.toBeInstanceOf(RelayTimeoutError);
+    const failure = (await failureP) as Error;
+    expect(failure.message).toMatch(/count timed out/);
     relay.close();
   });
 
   test("auth-required CLOSED with no challenge rejects and does not leak the waiter", async () => {
+    vi.useFakeTimers();
     const keys = Keys.fromSecretKey(SK);
     const relay = await Relay.connect("wss://count-no-challenge.example", {
       websocketImplementation: MockWebSocketCtor,
@@ -330,6 +352,7 @@ describe("Relay.count", () => {
   });
 
   test("AUTH failure rejects COUNT and a later count still works", async () => {
+    vi.useFakeTimers();
     const keys = Keys.fromSecretKey(SK);
     const relay = await Relay.connect("wss://count-auth-fail.example", {
       websocketImplementation: MockWebSocketCtor,
@@ -348,7 +371,7 @@ describe("Relay.count", () => {
     const ws = MockWebSocket.last();
     ws.receive(JSON.stringify(["AUTH", "fail-challenge"]));
     ws.receive(JSON.stringify(["CLOSED", "count:fail", "auth-required: login"]));
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await turn();
     const authFrame = ws.sent
       .map((s) => JSON.parse(s) as unknown[])
       .find((m) => m[0] === "AUTH") as [string, { id: string }] | undefined;
@@ -364,6 +387,7 @@ describe("Relay.count", () => {
   });
 
   test("second auth-required CLOSED does not retry COUNT", async () => {
+    vi.useFakeTimers();
     const keys = Keys.fromSecretKey(SK);
     const relay = await Relay.connect("wss://count-auth-twice.example", {
       websocketImplementation: MockWebSocketCtor,
@@ -382,13 +406,13 @@ describe("Relay.count", () => {
     const ws = MockWebSocket.last();
     ws.receive(JSON.stringify(["AUTH", "twice-challenge"]));
     ws.receive(JSON.stringify(["CLOSED", "count:twice", "auth-required: login"]));
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await turn();
     const authFrame = ws.sent
       .map((s) => JSON.parse(s) as unknown[])
       .find((m) => m[0] === "AUTH") as [string, { id: string }] | undefined;
     expect(authFrame?.[0]).toBe("AUTH");
     ws.receive(JSON.stringify(["OK", authFrame![1].id, true, ""]));
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await turn();
     expect(
       ws.sent.map((s) => JSON.parse(s) as unknown[]).filter((m) => m[0] === "COUNT"),
     ).toHaveLength(2);
@@ -401,6 +425,7 @@ describe("Relay.count", () => {
   });
 
   test("authSigner throw rejects COUNT with the thrown Error", async () => {
+    vi.useFakeTimers();
     const boom = new Error("sign failed");
     const relay = await Relay.connect("wss://count-auth-throw.example", {
       websocketImplementation: MockWebSocketCtor,
@@ -423,6 +448,7 @@ describe("Relay.count", () => {
   });
 
   test("AUTH failure after abort does not reject a replacement COUNT with the same id", async () => {
+    vi.useFakeTimers();
     const keys = Keys.fromSecretKey(SK);
     const relay = await Relay.connect("wss://count-auth-reuse.example", {
       websocketImplementation: MockWebSocketCtor,
@@ -446,7 +472,7 @@ describe("Relay.count", () => {
     const ws = MockWebSocket.last();
     ws.receive(JSON.stringify(["AUTH", "reuse-challenge"]));
     ws.receive(JSON.stringify(["CLOSED", "count:reuse", "auth-required: login"]));
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await turn();
     const authFrame = ws.sent
       .map((s) => JSON.parse(s) as unknown[])
       .find((m) => m[0] === "AUTH") as [string, { id: string }] | undefined;
@@ -457,7 +483,7 @@ describe("Relay.count", () => {
     const second = relay.count([{ kinds: [0] }], { id: "count:reuse", timeoutMs: 2000 });
     await Promise.resolve();
     ws.receive(JSON.stringify(["OK", authFrame![1].id, false, "restricted: bad auth"]));
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await turn();
     ws.receive(JSON.stringify(["COUNT", "count:reuse", { count: 9 }]));
     await expect(second).resolves.toStrictEqual({ count: 9 });
     relay.close();
@@ -490,6 +516,7 @@ describe("Relay.count", () => {
   });
 
   test("sends COUNT with a 64-char custom id", async () => {
+    vi.useFakeTimers();
     const relay = await Relay.connect("wss://count-id-ok.example", {
       websocketImplementation: MockWebSocketCtor,
     });
@@ -506,6 +533,7 @@ describe("Relay.count", () => {
   });
 
   test("rejects a duplicate in-flight COUNT id and sends no second COUNT", async () => {
+    vi.useFakeTimers();
     const relay = await Relay.connect("wss://count-dup.example", {
       websocketImplementation: MockWebSocketCtor,
     });
@@ -533,6 +561,7 @@ describe("Relay.count", () => {
   });
 
   test("a stale waiter settle does not evict a newer same-id entry", async () => {
+    vi.useFakeTimers();
     const tracker = new CountTracker();
     const send = (): void => undefined;
     const base = {
@@ -567,12 +596,14 @@ describe("Pool.count + createFakeRelayNetwork", () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     net.close();
     MockWebSocket.reset();
     unstubGlobalWebSocket();
   });
 
   test("counts matching seeded events per relay", async () => {
+    vi.useFakeTimers();
     const keys = Keys.fromSecretKey(SK);
     const a = EventBuilder.textNote("a").createdAt(1).signWithKeys(keys);
     const b = EventBuilder.textNote("b").createdAt(2).signWithKeys(keys);

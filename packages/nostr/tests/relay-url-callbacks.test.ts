@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vite-plus/test";
 
 import type { Event } from "../src/core/event.ts";
 import { normalizeURL } from "../src/core/util.ts";
@@ -7,37 +7,14 @@ import { fetchRouted } from "../src/relay/fan-in.ts";
 import { createFakeRelayNetwork } from "../src/testing/index.ts";
 import type { FakeRelayNetwork } from "../src/testing/index.ts";
 import { stubReportError } from "./helpers/report-error.ts";
+import { turn, waitUntil } from "./helpers/wait.ts";
 
 const SK = "d217c1ff2f8a65c3e3a1740db3b9f58b8c848bb45e26d00ed4714e4a0f4ceecf";
 
-async function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-async function waitUntil(pred: () => boolean, timeoutMs = 500): Promise<void> {
-  const start = Date.now();
-  while (Date.now() - start < timeoutMs) {
-    if (pred()) {
-      return;
-    }
-    // oxlint-disable-next-line eslint/no-await-in-loop -- polling must wait between iterations
-    await sleep(5);
-  }
-  throw new Error("timeout waiting for condition");
-}
-
-async function waitUntilAsync(pred: () => Promise<boolean>, timeoutMs = 500): Promise<void> {
-  const start = Date.now();
-  while (Date.now() - start < timeoutMs) {
-    // oxlint-disable-next-line eslint/no-await-in-loop -- polling must await each probe
-    if (await pred()) {
-      return;
-    }
-    // oxlint-disable-next-line eslint/no-await-in-loop -- polling must wait between iterations
-    await sleep(5);
-  }
-  throw new Error("timeout waiting for condition");
-}
+// Fake timers are per-test; never leak them into the next test.
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 const throwOnId =
   (target: string) =>
@@ -95,6 +72,7 @@ describe("relay URL callbacks", () => {
   });
 
   test("fetchRouted: onEvent sees every relay batch, result deduped", async () => {
+    vi.useFakeTimers();
     const keys = Keys.fromSecretKey(SK);
     const note = EventBuilder.textNote("routed").createdAt(1).signWithKeys(keys);
     net.relay("wss://a.example").seed([note]);
@@ -180,6 +158,7 @@ describe("issue #125", () => {
   });
 
   test("#1 throwing onEvent does not drop events from a fetch batch", async () => {
+    vi.useFakeTimers();
     const keys = Keys.fromSecretKey(SK);
     const older = EventBuilder.textNote("older").createdAt(1).signWithKeys(keys);
     const newer = EventBuilder.textNote("newer").createdAt(2).signWithKeys(keys);
@@ -217,7 +196,7 @@ describe("issue #125", () => {
       expect(fetched.map((e) => e.id).toSorted()).toStrictEqual([older.id, newer.id].toSorted());
       // persistence is a microtask-coalesced flush; poll until it lands
       let stored: Event[] = [];
-      await waitUntilAsync(async () => {
+      await waitUntil(async () => {
         stored = await client.storage.query([{ kinds: [1] }]);
         return stored.length >= 2;
       });
@@ -254,7 +233,9 @@ describe("issue #125", () => {
       },
     );
     await waitUntil(() => received.length > 0);
-    await sleep(50);
+    // Negative window: a duplicate delivery would arrive within one flush —
+    // the fake network delivers in microtasks, so waiting longer proves nothing.
+    await turn();
     expect(events).toHaveLength(1);
     expect(received).toHaveLength(1);
     closer.close();

@@ -188,6 +188,8 @@ async fn publish_does_not_dial_untrusted_relay_hint() {
         .await
         .expect("home EVENT");
     assert!(frame.contains(&reply.id().to_hex()), "{frame}");
+    // Absence window: a correct product never sends the frame, so a slow
+    // machine can only weaken this check, never fail it.
     let leaked = stranger
         .wait_for_frame(&reply.id().to_hex(), Duration::from_millis(300))
         .await;

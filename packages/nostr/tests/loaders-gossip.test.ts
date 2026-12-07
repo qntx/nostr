@@ -24,6 +24,7 @@ import {
   stubGlobalWebSocket,
   unstubGlobalWebSocket,
 } from "./helpers/mock-ws.ts";
+import { waitUntil } from "./helpers/wait.ts";
 
 const SK = "d217c1ff2f8a65c3e3a1740db3b9f58b8c848bb45e26d00ed4714e4a0f4ceecf";
 const SK2 = "0000000000000000000000000000000000000000000000000000000000000001";
@@ -41,57 +42,30 @@ afterEach(() => {
 async function respondReplaceables(
   events: Array<{ kind: number; event: ReturnType<typeof EventBuilder.prototype.signWithKeys> }>,
 ) {
-  // after microtasks, answer each REQ with matching events
-  return new Promise<void>((resolve) => {
-    setTimeout(() => {
-      for (const ws of MockWebSocket.instances) {
-        for (const raw of ws.sent) {
-          const msg = JSON.parse(raw) as unknown[];
-          if (msg[0] !== "REQ") {
-            continue;
-          }
-          const subId = msg[1] as string;
-          const filter = msg[2] as { kinds?: number[]; authors?: string[] };
-          for (const { kind, event } of events) {
-            if (filter.kinds && !filter.kinds.includes(kind)) {
-              continue;
-            }
-            if (filter.authors && !filter.authors.includes(event.pubkey)) {
-              continue;
-            }
-            ws.receive(JSON.stringify(["EVENT", subId, event]));
-          }
-          ws.receive(JSON.stringify(["EOSE", subId]));
-        }
+  // Answer each REQ positively once it is on the wire — no time passes.
+  await waitUntil(() =>
+    MockWebSocket.instances.some((ws) => ws.sent.some((raw) => isReq(JSON.parse(raw)))),
+  );
+  for (const ws of MockWebSocket.instances) {
+    for (const raw of ws.sent) {
+      const msg = JSON.parse(raw) as unknown[];
+      if (msg[0] !== "REQ") {
+        continue;
       }
-      resolve();
-    }, 15);
-  });
-}
-
-async function waitUntil(pred: () => boolean, timeoutMs = 500): Promise<void> {
-  const start = Date.now();
-  while (Date.now() - start < timeoutMs) {
-    if (pred()) {
-      return;
+      const subId = msg[1] as string;
+      const filter = msg[2] as { kinds?: number[]; authors?: string[] };
+      for (const { kind, event } of events) {
+        if (filter.kinds && !filter.kinds.includes(kind)) {
+          continue;
+        }
+        if (filter.authors && !filter.authors.includes(event.pubkey)) {
+          continue;
+        }
+        ws.receive(JSON.stringify(["EVENT", subId, event]));
+      }
+      ws.receive(JSON.stringify(["EOSE", subId]));
     }
-    // oxlint-disable-next-line eslint/no-await-in-loop -- polling must wait between iterations
-    await new Promise((resolve) => setTimeout(resolve, 5));
   }
-  throw new Error("timeout waiting for condition");
-}
-
-async function waitUntilAsync(pred: () => Promise<boolean>, timeoutMs = 500): Promise<void> {
-  const start = Date.now();
-  while (Date.now() - start < timeoutMs) {
-    // oxlint-disable-next-line eslint/no-await-in-loop -- polling must await each probe
-    if (await pred()) {
-      return;
-    }
-    // oxlint-disable-next-line eslint/no-await-in-loop -- polling must wait between iterations
-    await new Promise((resolve) => setTimeout(resolve, 5));
-  }
-  throw new Error("timeout waiting for condition");
 }
 
 function requireRemainder(routed: { remainder: Filter[] }): Filter {
@@ -739,7 +713,7 @@ describe("loaders on the reactive index (issue #136)", () => {
         const rows = await client.storage.query([{ ids: [meta.id] }]);
         return rows.length === 1;
       };
-      await waitUntilAsync(stored);
+      await waitUntil(stored);
       await expect(stored()).resolves.toBe(true);
       await client.shutdown();
     } finally {

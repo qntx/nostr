@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vite-plus/test";
 
 import {
   Client,
@@ -452,10 +452,12 @@ describe("Relay.negReconcile + Client.sync", () => {
   let net: FakeRelayNetwork;
 
   beforeEach(() => {
+    vi.useFakeTimers();
     net = createFakeRelayNetwork();
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     net.close();
   });
 
@@ -765,11 +767,13 @@ describe("Relay.negReconcile + Client.sync", () => {
         inflight -= 1;
       }
     };
-    const summary = await client.syncToRelay(
+    const syncP = client.syncToRelay(
       "wss://neg.example",
       { kinds: [1] },
       { direction: SyncDirection.Up, timeoutMs: 2000 },
     );
+    await vi.advanceTimersByTimeAsync(500);
+    const summary = await syncP;
     expect(maxInflight).toBeGreaterThan(1);
     expect(maxInflight).toBe(8);
     expect(new Set(summary.sent)).toStrictEqual(new Set(events.map((event) => event.id)));
@@ -1305,10 +1309,9 @@ describe("Relay.negReconcile + Client.sync", () => {
       enableReconnect: false,
     });
     await client.connect();
-    const summary = await client.sync(
-      { kinds: [1] },
-      { direction: SyncDirection.Down, timeoutMs: 150 },
-    );
+    const syncP = client.sync({ kinds: [1] }, { direction: SyncDirection.Down, timeoutMs: 150 });
+    await vi.advanceTimersByTimeAsync(150);
+    const summary = await syncP;
     expect(summary.remote).toStrictEqual([remote.id]);
     expect(summary.received).toStrictEqual([remote.id]);
     expect(summary.persistFailures).toStrictEqual({});
@@ -1327,6 +1330,7 @@ describe("Negentropy session timeout", () => {
     net = createFakeRelayNetwork();
   });
   afterEach(() => {
+    vi.useRealTimers();
     net.close();
   });
 
@@ -1338,18 +1342,25 @@ describe("Negentropy session timeout", () => {
       websocketImplementation: silentWs(),
       enableReconnect: false,
     });
+    vi.useFakeTimers();
     await client.connect();
-    const started = Date.now();
-    await expect(
+    let settled = false;
+    const syncErr = captureError(
       client.sync({ kinds: [1] }, { direction: SyncDirection.Down, timeoutMs: 80 }),
-    ).rejects.toThrow(RelayTimeoutError);
-    const elapsed = Date.now() - started;
-    expect(elapsed).toBeGreaterThanOrEqual(70);
-    expect(elapsed).toBeLessThan(1500);
+    );
+    void (async () => {
+      await syncErr;
+      settled = true;
+    })();
+    await vi.advanceTimersByTimeAsync(79);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(syncErr).resolves.toBeInstanceOf(RelayTimeoutError);
     await client.shutdown();
   });
 
   test("Client.sync throws the first rejection in URL order when every relay rejects", async () => {
+    vi.useFakeTimers();
     const store = new MemoryEventStore();
     const client = new Client({
       storage: store,
@@ -1358,9 +1369,11 @@ describe("Negentropy session timeout", () => {
       enableReconnect: false,
     });
     await client.connect();
-    const syncErr = await captureError(
+    const errP = captureError(
       client.sync({ kinds: [1] }, { direction: SyncDirection.Down, timeoutMs: 80 }),
     );
+    await vi.advanceTimersByTimeAsync(80);
+    const syncErr = await errP;
     expect(syncErr).toBeInstanceOf(RelayTimeoutError);
     expect((syncErr as Error).message).toMatch(
       /negentropy timed out \(wss:\/\/silent-a\.example\/\)/,
@@ -1373,10 +1386,12 @@ describe("issue #125", () => {
   let net: FakeRelayNetwork;
 
   beforeEach(() => {
+    vi.useFakeTimers();
     net = createFakeRelayNetwork();
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     net.close();
   });
 
@@ -1401,7 +1416,12 @@ describe("issue #125", () => {
 });
 
 describe("runWiredNegSession abort registration", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   test("a signal aborted between negentropy waits rejects the next wait", async () => {
+    vi.useFakeTimers();
     const shared = Array.from({ length: 40 }, (_, i) => markedFakeNote(i + 1, i + 1));
     const localOnly = Array.from({ length: 40 }, (_, i) => markedFakeNote(1000 + i, 100 + i));
     const remoteOnly = Array.from({ length: 40 }, (_, i) => markedFakeNote(2000 + i, 200 + i));

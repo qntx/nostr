@@ -92,9 +92,18 @@ fn nip27_tokenize() {
     }
 }
 
-fn best_of_3(content: &str) -> std::time::Duration {
-    let mut best = std::time::Duration::MAX;
+// Warm-up plus best-of-nine at sizes where one parse takes milliseconds:
+// shorter samples are dominated by scheduler noise under CPU load, and the
+// minimum over repetitions is the closest available estimate of the true
+// work (per-thread CPU time would need a libc dependency, which the
+// dependency policy forbids).
+fn best_of_9(content: &str) -> std::time::Duration {
+    let warm = content.get(..1000).unwrap_or(content);
     for _ in 0..3 {
+        std::hint::black_box(parse_content(warm, None, ParseOptions::default()));
+    }
+    let mut best = std::time::Duration::MAX;
+    for _ in 0..9 {
         let t0 = std::time::Instant::now();
         let blocks = parse_content(content, None, ParseOptions::default());
         std::hint::black_box(&blocks);
@@ -106,8 +115,9 @@ fn best_of_3(content: &str) -> std::time::Duration {
 #[test]
 fn closer_tail_scaling_is_linear() {
     let build = |n: usize| format!("https://a.com/{}", ")".repeat(n));
-    let small = best_of_3(&build(8000));
-    let large = best_of_3(&build(64_000));
+    let small = best_of_9(&build(8000));
+    let large = best_of_9(&build(64_000));
+    eprintln!("closer_tail_scaling_is_linear: 8k {small:?}, 64k {large:?}");
     assert!(
         large.as_secs_f64() / small.as_secs_f64() < 24.0,
         "8x the closers took {large:?} vs {small:?}"
@@ -117,8 +127,9 @@ fn closer_tail_scaling_is_linear() {
 #[test]
 fn repeated_http_scheme_scaling_is_linear() {
     let build = |n: usize| "http://".repeat(n);
-    let small = best_of_3(&build(8000));
-    let large = best_of_3(&build(64_000));
+    let small = best_of_9(&build(8000));
+    let large = best_of_9(&build(64_000));
+    eprintln!("repeated_http_scheme_scaling_is_linear: 8k {small:?}, 64k {large:?}");
     assert!(
         large.as_secs_f64() / small.as_secs_f64() < 24.0,
         "8x the schemes took {large:?} vs {small:?}"
@@ -128,8 +139,9 @@ fn repeated_http_scheme_scaling_is_linear() {
 #[test]
 fn repeated_http_query_scaling_is_linear() {
     let build = |n: usize| "http://a?".repeat(n);
-    let small = best_of_3(&build(8000));
-    let large = best_of_3(&build(64_000));
+    let small = best_of_9(&build(8000));
+    let large = best_of_9(&build(64_000));
+    eprintln!("repeated_http_query_scaling_is_linear: 8k {small:?}, 64k {large:?}");
     assert!(
         large.as_secs_f64() / small.as_secs_f64() < 24.0,
         "8x the queries took {large:?} vs {small:?}"
@@ -139,8 +151,9 @@ fn repeated_http_query_scaling_is_linear() {
 #[test]
 fn repeated_http_query_closer_tail_scaling_is_linear() {
     let build = |n: usize| format!("{};?)", "http://a?".repeat(n));
-    let small = best_of_3(&build(8000));
-    let large = best_of_3(&build(64_000));
+    let small = best_of_9(&build(8000));
+    let large = best_of_9(&build(64_000));
+    eprintln!("repeated_http_query_closer_tail_scaling_is_linear: 8k {small:?}, 64k {large:?}");
     assert!(
         large.as_secs_f64() / small.as_secs_f64() < 24.0,
         "8x the queries took {large:?} vs {small:?}"

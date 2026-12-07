@@ -2,6 +2,7 @@
 
 use super::*;
 use nk_store::EventStore;
+use std::sync::atomic::{AtomicUsize, Ordering};
 #[tokio::test]
 async fn publish_accepted() {
     let (_m, relay) = mock_and_relay().await;
@@ -228,6 +229,7 @@ async fn fetch_zero_limit_completes_without_req() {
         "zero-bound fetch returned events"
     );
     assert_eq!(outcome.end, FetchEnd::Limit, "zero-bound fetch end");
+    // Absence window: a slow machine only weakens it.
     assert!(
         mock.wait_for_frame("REQ", Duration::from_millis(100))
             .await
@@ -540,6 +542,9 @@ async fn publish_disconnected_fails_fast() {
         ),
         "{err:?}"
     );
+    // Ordering with margin: connection-refused is loopback-prompt while the
+    // competing publish timeout is 30s — the 5s upper bound is far outside
+    // the bug side (waiting for the timeout) and loose for slow machines.
     assert!(started.elapsed() < Duration::from_secs(5), "publish hung");
 }
 
@@ -588,13 +593,12 @@ async fn drop_mid_publish_returns_disconnected_then_recovers() {
         "{result:?}"
     );
     // Once the driver reconnects (replay happened), publishes succeed again.
-    for _ in 0..40 {
-        if relay.status() == RelayStatus::Connected {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    assert_eq!(relay.status(), RelayStatus::Connected, "never reconnected");
+    wait_until(
+        Duration::from_secs(10),
+        || relay.status() == RelayStatus::Connected,
+        "never reconnected",
+    )
+    .await;
     let out = relay.publish(&event("third", 1)).await.expect("third");
     assert!(out.accepted);
 }
@@ -692,20 +696,35 @@ async fn reconnect_backoff_grows_when_relay_closes_at_once() {
     tokio::time::timeout(Duration::from_secs(5), mock.wait_for_accepted(1))
         .await
         .expect("first connection was never accepted");
-    let down = std::time::Instant::now() + Duration::from_secs(2);
-    while relay.status() != RelayStatus::Disconnected {
-        assert!(std::time::Instant::now() < down, "never disconnected");
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
+    wait_until(
+        Duration::from_secs(10),
+        || relay.status() == RelayStatus::Disconnected,
+        "never disconnected",
+    )
+    .await;
     tokio::time::pause();
-    // Advance in small virtual steps and yield after each one so the
-    // loopback close exchange can keep up with the clock.
+    // Virtual time may never advance while a connection is up: the driver
+    // measures connection stability with the same paused clock, so a close
+    // still in flight would otherwise cross the 10s stable threshold,
+    // reset the backoff, and break the count below. Before each virtual
+    // step, wait in REAL time (yielding — tokio::time::sleep would advance
+    // the paused clock) until the close exchange has fully landed, so every
+    // connection lives ~0 virtual seconds and the backoff growth is
+    // deterministic.
     let start = tokio::time::Instant::now();
     while start.elapsed() < Duration::from_secs(120) {
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        for _ in 0..10 {
+        let real_deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while relay.status() == RelayStatus::Connected || mock.connections() > 0 {
+            assert!(
+                std::time::Instant::now() < real_deadline,
+                "close exchange never settled: status {:?}, connections {}",
+                relay.status(),
+                mock.connections()
+            );
             tokio::task::yield_now().await;
         }
+        // real-time: deliberate 100ms virtual step — the clock is paused mid-test, after the handshake
+        tokio::time::sleep(Duration::from_millis(100)).await;
     }
     assert!(
         mock.accepted() <= 10,
@@ -740,22 +759,25 @@ async fn drops_during_backoff_do_not_delay_reconnect() {
     }
     mock.drop_connection();
     // Wait for the driver to observe the drop.
-    let down = std::time::Instant::now() + Duration::from_secs(2);
-    while relay.status() != RelayStatus::Disconnected {
-        assert!(std::time::Instant::now() < down, "never disconnected");
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
+    wait_until(
+        Duration::from_secs(10),
+        || relay.status() == RelayStatus::Disconnected,
+        "never disconnected",
+    )
+    .await;
     // Six drops on the down socket: with the bug each re-arms the
     // backoff — the sixth pushes reconnect out >=24s.
     drop(subs);
-    let up = std::time::Instant::now() + Duration::from_secs(3);
-    while relay.status() != RelayStatus::Connected {
-        assert!(
-            std::time::Instant::now() < up,
-            "drop-side CLOSEs doubled the backoff"
-        );
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
+    // Race with margin: reconnect_min is 1s, so a correct driver reconnects
+    // in ~1-2s while the bug (each drop re-arming the backoff) pushes the
+    // sixth reconnect out >=24s. The 10s budget leaves ~8s of slack over the
+    // expected side and stays far outside the bug side.
+    wait_until(
+        Duration::from_secs(10),
+        || relay.status() == RelayStatus::Connected,
+        "drop-side CLOSEs doubled the backoff",
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -890,6 +912,8 @@ async fn auth_concurrent_requests_share_one_auth() {
             .is_some(),
         "no AUTH frame"
     );
+    // Absence window: a correct product never sends a second AUTH, so a
+    // slow machine only weakens this check.
     let second = mock
         .wait_for_frame(r#""AUTH""#, Duration::from_millis(300))
         .await;
@@ -1192,12 +1216,9 @@ async fn fetch_large_burst_is_complete() {
     assert_eq!(out.events.len(), 400);
 }
 
-async fn spin_counter(
-    counter: Arc<std::sync::atomic::AtomicUsize>,
-    stop: Arc<std::sync::atomic::AtomicBool>,
-) {
-    while !stop.load(std::sync::atomic::Ordering::Relaxed) {
-        counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+async fn spin_counter(counter: Arc<AtomicUsize>, stop: Arc<std::sync::atomic::AtomicBool>) {
+    while !stop.load(Ordering::Relaxed) {
+        counter.fetch_add(1, Ordering::Relaxed);
         tokio::task::yield_now().await;
     }
 }
@@ -1214,7 +1235,7 @@ async fn frame_burst_yields_between_frames() {
     })
     .await;
     mock.set_hold(true);
-    let counter = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = Arc::new(AtomicUsize::new(0));
     let spinner_stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let spinner = tokio::spawn(spin_counter(
         Arc::clone(&counter),
@@ -1243,12 +1264,12 @@ async fn frame_burst_yields_between_frames() {
     for _ in 0..100 {
         match tokio::time::timeout(Duration::from_secs(2), sub.next()).await {
             Ok(Some(SubscriptionEvent::Event(_))) => {
-                counts.push(counter.load(std::sync::atomic::Ordering::Relaxed));
+                counts.push(counter.load(Ordering::Relaxed));
             }
             other => panic!("missing burst event: {other:?}"),
         }
     }
-    spinner_stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    spinner_stop.store(true, Ordering::Relaxed);
     drop(spinner.await);
     let equal_pairs = counts.windows(2).filter(|pair| pair[0] == pair[1]).count();
     // Fixed runs produce zero equal pairs; five leaves room for scheduler noise.
@@ -1270,7 +1291,13 @@ fn hostile_frame(id: &str, keys: usize) -> String {
     frame
 }
 
-async fn hostile_roundtrip(keys: usize) -> Duration {
+#[tokio::test]
+async fn hostile_frame_does_not_stall_runtime() {
+    // Functional check only: the driver parses frames with
+    // RelayMessage::from_json (driver.rs), whose duplicate-key complexity is
+    // measured directly by nk-core's duplicate_key_detection_scales_linearly
+    // — a wall-clock ratio over real socket I/O would measure the scheduler,
+    // not the parser. The 10s budget only bounds a hang.
     let (mut mock, relay) = mock_and_relay().await;
     mock.set_hold(true);
     let relay2 = relay.clone();
@@ -1287,24 +1314,15 @@ async fn hostile_roundtrip(keys: usize) -> Duration {
         .await
         .expect("REQ frame");
     let id = req_id(&req).to_owned();
-    let hostile = hostile_frame(&id, keys);
+    let hostile = hostile_frame(&id, 80_000);
     assert!(hostile.len() < 1024 * 1024, "hostile frame is over cap");
-    let start = std::time::Instant::now();
     mock.send_raw_batch(vec![hostile, format!(r#"["EOSE","{id}"]"#)]);
-    let outcome = fetch.await.expect("join").expect("fetch");
+    let outcome = tokio::time::timeout(Duration::from_secs(10), fetch)
+        .await
+        .expect("hostile frame stalled the runtime")
+        .expect("join")
+        .expect("fetch");
     assert_eq!(outcome.end, FetchEnd::Eose, "hostile probe fetch end");
-    start.elapsed()
-}
-
-#[tokio::test]
-async fn hostile_frame_does_not_stall_runtime() {
-    let small = hostile_roundtrip(10_000).await;
-    let large = hostile_roundtrip(80_000).await;
-    let ratio = large.as_secs_f64() / small.as_secs_f64();
-    assert!(
-        ratio < 24.0,
-        "hostile-frame scaling is quadratic: {small:?} vs {large:?} ({ratio:.1}x)"
-    );
 }
 
 #[tokio::test]
@@ -1329,6 +1347,9 @@ async fn fetch_fails_fast_when_unreachable() {
     let out = relay
         .fetch(vec![Filter::new()], Duration::from_secs(30))
         .await;
+    // Ordering with margin: connection-refused is loopback-prompt while the
+    // competing fetch timeout is 30s — the 5s upper bound is far outside
+    // the bug side (waiting for the timeout) and loose for slow machines.
     assert!(start.elapsed() < Duration::from_secs(5), "fetch hung");
     assert!(
         matches!(
@@ -1351,13 +1372,12 @@ async fn oversized_message_disconnects() {
     relay.connect().await.expect("connect");
     mock.send_raw(&format!(r#"["NOTICE","{}"]"#, "x".repeat(4_096)));
     // The oversized frame is refused — the socket drops for good.
-    for _ in 0..40 {
-        if relay.status() == RelayStatus::Disconnected {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
-    panic!("oversized frame did not drop the connection");
+    wait_until(
+        Duration::from_secs(10),
+        || relay.status() == RelayStatus::Disconnected,
+        "oversized frame did not drop the connection",
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -1369,22 +1389,20 @@ async fn last_handle_drop_stops_driver() {
         .await
         .expect("sub");
     // The live WebSocket — not just the HTTP handshake — is counted.
-    for _ in 0..40 {
-        if mock.connections() == 1 {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
-    assert_eq!(mock.connections(), 1, "expected one live ws session");
+    wait_until(
+        Duration::from_secs(10),
+        || mock.connections() == 1,
+        "expected one live ws session",
+    )
+    .await;
     drop(relay);
     // The driver exits; the mock sees the connection close.
-    for _ in 0..40 {
-        if mock.connections() == 0 {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
-    assert_eq!(mock.connections(), 0, "connection still open");
+    wait_until(
+        Duration::from_secs(10),
+        || mock.connections() == 0,
+        "connection still open",
+    )
+    .await;
     // The open subscription ends with `Closed(RelayClosed)`.
     match sub.next().await {
         Some(SubscriptionEvent::Closed(CloseReason::RelayClosed)) => {}

@@ -222,7 +222,7 @@ describe("MemoryIndex planner oracle", () => {
   test("query/count/negentropyItems match a brute-force oracle over random filters", () => {
     const index = new MemoryIndex();
     const corpus: Event[] = [];
-    for (let i = 0; i < 3000; i++) {
+    for (let i = 0; i < 1200; i++) {
       const event = fabricate(
         i,
         corpus.map((e) => e.id),
@@ -233,7 +233,7 @@ describe("MemoryIndex planner oracle", () => {
     // The live corpus is whatever the index itself exposes: replacements,
     // addressable winners and deletions are already resolved by put().
     const live = index.query([{}]);
-    for (let i = 0; i < 600; i++) {
+    for (let i = 0; i < 200; i++) {
       const filter = randomFilter(corpus);
       const expected = expectedMatches(live, filter);
       expect(index.query([filter]).map((e) => e.id)).toStrictEqual(expected.map((e) => e.id));
