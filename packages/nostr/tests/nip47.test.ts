@@ -1,6 +1,6 @@
 /* oxlint-disable vitest/no-conditional-in-test -- asynchronous wire predicates and matrix-driven negative cases use boolean composition rather than test branching */
 import { sha256 } from "@noble/hashes/sha2.js";
-import { afterEach, beforeEach, describe, expect, test } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vite-plus/test";
 
 import type { Event } from "../src/core/index.ts";
 import { bytesToHex, hexToBytes } from "../src/core/index.ts";
@@ -321,7 +321,7 @@ describe("NwcClient methods and errors", () => {
 
     const all = await client.listTransactions();
     expect(all.total_count).toBe(2);
-    expect(all.transactions.map((tx) => tx.type)).toStrictEqual(["incoming", "outgoing"]);
+    expect(all.transactions.map((tx) => tx.type)).toStrictEqual(["outgoing", "incoming"]);
     const incoming = await client.listTransactions({ type: "incoming" });
     expect(incoming.transactions).toHaveLength(1);
     const unpaid = await client.listTransactions({ unpaid: true });
@@ -340,6 +340,31 @@ describe("NwcClient methods and errors", () => {
       used_budget: 2100,
       total_budget: 10_000,
     });
+  });
+
+  test("fake wallet lists same-second transactions newest first", async () => {
+    vi.useFakeTimers({ now: 1_800_000_000_000 });
+    try {
+      const { client, wallet } = await setup();
+      const invoice = await client.makeInvoice({ amount: 2100 });
+      await client.payInvoice({ invoice: invoice.invoice ?? "" });
+      const sameSecond = await client.listTransactions();
+      expect(sameSecond.transactions.map((tx) => tx.type)).toStrictEqual(["outgoing", "incoming"]);
+      vi.setSystemTime(1_800_000_000_000 + 5000);
+      const received = await wallet.receive({ amount: 1 });
+      const later = await client.listTransactions();
+      expect(later.transactions.map((tx) => tx.type)).toStrictEqual([
+        "incoming",
+        "outgoing",
+        "incoming",
+      ]);
+      expect(later.transactions[0]?.payment_hash).toBe(received.payment_hash);
+      const page = await client.listTransactions({ limit: 1, offset: 1 });
+      expect(page.transactions).toHaveLength(1);
+      expect(page.transactions[0]?.type).toBe("outgoing");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   test("get_budget is undefined when no budget is configured", async () => {
@@ -481,19 +506,41 @@ describe("NwcClient methods and errors", () => {
 
 describe("NwcClient transport behavior", () => {
   test("timeout carries expiration, rejects with NwcTimeoutError, and closes the subscription", async () => {
-    const { wallet, client } = await setup();
-    wallet.setSilent(true);
-    await expect(client.getBalance({ timeoutMs: 120 })).rejects.toBeInstanceOf(NwcTimeoutError);
-    const request = wallet.requests.at(-1);
-    expect(request).toBeUndefined();
-    const relayMessages = clientMessages();
-    const eventMsg = relayMessages.find(
-      (msg) => Array.isArray(msg) && msg[0] === "EVENT" && (msg[1] as Event).kind === 23194,
-    ) as [string, Event] | undefined;
-    expect(eventMsg).toBeDefined();
-    const expiration = eventMsg?.[1].tags.find(([name]) => name === "expiration")?.[1];
-    expect(Number(expiration)).toBe((eventMsg?.[1].created_at ?? 0) + 1);
-    expect(relayMessages.some((msg) => Array.isArray(msg) && msg[0] === "CLOSE")).toBe(true);
+    vi.useFakeTimers({ now: 1_800_000_000_950 });
+    try {
+      const { wallet, client } = await setup();
+      wallet.setSilent(true);
+      const pending = captureError(client.getBalance({ timeoutMs: 120 }));
+      await vi.advanceTimersByTimeAsync(120);
+      await expect(pending).resolves.toBeInstanceOf(NwcTimeoutError);
+      const request = wallet.requests.at(-1);
+      expect(request).toBeUndefined();
+      const relayMessages = clientMessages();
+      const eventMsg = relayMessages.find(
+        (msg) => Array.isArray(msg) && msg[0] === "EVENT" && (msg[1] as Event).kind === 23194,
+      ) as [string, Event] | undefined;
+      expect(eventMsg).toBeDefined();
+      expect(eventMsg?.[1].created_at).toBe(1_800_000_000);
+      const expiration = eventMsg?.[1].tags.find(([name]) => name === "expiration")?.[1];
+      expect(expiration).toBe("1800000002");
+      expect(relayMessages.some((msg) => Array.isArray(msg) && msg[0] === "CLOSE")).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("a request signed just before a second boundary is accepted after it", async () => {
+    vi.useFakeTimers({ now: 1_800_000_000_950 });
+    try {
+      const { client } = await setup();
+      await client.encryption();
+      net.relay(URL1, { latencyMs: 100 });
+      const pending = client.getBalance({ timeoutMs: 700 });
+      await vi.advanceTimersByTimeAsync(700);
+      await expect(pending).resolves.toMatchObject({ balance: 100_000 });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   test("abort rejects with NwcCancelledError; outcome-unknown once the request is published", async () => {
@@ -653,11 +700,17 @@ describe("NwcClient transport behavior", () => {
   });
 
   test("multi-relay call succeeds when the second relay stalls", async () => {
-    const { client } = await setup({}, [URL1, URL2]);
-    net.relay(URL2, { latencyMs: 3000 });
-    await expect(client.getBalance({ timeoutMs: 700 })).resolves.toMatchObject({
-      balance: 100_000,
-    });
+    vi.useFakeTimers({ now: 1_800_000_000_000 });
+    try {
+      const { client } = await setup({}, [URL1, URL2]);
+      net.relay(URL2, { latencyMs: 3000 });
+      const pending = client.getBalance({ timeoutMs: 700 });
+      await vi.advanceTimersByTimeAsync(1500);
+      await vi.advanceTimersByTimeAsync(700);
+      await expect(pending).resolves.toMatchObject({ balance: 100_000 });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   test("close rejects in-flight requests with NwcError and messages never leak the secret", async () => {

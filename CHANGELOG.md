@@ -9,6 +9,17 @@ A `vX.Y.Z` tag runs `publish-npm.yml` (publishing `packages/nostr`, `packages/no
 
 ## [Unreleased]
 
+### Fixed
+
+- (TS) `NwcClient` signs the request `expiration` as the response deadline rounded up to the whole
+  second and arms the response timer on that same deadline. It previously signed the truncated
+  `created_at` plus `ceil(timeoutMs / 1000)`, so a request created late in a second could expire up
+  to a second before the client stopped waiting: NIP-40 relays rejected it as expired and wallets
+  ignored it, which surfaced as `NwcError`/`NwcTimeoutError` for short timeouts. The timeout now
+  also covers request signing.
+- (TS) `createFakeNwcWallet` (`@qntx/nostr/testing`) lists transactions created in the same second
+  newest first, as NWC-04's descending creation order requires, instead of in insertion order.
+
 ## [0.19.0] - 2026-12-07
 
 Security audit release. It closes the findings of the cross-language audit of the TypeScript SDK,
