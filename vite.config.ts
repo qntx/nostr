@@ -66,6 +66,7 @@ const config: UserConfig = defineConfig({
       "3rdparty/**",
       "target/**",
       "packages/nostr/.hermes-smoke.iife.js",
+      "packages/nostr/.hermes-smoke.hardened.iife.js",
       "packages/nostr-native/vendor/**",
       "packages/nostr-native/nitrogen/generated/**",
     ],
@@ -81,7 +82,7 @@ const config: UserConfig = defineConfig({
         files: [
           "packages/nostr/src/nips/nip77.ts",
           "packages/nostr-wasm/src/abi.ts",
-          "packages/nostr/tests/hermes/globals.ts",
+          "packages/nostr/tests/hermes/shims.ts",
           "packages/nostr-wasm/tests/**",
         ],
         rules: {
@@ -89,6 +90,18 @@ const config: UserConfig = defineConfig({
           // varints/fingerprints, the u32 wasm ABI, the Hermes xorshift/UTF-8
           // test shims, and the wasm benches driving that ABI).
           "eslint/no-bitwise": "off",
+        },
+      },
+      {
+        // The Hermes smoke harness runs on the hardened runtime, which strips
+        // both intrinsics — same messages as the src ban list.
+        files: ["packages/nostr/tests/hermes/**"],
+        rules: {
+          "eslint/no-restricted-globals": [
+            "error",
+            { name: "Reflect", message: "absent in hardened runtimes — use Object.* instead" },
+            { name: "Proxy", message: "absent in hardened runtimes" },
+          ],
         },
       },
       {

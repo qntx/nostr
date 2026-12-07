@@ -11,6 +11,12 @@ A `vX.Y.Z` tag runs `publish-npm.yml`: once both test suites, the wasm rebuild c
 
 ### Changed
 
+- (TS) `smoke:hermes` runs the smoke bundle twice: on the default Hermes CLI and on a hardened
+  runtime that reproduces the wallet kernel's (`hardenedHermesRuntimeConfig` flags — no `Proxy`,
+  `Reflect`, `eval` or `Function` — plus a prelude that strips the CLI host globals and installs
+  the kernel's hidden `crypto`, `TextDecoder` and timers, with unhandled rejections fatal). Every
+  runtime-neutral subpath export now loads in the smoke before any call-time shim is installed, so
+  a load-time dependency on a global the kernel lacks fails CI instead of a downstream wallet.
 - (both) One tag workflow (`publish-npm.yml`) publishes npm and crates.io behind a single `verify`
   fan-in of the TypeScript and Rust suites, the wasm rebuild check and a new
   `check-version.ts --tag` match, then creates the GitHub release; `publish-crates.yml` is gone

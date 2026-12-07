@@ -27,6 +27,7 @@ target/
 
 # Hermes smoke bundle (built by packages/nostr/scripts/hermes-smoke.ts)
 .hermes-smoke.iife.js
+.hermes-smoke.hardened.iife.js
 .vitest/
 
 # nostr-native: generated host-test vectors header and Android CMake scratch
