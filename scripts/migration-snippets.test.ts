@@ -28,16 +28,27 @@ function withoutHiddenRustLines(source: string): string {
     .join("\n");
 }
 
-function unreleasedSection(): string {
-  return /## \[Unreleased\]\n([\s\S]*?)(?=\n## \[)/.exec(changelog)?.[1] ?? "";
+const target = /^# Migration from \S+ to (\S+)$/m.exec(migration)?.[1] ?? "";
+
+/** The CHANGELOG section of the release MIGRATION.md targets: `[Unreleased]` until it is cut. */
+function releaseSection(): string {
+  const name = changelog.includes(`\n## [${target}] `) ? target : "Unreleased";
+  const heading = `## [${name}]`;
+  const start = changelog.indexOf(heading);
+  if (start === -1) {
+    return "";
+  }
+  const body = changelog.indexOf("\n", start) + 1;
+  const end = changelog.indexOf("\n## [", body);
+  return changelog.slice(body, end === -1 ? undefined : end);
 }
 
 function correspondenceFailures(): string[] {
-  const unreleased = unreleasedSection();
-  if (unreleased.length === 0) {
-    return ["CHANGELOG [Unreleased] section is missing"];
+  const section = releaseSection();
+  if (section.trim().length === 0) {
+    return [`CHANGELOG section for ${target} is missing`];
   }
-  const links = [...unreleased.matchAll(/MIGRATION\.md#([a-z0-9-]+)/g)].flatMap((match) => {
+  const links = [...section.matchAll(/MIGRATION\.md#([a-z0-9-]+)/g)].flatMap((match) => {
     const [, link] = match;
     return link === undefined ? [] : [link];
   });
@@ -86,7 +97,8 @@ describe("migration snippets", () => {
   });
 
   test("CHANGELOG breaking links and migration sections correspond", () => {
-    expect(unreleasedSection().length).toBeGreaterThan(0);
+    expect(target).not.toBe("");
+    expect(releaseSection().trim().length).toBeGreaterThan(0);
     expect(correspondenceFailures()).toStrictEqual([]);
   });
 });
