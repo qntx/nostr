@@ -18,6 +18,7 @@ import {
   stubGlobalWebSocket,
   unstubGlobalWebSocket,
 } from "./helpers/mock-ws.ts";
+import { turn } from "./helpers/wait.ts";
 
 const SK = "d217c1ff2f8a65c3e3a1740db3b9f58b8c848bb45e26d00ed4714e4a0f4ceecf";
 
@@ -134,7 +135,7 @@ describe("Client storage + observe", () => {
 
     await client.connect();
     const publishP = client.publish(EventBuilder.textNote("stored").createdAt(10));
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    await turn();
     const ws = MockWebSocket.last();
     const eventMsg = ws.sent.map((s) => JSON.parse(s)).find((m) => m[0] === "EVENT") as [
       string,
@@ -144,7 +145,7 @@ describe("Client storage + observe", () => {
     await publishP;
 
     // allow fire-and-forget put
-    await new Promise((resolve) => setTimeout(resolve, 5));
+    await turn();
     const local = await client.queryLocal({ kinds: [Kind.TextNote] });
     expect(local).toHaveLength(1);
     expect(local[0]!.content).toBe("stored");
@@ -170,7 +171,7 @@ describe("Client storage + observe", () => {
       { kinds: [1], authors: [keys.publicKey] },
       { timeoutMs: 2000 },
     );
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    await turn();
     const ws = MockWebSocket.last();
     const req = ws.sent.map((s) => JSON.parse(s)).find((m) => m[0] === "REQ") as [string, string];
     ws.receive(JSON.stringify(["EVENT", req[1], note]));
@@ -178,7 +179,7 @@ describe("Client storage + observe", () => {
     const remote = await fetchP;
     expect(remote).toHaveLength(1);
 
-    await new Promise((resolve) => setTimeout(resolve, 5));
+    await turn();
     await expect(store.get(note.id)).resolves.toBeDefined();
 
     // Second fetch with localFirst should return stored event even without network reply
@@ -187,7 +188,7 @@ describe("Client storage + observe", () => {
       { kinds: [1], authors: [keys.publicKey] },
       { timeoutMs: 500, localFirst: true },
     );
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    await turn();
     const ws2 = MockWebSocket.last();
     const reqs = ws2.sent.map((s) => JSON.parse(s)).filter((m) => m[0] === "REQ");
     const lastReq = reqs.at(-1) as [string, string];
@@ -235,7 +236,7 @@ describe("Client storage + observe", () => {
       { kinds: [1], authors: [keys.publicKey] },
       { timeoutMs: 2000, localFirst: true },
     );
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    await turn();
     const ws = MockWebSocket.last();
     const req = ws.sent.map((s) => JSON.parse(s)).find((m) => m[0] === "REQ") as [string, string];
     ws.receive(JSON.stringify(["EVENT", req[1], note]));
@@ -269,12 +270,12 @@ describe("Client storage + observe", () => {
       onEvent: (e) => got.push(e.id),
     });
 
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    await turn();
     const ws = MockWebSocket.last();
     const req = ws.sent.map((s) => JSON.parse(s)).find((m) => m[0] === "REQ") as [string, string];
     ws.receive(JSON.stringify(["EVENT", req[1], note]));
     expect(got).toStrictEqual([note.id]);
-    await new Promise((resolve) => setTimeout(resolve, 5));
+    await turn();
     await expect(store.get(note.id)).resolves.toBeDefined();
     sub.close();
     await client.shutdown();
@@ -296,7 +297,7 @@ describe("Client storage + observe", () => {
 
     // kick hydrate (will fetch); respond with list
     const hydrateP = client.hydrateGossip([keys.publicKey]);
-    await new Promise((resolve) => setTimeout(resolve, 15));
+    await turn();
     answerRelayListReqs(list);
     await hydrateP;
 
@@ -318,7 +319,7 @@ describe("Client storage + observe", () => {
     });
 
     client.observe(note);
-    await new Promise((resolve) => setTimeout(resolve, 5));
+    await turn();
     await expect(store.get(note.id)).resolves.toBeUndefined();
     // gossip still runs for kind 10002 only — text notes are fine
     await client.shutdown();
@@ -534,7 +535,7 @@ describe("Client storage + observe", () => {
     const sub = client.subscribe([{ kinds: [1] }], {
       onEvent: (e) => got.push(e.id),
     });
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    await turn();
     const ws = MockWebSocket.last();
     const req = ws.sent.map((s) => JSON.parse(s)).find((m) => m[0] === "REQ") as [string, string];
     ws.receive(JSON.stringify(["EVENT", req[1], note]));

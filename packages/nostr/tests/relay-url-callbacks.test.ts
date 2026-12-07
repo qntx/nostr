@@ -7,36 +7,12 @@ import { fetchRouted } from "../src/relay/fan-in.ts";
 import { createFakeRelayNetwork } from "../src/testing/index.ts";
 import type { FakeRelayNetwork } from "../src/testing/index.ts";
 import { stubReportError } from "./helpers/report-error.ts";
+import { waitUntil } from "./helpers/wait.ts";
 
 const SK = "d217c1ff2f8a65c3e3a1740db3b9f58b8c848bb45e26d00ed4714e4a0f4ceecf";
 
 async function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-async function waitUntil(pred: () => boolean, timeoutMs = 500): Promise<void> {
-  const start = Date.now();
-  while (Date.now() - start < timeoutMs) {
-    if (pred()) {
-      return;
-    }
-    // oxlint-disable-next-line eslint/no-await-in-loop -- polling must wait between iterations
-    await sleep(5);
-  }
-  throw new Error("timeout waiting for condition");
-}
-
-async function waitUntilAsync(pred: () => Promise<boolean>, timeoutMs = 500): Promise<void> {
-  const start = Date.now();
-  while (Date.now() - start < timeoutMs) {
-    // oxlint-disable-next-line eslint/no-await-in-loop -- polling must await each probe
-    if (await pred()) {
-      return;
-    }
-    // oxlint-disable-next-line eslint/no-await-in-loop -- polling must wait between iterations
-    await sleep(5);
-  }
-  throw new Error("timeout waiting for condition");
 }
 
 const throwOnId =
@@ -217,7 +193,7 @@ describe("issue #125", () => {
       expect(fetched.map((e) => e.id).toSorted()).toStrictEqual([older.id, newer.id].toSorted());
       // persistence is a microtask-coalesced flush; poll until it lands
       let stored: Event[] = [];
-      await waitUntilAsync(async () => {
+      await waitUntil(async () => {
         stored = await client.storage.query([{ kinds: [1] }]);
         return stored.length >= 2;
       });

@@ -72,7 +72,9 @@ describe("pending deletion cap", () => {
     sequence = 0;
     const driver = await SqliteTestDriver.open();
     await assertCap(await SqliteEventStore.open(driver));
-  }, 30_000);
+    // hang guard only: filling the real cap in sqlite is CPU-bound real work
+    // (~29 s worst under CPU load, x3 margin); no timing is asserted.
+  }, 105_000);
 
   describe("IndexedDbEventStore", () => {
     let mock: IdbMock;

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vite-plus/test";
 
 import {
   Client,
@@ -22,13 +22,10 @@ import {
   unstubGlobalWebSocket,
 } from "./helpers/mock-ws.ts";
 import { stubReportError } from "./helpers/report-error.ts";
+import { turn, waitUntil } from "./helpers/wait.ts";
 
 const SK = "d217c1ff2f8a65c3e3a1740db3b9f58b8c848bb45e26d00ed4714e4a0f4ceecf";
 const SK2 = "0000000000000000000000000000000000000000000000000000000000000001";
-
-async function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
 
 const all =
   (...preds: ReadonlyArray<() => boolean>) =>
@@ -47,6 +44,9 @@ const socketsExist =
 
 const everySocketSentReq = (): boolean =>
   MockWebSocket.instances.every((ws) => sentMessages(ws).some((m) => m[0] === "REQ"));
+
+const everySocketSentEvent = (): boolean =>
+  MockWebSocket.instances.every((ws) => sentMessages(ws).some((m) => m[0] === "EVENT"));
 
 const twoReqTargets = (a: string, b: string) => (): boolean => {
   const targets = MockWebSocket.instances.filter((ws) => ws.url.includes(a) || ws.url.includes(b));
@@ -96,32 +96,6 @@ const answerReqsForAuthor = (ws: MockWebSocket, note: Event): void => {
     ws.receive(JSON.stringify(["EOSE", msg[1]]));
   }
 };
-
-const assertNoReqOnFor = async (urlPart: string, ms: number): Promise<void> => {
-  const start = Date.now();
-  while (Date.now() - start < ms) {
-    const hit = MockWebSocket.instances.some(
-      (ws) => ws.url.includes(urlPart) && sentMessages(ws).some((m) => m[0] === "REQ"),
-    );
-    if (hit) {
-      throw new Error(`unexpected REQ on ${urlPart}`);
-    }
-    // oxlint-disable-next-line eslint/no-await-in-loop -- negative assertion must poll continuously
-    await sleep(5);
-  }
-};
-
-async function waitUntil(pred: () => boolean, timeoutMs = 500): Promise<void> {
-  const start = Date.now();
-  while (Date.now() - start < timeoutMs) {
-    if (pred()) {
-      return;
-    }
-    // oxlint-disable-next-line eslint/no-await-in-loop -- polling helper must sleep between checks
-    await sleep(5);
-  }
-  throw new Error("timeout waiting for condition");
-}
 
 function sentMessages(ws: MockWebSocket): unknown[][] {
   return ws.sent.map((s) => JSON.parse(s) as unknown[]);
@@ -182,6 +156,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   MockWebSocket.reset();
   unstubGlobalWebSocket();
 });
@@ -198,7 +173,7 @@ describe("Client", () => {
     expect(MockWebSocket.instances).toHaveLength(2);
 
     const publishP = client.publish(EventBuilder.textNote("hello from client").createdAt(10));
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    await waitUntil(everySocketSentEvent);
 
     for (const ws of MockWebSocket.instances) {
       const eventMsg = ws.sent.map((s) => JSON.parse(s)).find((m) => m[0] === "EVENT") as [
@@ -219,7 +194,7 @@ describe("Client", () => {
       { kinds: [1], authors: [note.pubkey], limit: 5 },
       { timeoutMs: 2000 },
     );
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    await waitUntil(everySocketSentReq);
 
     for (const ws of MockWebSocket.instances) {
       const req = ws.sent.map((s) => JSON.parse(s)).find((m) => m[0] === "REQ") as [string, string];
@@ -313,6 +288,7 @@ describe("Client", () => {
   });
 
   test("Client pool ensureRelay defaults to 5000ms when connectTimeoutMs is unset", async () => {
+    vi.useFakeTimers();
     MockWebSocket.autoConnect = false;
     const client = new Client({
       websocketImplementation: MockWebSocketCtor,
@@ -322,16 +298,24 @@ describe("Client", () => {
       const pending = client.pool.ensureRelay("wss://hang.example");
       await waitUntil(() => MockWebSocket.instances.length === 1);
       expect(MockWebSocket.last().readyState).toBe(MockWebSocket.CONNECTING);
-      const status = await Promise.race([
-        pending.then(() => "resolved" as const).catch(() => "rejected" as const),
-        sleep(3500).then(() => "pending" as const),
-      ]);
+      let status: "resolved" | "rejected" | "pending" = "pending";
+      void (async () => {
+        try {
+          await pending;
+          status = "resolved";
+        } catch {
+          status = "rejected";
+        }
+      })();
+      await vi.advanceTimersByTimeAsync(4999);
       expect(status).toBe("pending");
+      await vi.advanceTimersByTimeAsync(1);
+      expect(status).toBe("rejected");
       await expect(pending).rejects.toThrow(RelayTimeoutError);
     } finally {
       await client.shutdown();
     }
-  }, 8000);
+  });
 
   test("gossip publish fans out to author write and tagged read relays", async () => {
     const author = new KeysSigner(SK);
@@ -360,7 +344,7 @@ describe("Client", () => {
       EventBuilder.textNote("hi").tag(["p", tagged.publicKey]).createdAt(1),
       { gossip: true },
     );
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await turn();
 
     const urls = MockWebSocket.instances.map((ws) => ws.url);
     expect(urls.some((u) => u.includes("author-write.example"))).toBe(true);
@@ -440,7 +424,7 @@ describe("Client", () => {
     }, 1);
     const outcome = await Promise.race([
       shutdownP.then(() => "resolved" as const),
-      sleep(500).then(() => "hung" as const),
+      new Promise<never>(() => undefined),
     ]);
     clearInterval(emitter);
     expect(outcome).toBe("resolved");
@@ -616,7 +600,12 @@ describe("Client", () => {
       client.fetchEvents([{ kinds: [1], authors: [a.publicKey] }, leftover], { gossip: true }),
     ).rejects.toThrow(/no relays configured/);
 
-    await assertNoReqOnFor("out-a.example", 50);
+    await turn();
+    expect(
+      MockWebSocket.instances
+        .filter((ws) => ws.url.includes("out-a.example"))
+        .some((ws) => sentMessages(ws).some((m) => m[0] === "REQ")),
+    ).toBe(false);
 
     await client.shutdown();
   });
@@ -1102,7 +1091,7 @@ describe("Client", () => {
 
     await client.connect();
     const sub = client.subscribe({ kinds: [1] }, { onEvent: (e) => received.push(e.id) });
-    await sleep(10);
+    await waitUntil(() => sentMessages(MockWebSocket.last()).some((m) => m[0] === "REQ"));
 
     const ws = MockWebSocket.last();
     ws.receive(JSON.stringify(["EVENT", lastReqId(ws), note]));
@@ -1134,7 +1123,7 @@ describe("Client", () => {
 
     await client.connect();
     const sub = client.subscribe({ kinds: [1] }, { onEvent: (e) => received.push(e.id) });
-    await sleep(10);
+    await waitUntil(() => sentMessages(MockWebSocket.last()).some((m) => m[0] === "REQ"));
 
     const ws = MockWebSocket.last();
     ws.receive(JSON.stringify(["EVENT", lastReqId(ws), note]));
@@ -1159,7 +1148,7 @@ describe("Client", () => {
 
     await client.connect();
     const sub = client.subscribe({ kinds: [1] }, { onEvent: (e) => received.push(e.id) });
-    await sleep(10);
+    await waitUntil(() => sentMessages(MockWebSocket.last()).some((m) => m[0] === "REQ"));
 
     const ws = MockWebSocket.last();
     ws.receive(JSON.stringify(["EVENT", lastReqId(ws), note]));
@@ -1170,6 +1159,7 @@ describe("Client", () => {
   });
 
   test("enablePing forwards interval so relays send dummy ping REQ", async () => {
+    vi.useFakeTimers();
     const client = new Client({
       relays: ["wss://ping.example"],
       websocketImplementation: MockWebSocketCtor,
@@ -1187,6 +1177,7 @@ describe("Client", () => {
   });
 
   test("enablePing stays off by default", async () => {
+    vi.useFakeTimers();
     const client = new Client({
       relays: ["wss://no-ping.example"],
       websocketImplementation: MockWebSocketCtor,
@@ -1196,12 +1187,13 @@ describe("Client", () => {
 
     await client.connect();
     const ws = MockWebSocket.last();
-    await sleep(50);
+    await vi.advanceTimersByTimeAsync(50);
     expect(dummyPingReqs(ws)).toHaveLength(0);
     await client.shutdown();
   });
 
   test("unanswered dummy ping closes the socket using forwarded pingTimeoutMs", async () => {
+    vi.useFakeTimers();
     const client = new Client({
       relays: ["wss://ping-timeout.example"],
       websocketImplementation: MockWebSocketCtor,
@@ -1245,7 +1237,7 @@ describe("Client", () => {
         .createdAt(1),
       { gossip: true },
     );
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await turn();
 
     const eventUrls = MockWebSocket.instances
       .filter((ws) => ws.sent.some((s) => (JSON.parse(s) as unknown[])[0] === "EVENT"))
@@ -1279,7 +1271,7 @@ describe("Client", () => {
     note.tag(["e", "f".repeat(64), "wss://hint0.example"]);
 
     const publishP = client.publish(note, { gossip: true });
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await turn();
 
     const eventUrls = MockWebSocket.instances
       .filter((ws) => ws.sent.some((s) => (JSON.parse(s) as unknown[])[0] === "EVENT"))
@@ -1312,7 +1304,7 @@ describe("Client", () => {
     }
 
     const publishP = client.publish(note, { gossip: true });
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    await turn();
     expect(MockWebSocket.instances).toHaveLength(33);
     expect(MockWebSocket.instances.some((ws) => ws.url.includes("default.example"))).toBe(false);
     for (const ws of MockWebSocket.instances) {
@@ -1345,7 +1337,7 @@ describe("Client", () => {
         .createdAt(1),
       { gossip: true },
     );
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await turn();
 
     const eventUrls = MockWebSocket.instances
       .filter((ws) => ws.sent.some((s) => (JSON.parse(s) as unknown[])[0] === "EVENT"))

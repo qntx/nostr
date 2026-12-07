@@ -36,10 +36,7 @@ import {
   unstubGlobalWebSocket,
 } from "./helpers/mock-ws.ts";
 import { stubReportError } from "./helpers/report-error.ts";
-
-async function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
+import { turn, waitUntil } from "./helpers/wait.ts";
 
 async function captureError(p: Promise<unknown>): Promise<unknown> {
   try {
@@ -57,18 +54,6 @@ function syncThrow(fn: () => unknown): unknown {
     return error;
   }
   throw new Error("expected throw");
-}
-
-async function waitUntil(pred: () => boolean, timeoutMs = 500): Promise<void> {
-  const start = Date.now();
-  while (Date.now() - start < timeoutMs) {
-    if (pred()) {
-      return;
-    }
-    // oxlint-disable-next-line eslint/no-await-in-loop -- polling must alternate check and sleep sequentially
-    await sleep(5);
-  }
-  throw new Error("timeout waiting for condition");
 }
 
 function sentMessages(ws: MockWebSocket): unknown[][] {
@@ -296,6 +281,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   MockWebSocket.reset();
   unstubGlobalWebSocket();
 });
@@ -415,6 +401,7 @@ describe("Relay", () => {
   });
 
   test("timeout does not fire while AUTH is in flight", async () => {
+    vi.useFakeTimers();
     const keys = Keys.fromSecretKey(SK);
     const relay = await Relay.connect("wss://pub-auth-timeout.example", {
       websocketImplementation: MockWebSocketCtor,
@@ -438,7 +425,7 @@ describe("Relay", () => {
     await waitUntil(() => sentMessages(ws).some((m) => m[0] === "AUTH"));
     const authFrame = sentMessages(ws).find((m) => m[0] === "AUTH") as [string, { id: string }];
     expect(authFrame[0]).toBe("AUTH");
-    await sleep(80);
+    await vi.advanceTimersByTimeAsync(80);
     expect(settled).toBe(false);
     ws.receive(JSON.stringify(["OK", authFrame[1].id, true, ""]));
     await waitUntil(() => sentMessages(ws).filter((m) => m[0] === "EVENT").length >= 2);
@@ -448,6 +435,7 @@ describe("Relay", () => {
   });
 
   test("publish times out after AUTH retry, not during AUTH", async () => {
+    vi.useFakeTimers();
     const keys = Keys.fromSecretKey(SK);
     const relay = await Relay.connect("wss://pub-auth-post-timeout.example", {
       websocketImplementation: MockWebSocketCtor,
@@ -471,9 +459,10 @@ describe("Relay", () => {
     await waitUntil(() => sentMessages(ws).some((m) => m[0] === "AUTH"));
     const authFrame = sentMessages(ws).find((m) => m[0] === "AUTH") as [string, { id: string }];
     expect(authFrame[0]).toBe("AUTH");
-    await sleep(80);
+    await vi.advanceTimersByTimeAsync(80);
     expect(settled).toBe(false);
     ws.receive(JSON.stringify(["OK", authFrame[1].id, true, ""]));
+    await waitUntil(() => settled);
     const timeoutErr = await captureError(publishP);
     expect(timeoutErr).toBeInstanceOf(RelayTimeoutError);
     expect((timeoutErr as Error).message).toMatch(/publish timed out/);
@@ -481,6 +470,7 @@ describe("Relay", () => {
   });
 
   test("AUTH failure resolves publish as { ok: false }", async () => {
+    vi.useFakeTimers();
     const keys = Keys.fromSecretKey(SK);
     const relay = await Relay.connect("wss://pub-auth-fail.example", {
       websocketImplementation: MockWebSocketCtor,
@@ -504,7 +494,7 @@ describe("Relay", () => {
     await waitUntil(() => sentMessages(ws).some((m) => m[0] === "AUTH"));
     const authFrame = sentMessages(ws).find((m) => m[0] === "AUTH") as [string, { id: string }];
     expect(authFrame[0]).toBe("AUTH");
-    await sleep(80);
+    await vi.advanceTimersByTimeAsync(80);
     expect(settled).toBe(false);
     ws.receive(JSON.stringify(["OK", authFrame[1].id, false, "restricted: bad auth"]));
     await expect(publishP).resolves.toStrictEqual({ ok: false, message: "auth-required: login" });
@@ -512,6 +502,7 @@ describe("Relay", () => {
   });
 
   test("AUTH failure after a replacement publish of the same event does not settle the new waiter", async () => {
+    vi.useFakeTimers();
     const keys = Keys.fromSecretKey(SK);
     const relay = await Relay.connect("wss://pub-auth-reuse.example", {
       websocketImplementation: MockWebSocketCtor,
@@ -530,7 +521,7 @@ describe("Relay", () => {
     const second = relay.publish(note, { timeoutMs: 2000 });
     await waitUntil(() => sentMessages(ws).filter((m) => m[0] === "EVENT").length >= 2);
     ws.receive(JSON.stringify(["OK", authFrame[1].id, false, "restricted: bad auth"]));
-    await sleep(20);
+    await vi.advanceTimersByTimeAsync(20);
     ws.receive(JSON.stringify(["OK", note.id, true, ""]));
     await expect(second).resolves.toStrictEqual({ ok: true, message: "" });
     relay.close();
@@ -644,6 +635,7 @@ describe("Relay", () => {
   });
 
   test("hostile AUTH rotation bound 3 terminates wrapper without livelock", async () => {
+    vi.useFakeTimers();
     const keys = Keys.fromSecretKey(SK);
     const relay = await Relay.connect("wss://auth-hostile.example", {
       websocketImplementation: MockWebSocketCtor,
@@ -672,7 +664,7 @@ describe("Relay", () => {
     expect(reasons).toStrictEqual(["auth-required: login"]);
     expect(sub.closed).toBe(true);
     expect(sentAuthEvents(ws)).toHaveLength(3);
-    await sleep(30);
+    await vi.advanceTimersByTimeAsync(30);
     expect(sentAuthEvents(ws)).toHaveLength(3);
     relay.close();
   });
@@ -714,6 +706,7 @@ describe("Relay", () => {
   });
 
   test("auth() after challenge rotation coalesces onto one follow-up that signs the latest challenge", async () => {
+    vi.useFakeTimers();
     const keys = Keys.fromSecretKey(SK);
     const relay = await Relay.connect("wss://auth-identity.example", {
       websocketImplementation: MockWebSocketCtor,
@@ -746,7 +739,7 @@ describe("Relay", () => {
       });
     // One signature in flight per connection: the rotated challenge does not start a
     // concurrent second AUTH; the follow-up waits for the in-flight answer to settle.
-    await sleep(30);
+    await vi.advanceTimersByTimeAsync(30);
     expect(sentAuthEvents(ws)).toHaveLength(1);
     expect(secondSettled).toBe(false);
 
@@ -770,6 +763,7 @@ describe("Relay", () => {
   });
 
   test("AUTH challenge flood: one signature in flight, one coalesced follow-up for the latest challenge", async () => {
+    vi.useFakeTimers();
     MockWebSocket.reset();
     const keys = Keys.fromSecretKey(SK);
     const signCalls: Array<string | undefined> = [];
@@ -792,7 +786,7 @@ describe("Relay", () => {
         ws.receive(JSON.stringify(["AUTH", `ch${i}`]));
       }
       // The 500 listeners all coalesce: one signature in flight, one shared follow-up queued.
-      await sleep(30);
+      await vi.advanceTimersByTimeAsync(30);
       expect(signCalls).toHaveLength(1);
       expect(signCalls[0]).toBe("ch0");
       await waitUntil(() => sentAuthEvents(ws).length === 1);
@@ -804,7 +798,7 @@ describe("Relay", () => {
       await waitUntil(() => sentAuthEvents(ws).length === 2);
 
       ws.receive(JSON.stringify(["OK", sentAuthEvents(ws)[1]!.id, true, ""]));
-      await sleep(30);
+      await vi.advanceTimersByTimeAsync(30);
       // The settled verdict is replayed for the repeated challenge: no further signatures.
       expect(signCalls).toHaveLength(2);
       expect(signCalls.length).toBeLessThanOrEqual(8);
@@ -814,6 +808,7 @@ describe("Relay", () => {
   });
 
   test("AUTH budget: at most 8 signatures per connection, authlimit fires once, later challenges ignored", async () => {
+    vi.useFakeTimers();
     MockWebSocket.reset();
     const keys = Keys.fromSecretKey(SK);
     let signCalls = 0;
@@ -852,13 +847,13 @@ describe("Relay", () => {
       expect(signCalls).toBe(8);
 
       ws.receive(JSON.stringify(["AUTH", "rc8"]));
-      await sleep(30);
+      await vi.advanceTimersByTimeAsync(30);
       expect(signCalls).toBe(8);
       expect(authlimits).toStrictEqual([{ url: "wss://budget.example/", limit: 8 }]);
       expect(relayAuthlimits).toStrictEqual([{ limit: 8 }]);
 
       ws.receive(JSON.stringify(["AUTH", "rc9"]));
-      await sleep(30);
+      await vi.advanceTimersByTimeAsync(30);
       expect(signCalls).toBe(8);
       expect(authlimits).toHaveLength(1);
       expect(relayAuthlimits).toHaveLength(1);
@@ -1133,6 +1128,7 @@ describe("Relay", () => {
   });
 
   test("fetch rejects an invalid custom id without leaking an armed timeout", async () => {
+    vi.useFakeTimers();
     const relay = await Relay.connect("wss://fetch-bad-id.example", {
       websocketImplementation: MockWebSocketCtor,
     });
@@ -1146,7 +1142,7 @@ describe("Relay", () => {
         relay.fetch([{ kinds: [1] }], { id: "a".repeat(65), timeoutMs: 30 }),
       ).rejects.toThrow(MessageError);
       // Past the fetch deadline: a leaked timer would throw a TDZ error here.
-      await sleep(80);
+      await vi.advanceTimersByTimeAsync(80);
       expect(uncaught).toStrictEqual([]);
       expect(sentMessages(MockWebSocket.last())).toStrictEqual([]);
     } finally {
@@ -1379,6 +1375,7 @@ describe("Relay", () => {
   });
 
   test("far-future created_at clamps the reconnect watermark to wall clock", async () => {
+    vi.useFakeTimers({ now: 1_800_000_000_000 });
     const relay = await Relay.connect("wss://future-wm.example");
     const keys = Keys.fromSecretKey(SK);
     const now = Math.floor(Date.now() / 1000);
@@ -1660,7 +1657,7 @@ describe("Pool", () => {
     });
 
     // wait for both sockets
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    await waitUntil(all(instanceCountIs(2), everyInstanceSent("REQ")));
     expect(MockWebSocket.instances).toHaveLength(2);
 
     for (const ws of MockWebSocket.instances) {
@@ -1755,7 +1752,7 @@ describe("Pool", () => {
     const note = EventBuilder.textNote("fan").createdAt(1).signWithKeys(keys);
 
     const publishP = pool.publish(["wss://a.example", "wss://b.example"], note);
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    await waitUntil(all(instanceCountIs(2), everyInstanceSent("EVENT")));
 
     for (const ws of MockWebSocket.instances) {
       const eventMsg = ws.sent.map((s) => JSON.parse(s)).find((m) => m[0] === "EVENT") as [
@@ -2199,6 +2196,7 @@ describe("pool relay cap and pinning", () => {
   });
 
   test("pinned relays survive the cap and idle cleanup", async () => {
+    vi.useFakeTimers();
     const pool = new Pool({
       websocketImplementation: MockWebSocketCtor,
       maxRelays: 1,
@@ -2213,7 +2211,7 @@ describe("pool relay cap and pinning", () => {
       expect(pool.listRelays()).toContain("wss://b.example/");
       expect(pool.listRelays()).not.toContain("wss://a.example/");
 
-      await sleep(20);
+      await vi.advanceTimersByTimeAsync(20);
       pool.cleanIdleRelays();
       expect(pool.listRelays()).toContain("wss://pin.example/");
     } finally {
@@ -2224,6 +2222,7 @@ describe("pool relay cap and pinning", () => {
 
 describe("idle cleanup", () => {
   test("subscribe holds relay; after close + idleTimeout cleanIdleRelays drops it", async () => {
+    vi.useFakeTimers();
     const closed: string[] = [];
     const pool = new Pool({
       websocketImplementation: MockWebSocketCtor,
@@ -2234,13 +2233,13 @@ describe("idle cleanup", () => {
       const relay = await pool.ensureRelay("wss://idle.example");
       const sub = relay.subscribe([{ kinds: [1] }]);
       expect(relay.subscriptionCount).toBe(1);
-      await sleep(50);
+      await vi.advanceTimersByTimeAsync(50);
       pool.cleanIdleRelays();
       expect(pool.listRelays()).toHaveLength(1);
 
       sub.close();
       expect(relay.subscriptionCount).toBe(0);
-      await sleep(40);
+      await vi.advanceTimersByTimeAsync(40);
       pool.cleanIdleRelays();
       expect(pool.listRelays()).toHaveLength(0);
       expect(closed.length).toBeGreaterThan(0);
@@ -2250,10 +2249,11 @@ describe("idle cleanup", () => {
   });
 
   test("cleanIdleRelays is a no-op when idleTimeoutMs is unset", async () => {
+    vi.useFakeTimers();
     const pool = new Pool({ websocketImplementation: MockWebSocketCtor });
     try {
       await pool.ensureRelay("wss://keep.example");
-      await sleep(20);
+      await vi.advanceTimersByTimeAsync(20);
       pool.cleanIdleRelays();
       expect(pool.listRelays()).toHaveLength(1);
     } finally {
@@ -2307,6 +2307,7 @@ describe("ping", () => {
   });
 
   test("dummy ping does not block idle cleanup", async () => {
+    vi.useFakeTimers();
     const pool = new Pool({
       websocketImplementation: MockWebSocketCtor,
       enablePing: true,
@@ -2321,7 +2322,7 @@ describe("ping", () => {
       const ping = dummyPingReqs(ws)[0]!;
       ws.receive(JSON.stringify(["EOSE", ping[1]]));
       expect(relay.subscriptionCount).toBe(0);
-      await sleep(50);
+      await vi.advanceTimersByTimeAsync(50);
       pool.cleanIdleRelays();
       expect(pool.listRelays()).toHaveLength(0);
     } finally {
@@ -2607,6 +2608,7 @@ describe("Relay generation / close", () => {
   });
 
   test("intentional close does not schedule reconnect", async () => {
+    vi.useFakeTimers();
     const relay = new Relay("wss://nogo-gen.example", {
       enableReconnect: true,
       reconnectBackoffMs: [10],
@@ -2616,7 +2618,7 @@ describe("Relay generation / close", () => {
     relay.subscribe([{ kinds: [1] }], {});
     const before = MockWebSocket.instances.length;
     relay.close();
-    await sleep(30);
+    await vi.advanceTimersByTimeAsync(30);
     expect(MockWebSocket.instances).toHaveLength(before);
     expect(relay.status).toBe(RelayStatus.Closed);
   });
@@ -2779,6 +2781,7 @@ describe("Pool aggregated EOSE", () => {
   });
 
   test("enableReconnect first socket error does not fire onEose; REQ is on socket 2", async () => {
+    vi.useFakeTimers();
     MockWebSocket.failConnect = true;
     const pool = new Pool({
       websocketImplementation: MockWebSocketCtor,
@@ -2809,7 +2812,7 @@ describe("Pool aggregated EOSE", () => {
     expect(pool.listRelays().some((u) => u.includes("first-socket-fail.example"))).toBe(true);
 
     MockWebSocket.failConnect = false;
-    await sleep(20);
+    await vi.advanceTimersByTimeAsync(20);
     expect(eose).toBe(0);
     expect(closed).toBeUndefined();
     const firstSocket = must(MockWebSocket.instances[0], "first socket");
@@ -3016,6 +3019,7 @@ describe("Pool aggregated EOSE", () => {
   });
 
   test("attach RelayClosedError after ensureRelay fires onClose(all relays failed)", async () => {
+    vi.useFakeTimers();
     const pool = new Pool({
       websocketImplementation: MockWebSocketCtor,
       enableReconnect: false,
@@ -3042,7 +3046,7 @@ describe("Pool aggregated EOSE", () => {
         },
       });
       await waitUntil(() => closed !== undefined);
-      await sleep(20);
+      await vi.advanceTimersByTimeAsync(20);
       expect(closed).toBe("all relays failed");
       expect(rejections).toStrictEqual([]);
       expect(
@@ -3055,6 +3059,7 @@ describe("Pool aggregated EOSE", () => {
   });
 
   test("reconnect EOSE on one URL does not complete the set while the other is silent", async () => {
+    vi.useFakeTimers();
     const pool = new Pool({
       websocketImplementation: MockWebSocketCtor,
       enableReconnect: true,
@@ -3076,7 +3081,7 @@ describe("Pool aggregated EOSE", () => {
     await waitUntil(() => otherOpenInstanceSent(firstA, "a.example", "REQ"));
     const secondA = must(openInstance(firstA, "a.example"), "second socket");
     secondA.receive(JSON.stringify(["EOSE", reqId(secondA)]));
-    await sleep(20);
+    await vi.advanceTimersByTimeAsync(20);
     expect(eose).toBe(0);
 
     b.receive(JSON.stringify(["EOSE", reqId(b)]));
@@ -3086,6 +3091,7 @@ describe("Pool aggregated EOSE", () => {
   });
 
   test("fetch, count, and publish do not arm reconnect on first connect failure", async () => {
+    vi.useFakeTimers();
     MockWebSocket.failConnect = true;
     const pool = new Pool({
       websocketImplementation: MockWebSocketCtor,
@@ -3117,12 +3123,13 @@ describe("Pool aggregated EOSE", () => {
     });
 
     expect(MockWebSocket.instances).toHaveLength(3);
-    await sleep(40);
+    await vi.advanceTimersByTimeAsync(40);
     expect(MockWebSocket.instances).toHaveLength(3);
     pool.close();
   });
 
   test("all connect failures fire onClose once even if the handler calls close", async () => {
+    vi.useFakeTimers();
     MockWebSocket.failConnect = true;
     const pool = new Pool({ websocketImplementation: MockWebSocketCtor });
     let n = 0;
@@ -3133,7 +3140,7 @@ describe("Pool aggregated EOSE", () => {
       },
     });
     await waitUntil(() => n >= 1);
-    await sleep(20);
+    await vi.advanceTimersByTimeAsync(20);
     expect(n).toBe(1);
     pool.close();
   });
@@ -3169,6 +3176,7 @@ describe("Pool aggregated EOSE", () => {
   });
 
   test("a repeated identical challenge does not send a second AUTH frame", async () => {
+    vi.useFakeTimers();
     const keys = Keys.fromSecretKey(SK);
     const pool = new Pool({
       websocketImplementation: MockWebSocketCtor,
@@ -3180,7 +3188,7 @@ describe("Pool aggregated EOSE", () => {
       ws.receive(JSON.stringify(["AUTH", "same-challenge"]));
       await waitUntil(() => sentMessages(ws).some((m) => m[0] === "AUTH"));
       ws.receive(JSON.stringify(["AUTH", "same-challenge"]));
-      await sleep(30);
+      await vi.advanceTimersByTimeAsync(30);
       expect(sentMessages(ws).filter((m) => m[0] === "AUTH")).toHaveLength(1);
     } finally {
       pool.close();
@@ -3972,10 +3980,7 @@ describe("subscriptionToAsyncIterable close semantics (issue #134)", () => {
     const nb = note("b", 2);
     fire().onEvent?.(na);
     fire().onEvent?.(nb);
-    const outcome = await Promise.race([
-      Promise.all([first, second]),
-      sleep(200).then(() => "hung" as const),
-    ]);
+    const outcome = await Promise.all([first, second]);
     expect(outcome).toStrictEqual([
       { value: na, done: false },
       { value: nb, done: false },
@@ -3988,11 +3993,8 @@ describe("subscriptionToAsyncIterable close semantics (issue #134)", () => {
     const first = it.next();
     const second = it.next();
     iterable.close();
-    const outcome = await Promise.race([
-      Promise.all([first, second]).then(([a, b]) => `${a.done},${b.done}`),
-      sleep(200).then(() => "hung"),
-    ]);
-    expect(outcome).toBe("true,true");
+    const [a, b] = await Promise.all([first, second]);
+    expect(`${a.done},${b.done}`).toBe("true,true");
   });
 
   test("drains a 10k-event backlog in order", async () => {
@@ -4191,7 +4193,7 @@ describe("duplicate publish and abort-listener cleanup", () => {
         });
         expect(result.end.type).toBe("eose");
       }
-      await sleep(10);
+      await turn();
       expect(netListeners(tracked)).toBe(0);
     } finally {
       relay.close();
@@ -4214,7 +4216,7 @@ describe("duplicate publish and abort-listener cleanup", () => {
         });
         expect(events).toStrictEqual([]);
       }
-      await sleep(10);
+      await turn();
       expect(netListeners(tracked)).toBe(0);
     } finally {
       pool.close();
@@ -4238,7 +4240,7 @@ describe("duplicate publish and abort-listener cleanup", () => {
         expect(results).toHaveLength(1);
         expect(results[0]!.end.type).toBe("eose");
       }
-      await sleep(10);
+      await turn();
       expect(netListeners(tracked)).toBe(0);
     } finally {
       pool.close();
@@ -4259,7 +4261,7 @@ describe("duplicate publish and abort-listener cleanup", () => {
         });
         sub.close("done");
       }
-      await sleep(10);
+      await turn();
       expect(netListeners(tracked)).toBe(0);
     } finally {
       pool.close();
@@ -4286,7 +4288,7 @@ describe("duplicate publish and abort-listener cleanup", () => {
         }
         expect(seen).toStrictEqual([seeded.id]);
       }
-      await sleep(10);
+      await turn();
       expect(netListeners(tracked)).toBe(0);
     } finally {
       relay.close();
@@ -4310,7 +4312,7 @@ describe("duplicate publish and abort-listener cleanup", () => {
         });
         expect(result.count).toBe(0);
       }
-      await sleep(10);
+      await turn();
       expect(netListeners(tracked)).toBe(0);
     } finally {
       relay.close();
@@ -4411,6 +4413,7 @@ describe("filter-mismatched EVENTs", () => {
 
 describe("relay message trailing elements", () => {
   test("fetch resolves promptly on a NIP-67 EOSE hints frame and surfaces them", async () => {
+    vi.useFakeTimers();
     const relay = await Relay.connect("wss://eose-hints.example", {
       websocketImplementation: MockWebSocketCtor,
     });
@@ -4421,7 +4424,7 @@ describe("relay message trailing elements", () => {
     ws.receive(JSON.stringify(["EOSE", req[1], ["finish"]]));
     const result = await fetchP;
     // The hinted EOSE ends the fetch — no waiting out the 5000 ms timeout.
-    expect(Date.now() - started).toBeLessThan(2500);
+    expect(Date.now() - started).toBe(0);
     expect(result.end).toStrictEqual({ type: "eose", hints: ["finish"] });
     relay.close();
   });

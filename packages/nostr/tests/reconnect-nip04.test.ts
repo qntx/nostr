@@ -1,5 +1,5 @@
 import { base64 } from "@scure/base";
-import { afterEach, beforeEach, describe, expect, test } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vite-plus/test";
 
 import { CryptoError, EventBuilder, HexError, Keys, KeysSigner, Relay } from "../src/index.ts";
 import {
@@ -13,13 +13,10 @@ import {
   stubGlobalWebSocket,
   unstubGlobalWebSocket,
 } from "./helpers/mock-ws.ts";
+import { turn, waitUntil } from "./helpers/wait.ts";
 
 const SK = "d217c1ff2f8a65c3e3a1740db3b9f58b8c848bb45e26d00ed4714e4a0f4ceecf";
 const SK2 = "0000000000000000000000000000000000000000000000000000000000000001";
-
-async function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
 
 const elemAt = <T>(items: ReadonlyArray<T>, index: number): T => {
   const item = items[index];
@@ -38,18 +35,6 @@ const isOtherSocketWithSub =
   (excluded: ReadonlyArray<MockWebSocket>, subId: string) =>
   (ws: MockWebSocket): boolean =>
     !excluded.includes(ws) && reqFilters(ws).some((m) => m[1] === subId);
-
-async function waitUntil(pred: () => boolean, timeoutMs = 500): Promise<void> {
-  const start = Date.now();
-  while (Date.now() - start < timeoutMs) {
-    if (pred()) {
-      return;
-    }
-    // oxlint-disable-next-line eslint/no-await-in-loop -- polling helper must sleep between checks
-    await sleep(5);
-  }
-  throw new Error("timeout waiting for condition");
-}
 
 function sentMessages(ws: MockWebSocket): unknown[][] {
   return ws.sent.map((s) => JSON.parse(s) as unknown[]);
@@ -88,6 +73,14 @@ afterEach(() => {
 });
 
 describe("Relay reconnect", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   test("resubscribes after unexpected disconnect", async () => {
     const relay = new Relay("wss://reconnect.example", {
       enableReconnect: true,
@@ -121,7 +114,7 @@ describe("Relay reconnect", () => {
     expect(relay.connected).toBe(false);
 
     // wait for reconnect backoff + new socket
-    await new Promise((resolve) => setTimeout(resolve, 40));
+    await waitUntil(() => reconnected);
     expect(reconnected).toBe(true);
     expect(relay.connected).toBe(true);
     expect(MockWebSocket.instances.length).toBeGreaterThanOrEqual(2);
@@ -210,7 +203,10 @@ describe("Relay reconnect", () => {
         eose += 1;
       },
     });
-    await expect(connecting).rejects.toThrow(/timed out/);
+    const failureP = connecting.catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(30);
+    const failure = (await failureP) as Error;
+    expect(failure.message).toMatch(/timed out/);
     expect(sub.closed).toBe(false);
     expect(eose).toBe(0);
     expect(MockWebSocket.instances).toHaveLength(1);
@@ -264,7 +260,7 @@ describe("Relay reconnect", () => {
     });
     await expect(relay.fetch([{ kinds: [1] }], { timeoutMs: 50 })).rejects.toThrow(Error);
     expect(MockWebSocket.instances).toHaveLength(1);
-    await sleep(40);
+    await turn();
     expect(MockWebSocket.instances).toHaveLength(1);
     expect(relay.connected).toBe(false);
     relay.close();
@@ -280,7 +276,7 @@ describe("Relay reconnect", () => {
     relay.subscribe([{ kinds: [1] }], {});
     const before = MockWebSocket.instances.length;
     relay.close();
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    await turn();
     expect(MockWebSocket.instances).toHaveLength(before);
   });
 
@@ -384,7 +380,7 @@ describe("Relay reconnect", () => {
     expect(sub1.id).not.toBe(sub2.id);
     expect(MockWebSocket.instances).toHaveLength(0);
 
-    await waitUntil(() => MockWebSocket.instances.length > 0, 200);
+    await waitUntil(() => MockWebSocket.instances.length > 0);
     await waitUntil(
       all(
         () => relay.connected,
@@ -411,7 +407,7 @@ describe("Relay reconnect", () => {
     expect(live.id).not.toBe(once.id);
     expect(MockWebSocket.instances).toHaveLength(0);
 
-    await waitUntil(() => MockWebSocket.instances.length > 0, 200);
+    await waitUntil(() => MockWebSocket.instances.length > 0);
     await waitUntil(
       all(
         () => relay.connected,
@@ -504,7 +500,6 @@ describe("Relay reconnect", () => {
         () => relay.connected,
         () => MockWebSocket.instances.some(isOtherSocketWithSub([first, second], sub.id)),
       ),
-      1000,
     );
     const later = elemAt(
       MockWebSocket.instances.filter(isOtherSocketWithSub([first, second], sub.id)),

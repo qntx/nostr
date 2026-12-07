@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vite-plus/test";
+import { vi, describe, expect, test } from "vite-plus/test";
 
 import { EventBuilder, Keys, RelayClosedError } from "../src/index.ts";
 import type { Event, Filter } from "../src/index.ts";
@@ -7,6 +7,7 @@ import type { RoutedJob } from "../src/relay/fan-in.ts";
 import type { Pool } from "../src/relay/pool.ts";
 import type { Closer, SubscribeOptions } from "../src/relay/subscription.ts";
 import { stubReportError } from "./helpers/report-error.ts";
+import { turn } from "./helpers/wait.ts";
 
 const SK = "d217c1ff2f8a65c3e3a1740db3b9f58b8c848bb45e26d00ed4714e4a0f4ceecf";
 
@@ -15,12 +16,7 @@ const SK = "d217c1ff2f8a65c3e3a1740db3b9f58b8c848bb45e26d00ed4714e4a0f4ceecf";
 const A = "wss://a/";
 const B = "wss://b/";
 
-const settle = async (): Promise<void> => {
-  await new Promise((resolve) => setTimeout(resolve));
-};
-const sleep = async (ms: number): Promise<void> => {
-  await new Promise((resolve) => setTimeout(resolve, ms));
-};
+const settle = turn;
 
 const job = (urls: ReadonlyArray<string>, id?: string): RoutedJob => ({
   urls,
@@ -307,22 +303,27 @@ describe("fanIn", () => {
   });
 
   test("eoseTimeoutMs fires onEose once; a later real EOSE does not refire it", async () => {
-    const a = new StubRelay(A);
-    const pool = makePool(new Map<string, EnsureResult>([[A, a]]));
+    vi.useFakeTimers();
+    try {
+      const a = new StubRelay(A);
+      const pool = makePool(new Map<string, EnsureResult>([[A, a]]));
 
-    let eose = 0;
-    fanIn(pool, [job(["wss://a"])], {
-      eoseTimeoutMs: 20,
-      onEose: () => {
-        eose += 1;
-      },
-    });
-    await sleep(40);
-    expect(eose).toBe(1);
+      let eose = 0;
+      fanIn(pool, [job(["wss://a"])], {
+        eoseTimeoutMs: 20,
+        onEose: () => {
+          eose += 1;
+        },
+      });
+      await vi.advanceTimersByTimeAsync(40);
+      expect(eose).toBe(1);
 
-    a.subs[0]!.eose();
-    await settle();
-    expect(eose).toBe(1);
+      a.subs[0]!.eose();
+      await settle();
+      expect(eose).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   test("duplicate URL entries across jobs attach once each and aggregate one EOSE", async () => {

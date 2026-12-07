@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vite-plus/test";
 
 import {
   Client,
@@ -456,6 +456,7 @@ describe("Relay.negReconcile + Client.sync", () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     net.close();
   });
 
@@ -1327,6 +1328,7 @@ describe("Negentropy session timeout", () => {
     net = createFakeRelayNetwork();
   });
   afterEach(() => {
+    vi.useRealTimers();
     net.close();
   });
 
@@ -1338,14 +1340,20 @@ describe("Negentropy session timeout", () => {
       websocketImplementation: silentWs(),
       enableReconnect: false,
     });
+    vi.useFakeTimers();
     await client.connect();
-    const started = Date.now();
-    await expect(
+    let settled = false;
+    const syncErr = captureError(
       client.sync({ kinds: [1] }, { direction: SyncDirection.Down, timeoutMs: 80 }),
-    ).rejects.toThrow(RelayTimeoutError);
-    const elapsed = Date.now() - started;
-    expect(elapsed).toBeGreaterThanOrEqual(70);
-    expect(elapsed).toBeLessThan(1500);
+    );
+    void (async () => {
+      await syncErr;
+      settled = true;
+    })();
+    await vi.advanceTimersByTimeAsync(79);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(syncErr).resolves.toBeInstanceOf(RelayTimeoutError);
     await client.shutdown();
   });
 
@@ -1377,6 +1385,7 @@ describe("issue #125", () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     net.close();
   });
 

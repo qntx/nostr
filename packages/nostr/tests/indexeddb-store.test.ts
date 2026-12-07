@@ -1108,15 +1108,10 @@ describe("IndexedDbEventStore", () => {
     await expect(store.get(meta.id)).resolves.toBeUndefined();
 
     mock.failNextTxComplete("abort", null);
-    const outcome = await Promise.race([
-      store
-        .remove([note.id])
-        .then(() => "resolved" as const)
-        .catch((error: unknown) => error),
-      new Promise<"hung">((resolve) => {
-        setTimeout(() => resolve("hung"), 500);
-      }),
-    ]);
+    const outcome = await store
+      .remove([note.id])
+      .then(() => "resolved" as const)
+      .catch((error: unknown) => error);
     expect(outcome).toBeInstanceOf(StorageError);
     // The rolled-back cache mirror must not phantom-delete the event or the tombstone.
     await expect(store.get(note.id)).resolves.toBeDefined();
@@ -1156,15 +1151,10 @@ describe("IndexedDbEventStore", () => {
     await store.put(EventBuilder.deletion([meta.id]).createdAt(3).signWithKeys(keys));
 
     mock.failNextTxComplete("abort", null);
-    const outcome = await Promise.race([
-      store
-        .clear()
-        .then(() => "resolved" as const)
-        .catch((error: unknown) => error),
-      new Promise<"hung">((resolve) => {
-        setTimeout(() => resolve("hung"), 500);
-      }),
-    ]);
+    const outcome = await store
+      .clear()
+      .then(() => "resolved" as const)
+      .catch((error: unknown) => error);
     expect(outcome).toBeInstanceOf(StorageError);
     await expect(store.get(note.id)).resolves.toBeDefined();
     await expect(store.get(meta.id)).resolves.toBeUndefined();

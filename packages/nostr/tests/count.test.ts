@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vite-plus/test";
 
 import {
   EventBuilder,
@@ -21,6 +21,7 @@ import {
   stubGlobalWebSocket,
   unstubGlobalWebSocket,
 } from "./helpers/mock-ws.ts";
+import { turn } from "./helpers/wait.ts";
 
 const SK = "d217c1ff2f8a65c3e3a1740db3b9f58b8c848bb45e26d00ed4714e4a0f4ceecf";
 
@@ -121,6 +122,7 @@ describe("Relay.count", () => {
     stubGlobalWebSocket();
   });
   afterEach(() => {
+    vi.useRealTimers();
     MockWebSocket.reset();
     unstubGlobalWebSocket();
   });
@@ -209,13 +211,13 @@ describe("Relay.count", () => {
     const ws = MockWebSocket.last();
     ws.receive(JSON.stringify(["AUTH", "count-challenge"]));
     ws.receive(JSON.stringify(["CLOSED", "count:auth", "auth-required: login"]));
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await turn();
     const authFrame = ws.sent
       .map((s) => JSON.parse(s) as unknown[])
       .find((m) => m[0] === "AUTH") as [string, { id: string }] | undefined;
     expect(authFrame?.[0]).toBe("AUTH");
     ws.receive(JSON.stringify(["OK", authFrame![1].id, true, ""]));
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await turn();
     const counts = ws.sent.map((s) => JSON.parse(s) as unknown[]).filter((m) => m[0] === "COUNT");
     expect(counts).toHaveLength(2);
     expect(counts[1]).toStrictEqual(["COUNT", "count:auth", filters[0]]);
@@ -225,6 +227,7 @@ describe("Relay.count", () => {
   });
 
   test("timeout does not fire while AUTH is in flight", async () => {
+    vi.useFakeTimers();
     const keys = Keys.fromSecretKey(SK);
     const relay = await Relay.connect("wss://count-auth-timeout.example", {
       websocketImplementation: MockWebSocketCtor,
@@ -243,14 +246,14 @@ describe("Relay.count", () => {
     const ws = MockWebSocket.last();
     ws.receive(JSON.stringify(["AUTH", "slow-challenge"]));
     ws.receive(JSON.stringify(["CLOSED", "count:slow", "auth-required: login"]));
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await turn();
     const authFrame = ws.sent
       .map((s) => JSON.parse(s) as unknown[])
       .find((m) => m[0] === "AUTH") as [string, { id: string }] | undefined;
     expect(authFrame?.[0]).toBe("AUTH");
-    await new Promise((resolve) => setTimeout(resolve, 80));
+    await vi.advanceTimersByTimeAsync(80);
     ws.receive(JSON.stringify(["OK", authFrame![1].id, true, ""]));
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await turn();
     ws.receive(JSON.stringify(["COUNT", "count:slow", { count: 2 }]));
     await expect(countP).resolves.toStrictEqual({ count: 2 });
     relay.close();
@@ -266,6 +269,7 @@ describe("Relay.count", () => {
   });
 
   test("COUNT times out after AUTH retry, not during AUTH", async () => {
+    vi.useFakeTimers();
     const keys = Keys.fromSecretKey(SK);
     const relay = await Relay.connect("wss://count-auth-post-timeout.example", {
       websocketImplementation: MockWebSocketCtor,
@@ -285,19 +289,22 @@ describe("Relay.count", () => {
     const ws = MockWebSocket.last();
     ws.receive(JSON.stringify(["AUTH", "post-timeout-challenge"]));
     ws.receive(JSON.stringify(["CLOSED", "count:post-auth-timeout", "auth-required: login"]));
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await turn();
     const authFrame = ws.sent
       .map((s) => JSON.parse(s) as unknown[])
       .find((m) => m[0] === "AUTH") as [string, { id: string }] | undefined;
     expect(authFrame?.[0]).toBe("AUTH");
-    await new Promise((resolve) => setTimeout(resolve, 80));
+    await vi.advanceTimersByTimeAsync(80);
     ws.receive(JSON.stringify(["OK", authFrame![1].id, true, ""]));
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await turn();
     const counts = ws.sent.map((s) => JSON.parse(s) as unknown[]).filter((m) => m[0] === "COUNT");
     expect(counts).toHaveLength(2);
     expect(counts[1]).toStrictEqual(["COUNT", "count:post-auth-timeout", filters[0]]);
-    await expect(countP).rejects.toThrow(RelayTimeoutError);
-    await expect(countP).rejects.toThrow(/count timed out/);
+    const failureP = countP.catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(40);
+    await expect(failureP).resolves.toBeInstanceOf(RelayTimeoutError);
+    const failure = (await failureP) as Error;
+    expect(failure.message).toMatch(/count timed out/);
     relay.close();
   });
 
@@ -348,7 +355,7 @@ describe("Relay.count", () => {
     const ws = MockWebSocket.last();
     ws.receive(JSON.stringify(["AUTH", "fail-challenge"]));
     ws.receive(JSON.stringify(["CLOSED", "count:fail", "auth-required: login"]));
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await turn();
     const authFrame = ws.sent
       .map((s) => JSON.parse(s) as unknown[])
       .find((m) => m[0] === "AUTH") as [string, { id: string }] | undefined;
@@ -382,13 +389,13 @@ describe("Relay.count", () => {
     const ws = MockWebSocket.last();
     ws.receive(JSON.stringify(["AUTH", "twice-challenge"]));
     ws.receive(JSON.stringify(["CLOSED", "count:twice", "auth-required: login"]));
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await turn();
     const authFrame = ws.sent
       .map((s) => JSON.parse(s) as unknown[])
       .find((m) => m[0] === "AUTH") as [string, { id: string }] | undefined;
     expect(authFrame?.[0]).toBe("AUTH");
     ws.receive(JSON.stringify(["OK", authFrame![1].id, true, ""]));
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await turn();
     expect(
       ws.sent.map((s) => JSON.parse(s) as unknown[]).filter((m) => m[0] === "COUNT"),
     ).toHaveLength(2);
@@ -446,7 +453,7 @@ describe("Relay.count", () => {
     const ws = MockWebSocket.last();
     ws.receive(JSON.stringify(["AUTH", "reuse-challenge"]));
     ws.receive(JSON.stringify(["CLOSED", "count:reuse", "auth-required: login"]));
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await turn();
     const authFrame = ws.sent
       .map((s) => JSON.parse(s) as unknown[])
       .find((m) => m[0] === "AUTH") as [string, { id: string }] | undefined;
@@ -457,7 +464,7 @@ describe("Relay.count", () => {
     const second = relay.count([{ kinds: [0] }], { id: "count:reuse", timeoutMs: 2000 });
     await Promise.resolve();
     ws.receive(JSON.stringify(["OK", authFrame![1].id, false, "restricted: bad auth"]));
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await turn();
     ws.receive(JSON.stringify(["COUNT", "count:reuse", { count: 9 }]));
     await expect(second).resolves.toStrictEqual({ count: 9 });
     relay.close();
@@ -567,6 +574,7 @@ describe("Pool.count + createFakeRelayNetwork", () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     net.close();
     MockWebSocket.reset();
     unstubGlobalWebSocket();

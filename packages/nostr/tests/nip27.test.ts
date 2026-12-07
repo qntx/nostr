@@ -327,15 +327,18 @@ describe("nip27 parseContent", () => {
   });
 });
 
-// Best of several runs after a warm-up, at sizes large enough that one parse takes
-// milliseconds: sub-millisecond samples are dominated by JIT tiering and scheduler noise
-// when the suite runs in parallel under load.
+// Best of several runs after a warm-up, measured in process CPU time rather than wall
+// time: under CPU load a long parse is preempted while a short one often is not, which
+// inflates a wall-clock ratio without saying anything about the parser's complexity.
+// Sizes are large enough that one parse takes milliseconds of CPU: smaller samples are
+// dominated by JIT tiering when the suite runs in parallel.
 function bestOf(content: string): number {
   let best = Number.POSITIVE_INFINITY;
   for (let i = 0; i < 5; i++) {
-    const t0 = performance.now();
+    const before = process.cpuUsage();
     parseContent(content);
-    best = Math.min(best, performance.now() - t0);
+    const after = process.cpuUsage();
+    best = Math.min(best, after.user + after.system - before.user - before.system);
   }
   return best;
 }

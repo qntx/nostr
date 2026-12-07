@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vite-plus/test";
 
 import { giftWrapRelays, subscribePrivateMessages } from "../src/client/dm.ts";
 import type { DmDeps } from "../src/client/dm.ts";
@@ -22,6 +22,7 @@ import type { Pool } from "../src/relay/pool.ts";
 import { RECENT_EVENT_IDS } from "../src/relay/recent-ids.ts";
 import { createFakeRelayNetwork } from "../src/testing/index.ts";
 import type { FakeRelayNetwork } from "../src/testing/index.ts";
+import { turn, waitUntil } from "./helpers/wait.ts";
 
 const ALICE_SK = "d217c1ff2f8a65c3e3a1740db3b9f58b8c848bb45e26d00ed4714e4a0f4ceecf";
 const BOB_SK = "0000000000000000000000000000000000000000000000000000000000000001";
@@ -80,13 +81,6 @@ function giftWrapReqKinds(url: string, recipient: string): number[] {
 
 const hasPTagArray = (f: Filter): boolean => Array.isArray(f["#p"]);
 
-const sawProgress = (
-  received: ReadonlyArray<unknown>,
-  persisted: ReadonlyArray<string>,
-  id: string,
-  decrypts: number,
-): boolean => received.length > 0 || persisted.includes(id) || decrypts > 0;
-
 const anyResultOk = (w: {
   results: ReadonlyArray<{ readonly status: "ok" | "rejected" | "failed" | "skipped" }>;
 }): boolean => w.results.some((r) => r.status === "ok");
@@ -103,27 +97,6 @@ function requireWrapFor(
     throw new Error(`missing wrap for ${recipient}`);
   }
   return found.wrap;
-}
-
-async function waitFor(check: () => boolean | Promise<boolean>, timeoutMs = 2000): Promise<void> {
-  const start = Date.now();
-  while (Date.now() - start < timeoutMs) {
-    // oxlint-disable-next-line eslint/no-await-in-loop -- polling must await each probe
-    if (await check()) {
-      return;
-    }
-    // oxlint-disable-next-line eslint/no-await-in-loop -- polling must wait between iterations
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  }
-  throw new Error("timed out");
-}
-
-async function waitQuiet(check: () => boolean | Promise<boolean>, timeoutMs = 300): Promise<void> {
-  try {
-    await waitFor(check, timeoutMs);
-  } catch {
-    // condition never held
-  }
 }
 
 function deliver(url: string, event: Event): void {
@@ -194,6 +167,7 @@ describe("Client NIP-17", () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     net.close();
   });
 
@@ -372,7 +346,7 @@ describe("Client NIP-17", () => {
     expect(inbox[0]!.rumor.content).toBe("hola");
     expect(inbox[0]!.rumor.pubkey).toBe(aliceKeys.publicKey);
     expect(giftWrapReqKinds(BOB_DM, bobKeys.publicKey)).toStrictEqual([Kind.GiftWrap]);
-    await waitFor(() => persistIds.includes(gift.id));
+    await waitUntil(() => persistIds.includes(gift.id));
     expect(persistIds).not.toContain(junk.id);
     expect(persistIds).not.toContain(forged.id);
     await expect(store.get(junk.id)).resolves.toBeUndefined();
@@ -426,7 +400,9 @@ describe("Client NIP-17", () => {
     );
     bobSigner.dispose();
     await bob.shutdown();
-  });
+    // hang guard only: the 51 gift-wrap constructions are CPU-bound real work
+    // (6.4 s worst under CPU load, x3 margin); no timing behaviour is asserted.
+  }, 20_000);
 
   test("fetchPrivateMessages rejects a batch unwrap that drops results", async () => {
     const aliceKeys = Keys.fromSecretKey(ALICE_SK);
@@ -592,10 +568,10 @@ describe("Client NIP-17", () => {
         got.push(msg.rumor.content);
       },
     });
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    await waitUntil(() => reqFilters(BOB_DM).length > 0);
 
     await alice.sendPrivateMessage(bobKeys.publicKey, "live");
-    await new Promise((resolve) => setTimeout(resolve, 40));
+    await waitUntil(() => got.includes("live"));
     expect(got).toContain("live");
 
     sub.close();
@@ -617,7 +593,7 @@ describe("Client NIP-17", () => {
     await bob.connect();
 
     const sub = await bob.subscribePrivateMessages();
-    await waitFor(() => reqFilters(BOB_DM).some(hasPTagArray));
+    await waitUntil(() => reqFilters(BOB_DM).some(hasPTagArray));
     expect(giftWrapReqKinds(BOB_DM, bobKeys.publicKey)).toStrictEqual([
       Kind.GiftWrap,
       Kind.GiftWrapEphemeral,
@@ -668,7 +644,7 @@ describe("Client NIP-17", () => {
         eosed = true;
       },
     });
-    await waitFor(() => eosed);
+    await waitUntil(() => eosed);
     expect(giftWrapReqKinds(BOB_DM, bobKeys.publicKey)).toStrictEqual([
       Kind.GiftWrap,
       Kind.GiftWrapEphemeral,
@@ -688,16 +664,16 @@ describe("Client NIP-17", () => {
     expect(wrap21059.kind).toBe(Kind.GiftWrapEphemeral);
     await alice.publish(wrap21059);
 
-    await waitFor(() => got.some((m) => m.content === "stored-1059"));
+    await waitUntil(() => got.some((m) => m.content === "stored-1059"));
     expect(got.some((m) => m.id === junk.id)).toBe(false);
 
-    await waitFor(() => got.some((m) => m.content === "live-21059"));
+    await waitUntil(() => got.some((m) => m.content === "live-21059"));
     expect(got.map((m) => m.content).toSorted()).toStrictEqual(["live-21059", "stored-1059"]);
     expect(got.find((m) => m.content === "live-21059")!.kind).toBe(Kind.GiftWrapEphemeral);
     const storedMsg = got.find((m) => m.content === "stored-1059");
     expect(storedMsg?.kind).toBe(Kind.GiftWrap);
 
-    await waitFor(async () => {
+    await waitUntil(async () => {
       const wraps = await bob.queryLocal({ kinds: [Kind.GiftWrap] });
       return wraps.length > 0;
     });
@@ -713,6 +689,7 @@ describe("Client NIP-17", () => {
   });
 
   test("subscribePrivateMessages close same turn as deliver skips persist and onEvent", async () => {
+    vi.useFakeTimers();
     const aliceKeys = Keys.fromSecretKey(ALICE_SK);
     const bobKeys = Keys.fromSecretKey(BOB_SK);
     seedLists(net, aliceKeys, bobKeys);
@@ -748,10 +725,10 @@ describe("Client NIP-17", () => {
         got.push(msg.rumor.content);
       },
     });
-    await waitFor(() => reqFilters(BOB_DM).some(hasPTagArray));
+    await waitUntil(() => reqFilters(BOB_DM).some(hasPTagArray));
     deliver(BOB_DM, gift);
     sub.close();
-    await waitQuiet(() => sawProgress(got, persistIds, gift.id, decrypts));
+    await vi.advanceTimersByTimeAsync(300);
     expect(got).toStrictEqual([]);
     expect(persistIds).not.toContain(gift.id);
     expect(decrypts).toBe(0);
@@ -809,12 +786,12 @@ describe("Client NIP-17", () => {
         got.push(msg.rumor.content);
       },
     });
-    await waitFor(() => reqFilters(BOB_DM).some(hasPTagArray));
+    await waitUntil(() => reqFilters(BOB_DM).some(hasPTagArray));
     deliver(BOB_DM, gift);
-    await waitFor(() => decryptEntered === 1);
+    await waitUntil(() => decryptEntered === 1);
     sub.close();
     release();
-    await waitFor(() => decryptFinished === 2);
+    await waitUntil(() => decryptFinished === 2);
     expect(decryptErrors).toBe(0);
     expect(got).toStrictEqual([]);
     expect(persistIds).not.toContain(gift.id);
@@ -874,12 +851,12 @@ describe("Client NIP-17", () => {
         got.push(msg.rumor.content);
       },
     });
-    await waitFor(() => reqFilters(BOB_DM).some(hasPTagArray));
+    await waitUntil(() => reqFilters(BOB_DM).some(hasPTagArray));
     deliver(BOB_DM, gift);
-    await waitFor(() => decryptEntered === 1);
+    await waitUntil(() => decryptEntered === 1);
     ac.abort();
     release();
-    await waitFor(() => decryptFinished === 2);
+    await waitUntil(() => decryptFinished === 2);
     expect(decryptErrors).toBe(0);
     expect(got).toStrictEqual([]);
     expect(persistIds).not.toContain(gift.id);
@@ -889,6 +866,7 @@ describe("Client NIP-17", () => {
   });
 
   test("subscribePrivateMessages junk wrap is not stored", async () => {
+    vi.useFakeTimers();
     const aliceKeys = Keys.fromSecretKey(ALICE_SK);
     const bobKeys = Keys.fromSecretKey(BOB_SK);
     seedLists(net, aliceKeys, bobKeys);
@@ -916,9 +894,9 @@ describe("Client NIP-17", () => {
         got.push(msg.rumor.content);
       },
     });
-    await waitFor(() => reqFilters(BOB_DM).some(hasPTagArray));
+    await waitUntil(() => reqFilters(BOB_DM).some(hasPTagArray));
     deliver(BOB_DM, junk);
-    await waitQuiet(() => sawProgress(got, persistIds, junk.id, 0));
+    await vi.advanceTimersByTimeAsync(300);
     expect(got).toStrictEqual([]);
     expect(persistIds).not.toContain(junk.id);
     await expect(store.get(junk.id)).resolves.toBeUndefined();
@@ -971,9 +949,9 @@ describe("Client NIP-17", () => {
     handlers.onEvent?.(junk, "wss://a.example");
     // The failed unwrap must still flush the buffered receipt: pending urls
     // for undecryptable wraps must not accumulate forever.
-    await waitFor(() => markSeenCalls.length > 0);
+    await waitUntil(() => markSeenCalls.length > 0);
     handlers.onEventSeen?.(junk.id, "wss://b.example");
-    await waitFor(() => markSeenCalls.length >= 2);
+    await waitUntil(() => markSeenCalls.length >= 2);
     expect(markSeenCalls).toStrictEqual([
       `${junk.id.slice(0, 8)}:wss://a.example`,
       `${junk.id.slice(0, 8)}:wss://b.example`,
@@ -1039,15 +1017,13 @@ describe("Client NIP-17", () => {
     }
     // The oldest entry was evicted: processing its wrap flushes nothing.
     handlers.onEvent?.(wraps[0]!, "wss://a.example");
-    await waitFor(() => {
-      // give the serial queue a chance to process; nothing should ever arrive
-      return markSeenCalls.length > 0;
-    }, 200).catch(() => undefined);
+    // give the serial queue a chance to process; nothing should ever arrive
+    await turn();
     expect(markSeenCalls).toStrictEqual([]);
     // A wrap still inside the window flushes its buffered receipts as before.
     const last = wraps.at(-1)!;
     handlers.onEvent?.(last, "wss://a.example");
-    await waitFor(() => markSeenCalls.length > 0);
+    await waitUntil(() => markSeenCalls.length > 0);
     expect(markSeenCalls).toStrictEqual([`${last.id.slice(0, 8)}:wss://a.example`]);
     closer.close();
   });
@@ -1167,7 +1143,7 @@ describe("Client NIP-17", () => {
     await alice.hydrateGossip([aliceKeys.publicKey, bobKeys.publicKey]);
     await alice.pool.ensureRelay(ALICE_DM);
     await alice.pool.ensureRelay(BOB_DM);
-    await new Promise((resolve) => setTimeout(resolve, 40));
+    await turn();
     const sent = await alice.sendPrivateMessage(bobKeys.publicKey, "authed");
     expect(sent.wraps.every(anyResultOk)).toBe(true);
 
@@ -1181,6 +1157,7 @@ describe("issue #125", () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     net.close();
   });
 
@@ -1214,10 +1191,10 @@ describe("issue #125", () => {
     });
     const feed = outClient.outbox({ authors: [aliceKeys.publicKey], kinds: [Kind.TextNote] });
     feed.startLive({ since: 0 });
-    await waitFor(() => clientFrames("wss://out.example").some((msg) => msg[0] === "REQ"));
+    await waitUntil(() => clientFrames("wss://out.example").some((msg) => msg[0] === "REQ"));
     const liveNote = EventBuilder.textNote("live outbox").createdAt(50).signWithKeys(aliceKeys);
     deliver("wss://out.example", liveNote);
-    await waitFor(() => outClient.index.get(liveNote.id) !== undefined);
+    await waitUntil(() => outClient.index.get(liveNote.id) !== undefined);
     expect(outClient.index.seenOn(liveNote.id)).toStrictEqual([normalizeURL("wss://out.example")]);
     feed.close();
     await outClient.shutdown();
@@ -1269,8 +1246,8 @@ describe("issue #125", () => {
     const sub = await bob.subscribePrivateMessages({
       onEvent: (msg) => got.push(msg.rumor.content),
     });
-    await waitFor(() => bob.index.get(wrap2.id) !== undefined);
-    await waitQuiet(() => bob.index.seenOn(wrap2.id).length === 2, 100);
+    await waitUntil(() => bob.index.get(wrap2.id) !== undefined);
+    await waitUntil(() => bob.index.seenOn(wrap2.id).length === 2);
     expect(got).toContain("two");
     expect([...bob.index.seenOn(wrap2.id)].toSorted()).toStrictEqual(wantUrls);
     sub.close();

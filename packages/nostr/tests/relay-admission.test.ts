@@ -16,6 +16,7 @@ import { Pool } from "../src/relay/pool.ts";
 import type { RelayDialer } from "../src/relay/pool.ts";
 import type { Nip46Transport } from "../src/signer/nip46.ts";
 import { MockWebSocket, MockWebSocketCtor } from "./helpers/mock-ws.ts";
+import { turn } from "./helpers/wait.ts";
 
 const UNTRUSTED = JSON.parse(
   readFileSync(join(import.meta.dirname, "../../../vectors/core/untrusted-relay-url.json"), "utf8"),
@@ -262,7 +263,7 @@ describe("behaviour: untrusted relay URLs are capped and filtered before dialing
     const atStart = MockWebSocket.instances.length;
 
     const loadP = client.loaders.event(nevent);
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await turn();
     const dialed = dialedUrls().slice(atStart);
     const attacker = dialed.filter((u) => /\.at(\/|:)/.test(u));
     expect(attacker.length).toBeLessThanOrEqual(3);
@@ -291,7 +292,7 @@ describe("behaviour: untrusted relay URLs are capped and filtered before dialing
     await client.connect();
     const atStart = MockWebSocket.instances.length;
     const loadP = client.loaders.event(nevent);
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await turn();
     const dialed = dialedUrls().slice(atStart);
     expect(dialed.some((u) => u.includes("127.0.0.1"))).toBe(false);
     expect(dialed.some((u) => u.includes("192.168"))).toBe(false);
@@ -313,7 +314,7 @@ describe("behaviour: untrusted relay URLs are capped and filtered before dialing
     await open.connect();
     const atStart2 = MockWebSocket.instances.length;
     const loadP2 = open.loaders.event(nevent);
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await turn();
     const dialed2 = dialedUrls().slice(atStart2);
     expect(dialed2.some((u) => u.includes("127.0.0.1"))).toBe(true);
     closeAll();
@@ -334,7 +335,7 @@ describe("behaviour: untrusted relay URLs are capped and filtered before dialing
       note.tag(["e", i.toString(16).padStart(64, "0"), `wss://hint${i}.example`]);
     }
     const publishP = client.publish(note, { gossip: true });
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await turn();
     const eventUrls = MockWebSocket.instances
       .filter((ws) => ws.sent.some((s) => (JSON.parse(s) as unknown[])[0] === "EVENT"))
       .map((ws) => ws.url);

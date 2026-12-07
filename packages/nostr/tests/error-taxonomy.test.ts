@@ -33,6 +33,7 @@ import {
   stubGlobalWebSocket,
   unstubGlobalWebSocket,
 } from "./helpers/mock-ws.ts";
+import { waitUntil } from "./helpers/wait.ts";
 
 const SK = "d217c1ff2f8a65c3e3a1740db3b9f58b8c848bb45e26d00ed4714e4a0f4ceecf";
 
@@ -52,18 +53,6 @@ function syncThrow(fn: () => unknown): unknown {
     return error;
   }
   throw new Error("expected throw");
-}
-
-async function waitUntil(pred: () => boolean, timeoutMs = 500): Promise<void> {
-  const start = Date.now();
-  while (Date.now() - start < timeoutMs) {
-    if (pred()) {
-      return;
-    }
-    // oxlint-disable-next-line eslint/no-await-in-loop -- polling must wait between iterations
-    await new Promise((resolve) => setTimeout(resolve, 5));
-  }
-  throw new Error("timeout waiting for condition");
 }
 
 describe("event loader nsec/npub", () => {

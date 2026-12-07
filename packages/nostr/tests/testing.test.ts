@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "vite-plus/test";
+import { vi, afterEach, beforeEach, describe, expect, test } from "vite-plus/test";
 
 import type { Event, EventTemplate } from "../src/core/event.ts";
 import type { Tag } from "../src/core/tag.ts";
@@ -23,25 +23,9 @@ import {
 import type { FakeRelayNetwork } from "../src/testing/index.ts";
 import { FakeRelayCore } from "../src/testing/relay-core.ts";
 import type { FakeRelaySession } from "../src/testing/relay-core.ts";
+import { turn, waitUntil } from "./helpers/wait.ts";
 
 const SK = "d217c1ff2f8a65c3e3a1740db3b9f58b8c848bb45e26d00ed4714e4a0f4ceecf";
-
-async function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-async function waitFor(check: () => boolean | Promise<boolean>, timeoutMs = 3000): Promise<void> {
-  const start = Date.now();
-  while (Date.now() - start < timeoutMs) {
-    // oxlint-disable-next-line eslint/no-await-in-loop -- polling must await each probe
-    if (await check()) {
-      return;
-    }
-    // oxlint-disable-next-line eslint/no-await-in-loop -- polling must wait between iterations
-    await sleep(10);
-  }
-  throw new Error("timed out");
-}
 
 const containsAll = (list: ReadonlyArray<string>, items: ReadonlyArray<string>): boolean =>
   items.every((item) => list.includes(item));
@@ -77,7 +61,7 @@ describe("FakeRelay NIP-01 + faults", () => {
 
     const live = note("live event", 5);
     net.relay("wss://live.example").inject(live);
-    await waitFor(() => got.length === 1);
+    await waitUntil(() => got.length === 1);
     expect(got[0]!.id).toBe(live.id);
     expect(
       net
@@ -112,7 +96,7 @@ describe("FakeRelay NIP-01 + faults", () => {
       onEvent: () => order.push("EVENT"),
       onEose: () => order.push("EOSE"),
     });
-    await waitFor(() => containsAll(order, ["EOSE", "EVENT"]));
+    await waitUntil(() => containsAll(order, ["EOSE", "EVENT"]));
     expect(order).toStrictEqual(["EOSE", "EVENT"]);
     sub.close();
     relay.close();
@@ -125,9 +109,9 @@ describe("FakeRelay NIP-01 + faults", () => {
     const reasons: string[] = [];
     const a = relay.subscribe([{ kinds: [1] }], { onClose: (r) => reasons.push(`a:${r}`) });
     const b = relay.subscribe([{ kinds: [2] }], { onClose: (r) => reasons.push(`b:${r}`) });
-    await sleep(10);
+    await turn();
     net.relay("wss://closed.example").closeSubscriptions("lab: maintenance");
-    await waitFor(() => reasons.length === 2);
+    await waitUntil(() => reasons.length === 2);
     expect(reasons).toStrictEqual(["a:lab: maintenance", "b:lab: maintenance"]);
     a.close();
     b.close();
@@ -172,7 +156,7 @@ describe("FakeRelay NIP-01 + faults", () => {
     };
     // CONNECTING: the browser throws InvalidStateError.
     expect(() => socket.send('["REQ","x",{}]')).toThrow("InvalidStateError");
-    await sleep(10); // microtask-opened
+    await turn();
     socket.close();
     // CLOSED: the browser silently discards.
     socket.send('["REQ","x",{}]');
@@ -180,20 +164,25 @@ describe("FakeRelay NIP-01 + faults", () => {
   });
 
   test("latency-delayed sends do not reach a closed socket", async () => {
-    net.relay("wss://late-send.example", { latencyMs: 30 }).seed([note("late", 1)]);
-    const socket = new net.websocketImplementation("wss://late-send.example") as unknown as {
-      send: (data: string) => void;
-      close: () => void;
-      addEventListener: (type: string, listener: (ev: unknown) => void) => void;
-    };
-    const received: unknown[] = [];
-    socket.addEventListener("message", (ev) => received.push(ev));
-    await sleep(10); // socket open
-    socket.send('["REQ","s1",{"kinds":[1]}]');
-    // The EVENT/EOSE are still inside the latency window; closing must cancel them.
-    socket.close();
-    await sleep(80);
-    expect(received).toStrictEqual([]);
+    vi.useFakeTimers();
+    try {
+      net.relay("wss://late-send.example", { latencyMs: 30 }).seed([note("late", 1)]);
+      const socket = new net.websocketImplementation("wss://late-send.example") as unknown as {
+        send: (data: string) => void;
+        close: () => void;
+        addEventListener: (type: string, listener: (ev: unknown) => void) => void;
+      };
+      const received: unknown[] = [];
+      socket.addEventListener("message", (ev) => received.push(ev));
+      await turn();
+      socket.send('["REQ","s1",{"kinds":[1]}]');
+      // The EVENT/EOSE are still inside the latency window; closing must cancel them.
+      socket.close();
+      await vi.advanceTimersByTimeAsync(80);
+      expect(received).toStrictEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   test("disconnect drops sockets and the client reconnects", async () => {
@@ -210,12 +199,12 @@ describe("FakeRelay NIP-01 + faults", () => {
     relay.subscribe([{ kinds: [1] }], { onEvent: (e) => got.push(e) });
 
     net.relay("wss://bounce.example").disconnect();
-    await waitFor(() => reconnects === 1);
+    await waitUntil(() => reconnects === 1);
     expect(reconnects).toBe(1);
 
     const after = note("after reconnect", 7);
     net.relay("wss://bounce.example").inject(after);
-    await waitFor(() => got.some((e) => e.id === after.id));
+    await waitUntil(() => got.some((e) => e.id === after.id));
     expect(got.map((e) => e.id)).toContain(after.id);
 
     relay.close();
@@ -421,7 +410,7 @@ describe("FakeRelay NIP-42 auth", () => {
     const sub = relay.subscribe([{ kinds: [Kind.TextNote] }], {
       onEvent: (e) => got.push(e),
     });
-    await waitFor(() => got.length === 1);
+    await waitUntil(() => got.length === 1);
     expect(got[0]!.id).toBe(stored.id);
     sub.close();
     relay.close();
@@ -440,7 +429,7 @@ describe("FakeRelay NIP-42 auth", () => {
     const sub = relay.subscribe([{ kinds: [Kind.TextNote] }], {
       onClose: (r) => reasons.push(r),
     });
-    await waitFor(() => reasons.length === 1);
+    await waitUntil(() => reasons.length === 1);
     expect(reasons[0]).toMatch(/^auth-required:/);
     sub.close();
     relay.close();
@@ -679,10 +668,10 @@ describe("issue #125", () => {
     core.seed([metaNew]);
     const gotMeta: Event[] = [];
     const subMeta = subRelay.subscribe([{ kinds: [0] }], { onEvent: (e) => gotMeta.push(e) });
-    await waitFor(() => gotMeta.length === 1);
+    await waitUntil(() => gotMeta.length === 1);
     const metaOld = EventBuilder.metadata({ name: "old" }).createdAt(10).signWithKeys(keys);
     core.inject(metaOld);
-    await sleep(50);
+    await turn();
     expect(gotMeta.map((e) => e.id)).toStrictEqual([metaNew.id]);
 
     // (b) re-publishing the same event ACKs `duplicate:` and is not re-delivered
@@ -694,22 +683,22 @@ describe("issue #125", () => {
     const ok2 = await pub.publish(dup);
     expect(ok2.ok).toBe(true);
     expect(ok2.message).toMatch(/^duplicate:/);
-    await waitFor(() => gotNotes.some((e) => e.id === dup.id));
-    await sleep(50);
+    await waitUntil(() => gotNotes.some((e) => e.id === dup.id));
+    await turn();
     expect(gotNotes.filter((e) => e.id === dup.id)).toHaveLength(1);
 
     // (c) re-publishing a deleted event ACKs `duplicate:` and is not delivered
     const victim = EventBuilder.textNote("victim").createdAt(31).signWithKeys(keys);
     const victimPublish = await pub.publish(victim);
     expect(victimPublish.ok).toBe(true);
-    await waitFor(() => gotNotes.some((e) => e.id === victim.id));
+    await waitUntil(() => gotNotes.some((e) => e.id === victim.id));
     const del = EventBuilder.deletion([victim.id]).createdAt(32).signWithKeys(keys);
     const delPublish = await pub.publish(del);
     expect(delPublish.ok).toBe(true);
     const okRepublish = await pub.publish(victim);
     expect(okRepublish.ok).toBe(true);
     expect(okRepublish.message).toMatch(/^duplicate:/);
-    await sleep(50);
+    await turn();
     expect(gotNotes.filter((e) => e.id === victim.id)).toHaveLength(1);
 
     // (d) ephemeral events are delivered live, ACKed, and never stored
@@ -718,7 +707,7 @@ describe("issue #125", () => {
     const eph = EventBuilder.textNote("ephemeral").kind(20001).createdAt(33).signWithKeys(keys);
     const okEph = await pub.publish(eph);
     expect(okEph.ok).toBe(true);
-    await waitFor(() => gotEph.some((e) => e.id === eph.id));
+    await waitUntil(() => gotEph.some((e) => e.id === eph.id));
     expect(core.events().some((e) => e.id === eph.id)).toBe(false);
 
     subMeta.close();
@@ -740,7 +729,7 @@ describe("issue #125", () => {
     };
     const waitForEose = async (received: unknown[][], id: string): Promise<void> => {
       try {
-        await waitFor(() => hasEose(received, id), 100);
+        await waitUntil(() => hasEose(received, id), { maxVirtualMs: 100 });
       } catch {
         // report the missing EOSE as an assertion failure below
       }
