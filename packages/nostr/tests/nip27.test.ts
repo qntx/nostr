@@ -327,9 +327,12 @@ describe("nip27 parseContent", () => {
   });
 });
 
-function bestOf3(content: string): number {
+// Best of several runs after a warm-up, at sizes large enough that one parse takes
+// milliseconds: sub-millisecond samples are dominated by JIT tiering and scheduler noise
+// when the suite runs in parallel under load.
+function bestOf(content: string): number {
   let best = Number.POSITIVE_INFINITY;
-  for (let i = 0; i < 3; i++) {
+  for (let i = 0; i < 5; i++) {
     const t0 = performance.now();
     parseContent(content);
     best = Math.min(best, performance.now() - t0);
@@ -358,8 +361,11 @@ describe("nip27 parseContent scaling", () => {
   ])(
     "$name grows linearly",
     ({ build }) => {
-      const small = bestOf3(build(8000));
-      const large = bestOf3(build(64_000));
+      for (let i = 0; i < 5; i++) {
+        parseContent(build(4000));
+      }
+      const small = bestOf(build(32_000));
+      const large = bestOf(build(256_000));
       expect(large / small).toBeLessThan(24);
     },
     60_000,
