@@ -866,10 +866,19 @@ fn duplicate_key_detection_scales_linearly() {
         out
     }
 
-    fn best_of_three(n: usize) -> core::time::Duration {
+    // Warm-up plus best-of-nine at sizes where one parse takes milliseconds:
+    // shorter samples are dominated by scheduler noise when the suite runs
+    // under CPU load, and the minimum over repetitions is the closest
+    // available estimate of the true work (per-thread CPU time would need a
+    // libc dependency, which the dependency policy forbids).
+    fn best_of_nine(n: usize) -> core::time::Duration {
+        let warm = frame(1_000);
+        for _ in 0..3 {
+            drop(RelayMessage::from_json(&warm));
+        }
         let frame = frame(n);
         let mut best = core::time::Duration::MAX;
-        for _ in 0..3 {
+        for _ in 0..9 {
             let start = Instant::now();
             drop(RelayMessage::from_json(&frame));
             best = best.min(start.elapsed());
@@ -877,8 +886,8 @@ fn duplicate_key_detection_scales_linearly() {
         best
     }
 
-    let small = best_of_three(10_000);
-    let large = best_of_three(80_000);
+    let small = best_of_nine(10_000);
+    let large = best_of_nine(80_000);
     eprintln!("10k keys: {small:?}, 80k keys: {large:?}");
     assert!(
         large.as_secs_f64() < 24.0 * small.as_secs_f64(),

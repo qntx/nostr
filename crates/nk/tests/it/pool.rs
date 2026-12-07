@@ -8,6 +8,7 @@ use nk_core::rand_core::UnwrapErr;
 use nk_core::{EventBuilder, SecretKey, SysRng, Tag, Timestamp};
 use nk_store::EventStore;
 use std::collections::BTreeSet;
+use std::sync::atomic::Ordering;
 
 async fn pool(f: impl Fn(&mut RelayOptions)) -> (MockRelay, MockRelay, RelayPool) {
     let mock_a = MockRelay::start().await.expect("mock a");
@@ -194,6 +195,7 @@ async fn subscribe_dedups_and_aggregates_eose() {
         Some(PoolEvent::Event { event, .. }) => assert_eq!(event.id(), w.id()),
         other => panic!("expected live event, got {other:?}"),
     }
+    // Absence window: a slow machine only weakens it.
     assert!(
         tokio::time::timeout(Duration::from_millis(200), sub.next())
             .await
@@ -221,7 +223,9 @@ async fn subscribe_eose_waits_for_every_relay() {
         .await
         .expect("a req");
     // Drain every item until a 300ms quiet period — a premature
-    // aggregate `Eose` would surface inside this loop.
+    // aggregate `Eose` would surface inside this loop. Absence window:
+    // with A held the correct product emits nothing, so a slow machine
+    // only weakens the check.
     loop {
         match tokio::time::timeout(Duration::from_millis(300), sub.next()).await {
             Err(_) => break,
@@ -253,32 +257,29 @@ async fn subscribe_eose_waits_for_every_relay() {
 
 #[tokio::test]
 async fn subscribe_opens_relays_concurrently() {
-    // Two blackholes: TCP accepts, the WS handshake is never answered —
-    // each connect stalls for `connect_timeout`. Concurrent opens take
-    // ~300ms; sequential would be >= 600ms.
-    let (url_a, _hold_a) = blackhole_url().await;
-    let (url_b, _hold_b) = blackhole_url().await;
+    // Two blackholes: TCP accepts, the WS handshake is never answered, so
+    // each connect attempt stays pending for the whole test. Concurrency is
+    // proven by ordering, not elapsed time: BOTH listeners must accept a TCP
+    // connection while the first connect is still pending — a sequential
+    // implementation would still be stalled on the first blackhole and never
+    // dial the second before the 30s connect timeout.
+    let (url_a, _hold_a, accepts_a) = blackhole_url().await;
+    let (url_b, _hold_b, accepts_b) = blackhole_url().await;
     let mut pool_options = PoolOptions::default();
     pool_options.relay.reconnect = false;
-    pool_options.relay.connect_timeout = Duration::from_millis(300);
+    pool_options.relay.connect_timeout = Duration::from_secs(30);
     let pool = RelayPool::new(pool_options);
-    let start = std::time::Instant::now();
-    let mut sub = pool
+    let sub = pool
         .subscribe(&[url_a, url_b], vec![Filter::new()])
         .await
         .expect("sub");
-    let mut failed = 0;
-    while let Some(item) = sub.next().await {
-        if let PoolEvent::Failed { .. } = item {
-            failed += 1;
-        }
-    }
-    assert_eq!(failed, 2, "both relays failed");
-    assert!(
-        start.elapsed() < Duration::from_millis(550),
-        "sequential opens: {:?}",
-        start.elapsed()
-    );
+    wait_until(
+        Duration::from_secs(10),
+        || accepts_a.load(Ordering::SeqCst) >= 1 && accepts_b.load(Ordering::SeqCst) >= 1,
+        "second relay was never dialed while the first connect was pending",
+    )
+    .await;
+    drop(sub);
 }
 
 #[tokio::test]

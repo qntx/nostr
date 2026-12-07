@@ -1122,17 +1122,25 @@ fn memory_coordinate_deletion_is_independent_of_store_size() {
         EventBuilder::new(Kind::EVENT_DELETION, "").tags(tags),
         50_000,
     );
+    // Best-of-three with a warm-up: the single-sample minimum is the closest
+    // available estimate of the true work under CPU load (per-thread CPU time
+    // would need a libc dependency, which the dependency policy forbids).
     let measure = |stored: usize| {
-        let store = MemoryStore::new();
-        store
-            .put_many(&filler[..stored])
-            .unwrap_or_else(|e| panic!("{e}"));
-        let start = std::time::Instant::now();
-        store.put(&deletion).unwrap_or_else(|e| panic!("{e}"));
-        start.elapsed()
+        let mut best = core::time::Duration::MAX;
+        for _ in 0..3 {
+            let store = MemoryStore::new();
+            store
+                .put_many(&filler[..stored])
+                .unwrap_or_else(|e| panic!("{e}"));
+            let start = std::time::Instant::now();
+            store.put(&deletion).unwrap_or_else(|e| panic!("{e}"));
+            best = best.min(start.elapsed());
+        }
+        best
     };
     let small = measure(5_000);
     let large = measure(40_000);
+    eprintln!("coordinate deletion: 5k {small:?}, 40k {large:?}");
     assert!(
         large.as_secs_f64() < small.as_secs_f64() * 3.0,
         "coordinate deletion cost grew superlinearly: n={small:?}, 8n={large:?}",

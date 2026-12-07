@@ -511,6 +511,11 @@ async fn auth_url_extends_the_deadline() {
     )
     .await
     .expect("connect");
+    // Race with margin: the bunker answers 600ms after the auth_url while
+    // the bare request deadline is 300ms — completion at ~600ms proves the
+    // auth_url extended the deadline. The extended side has ~2.4s of slack
+    // against the 3s auth timeout; the auth_url itself is loopback-prompt
+    // against the 300ms request deadline.
     let unsigned = EventBuilder::new(Kind::new(1), "auth me").build(b.user.public_key());
     signer
         .sign_event(unsigned)
@@ -569,6 +574,9 @@ async fn auth_url_accepts_the_first_valid_https_only() {
 async fn repeated_auth_url_does_not_rearm_the_deadline() {
     let mut mock = MockRelay::start().await.expect("mock");
     let valid = "https://auth.example/again";
+    // Race with margin: the correct timeout fires at first_auth_url + 600ms
+    // while the asserted-against re-armed deadline is second_auth_url +
+    // 600ms, so the slack is the spacing between the two sends — 2s below.
     let auth_timeout = Duration::from_millis(600);
     let sent = Arc::new(AtomicUsize::new(0));
     let send_times = Arc::new(Mutex::new(Vec::new()));
@@ -577,7 +585,7 @@ async fn repeated_auth_url_does_not_rearm_the_deadline() {
         BunkerCfg {
             auth_url_for: Some(Method::SignEvent),
             auth_urls: vec![String::from(valid), String::from(valid)],
-            auth_delay: Duration::from_millis(400),
+            auth_delay: Duration::from_secs(2),
             auth_then_silent: true,
             auth_sent: Arc::clone(&sent),
             auth_send_times: Arc::clone(&send_times),
@@ -607,12 +615,22 @@ async fn repeated_auth_url_does_not_rearm_the_deadline() {
         Err(Nip46Error::Timeout) => {}
         other => panic!("expected Timeout, got {other:?}"),
     }
+    // The second send lands after the timeout (the spacing is what the
+    // margin measures), so wait for it positively.
+    wait_until(
+        Duration::from_secs(5),
+        || send_times.lock().expect("lock").len() == 2,
+        "second auth_url was never sent",
+    )
+    .await;
     assert_eq!(sent.load(AOrd::Relaxed), 2);
     let second_sent = {
         let times = send_times.lock().expect("lock");
         assert_eq!(times.len(), 2);
         times[1]
     };
+    // Ordering statement between two recorded instants with the 2s margin
+    // named above — not a measurement of elapsed time.
     let rearmed_deadline = second_sent + auth_timeout;
     assert!(
         ended_at < rearmed_deadline,
@@ -641,6 +659,8 @@ async fn silent_method_times_out() {
     )
     .await
     .expect("attach");
+    // Not a race: the bunker never answers, so the timeout is the only
+    // possible outcome — a slow machine only delays it.
     match signer.ping().await {
         Err(Nip46Error::Timeout) => {}
         other => panic!("expected Timeout, got {other:?}"),
