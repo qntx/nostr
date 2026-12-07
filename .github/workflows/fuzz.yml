@@ -57,6 +57,10 @@ jobs:
             max_len: 65536
           - target: gossip_admission
             max_len: 65536
+          # Structured nesting generator: inputs are small programs, so
+          # 4 KiB programs already build megabyte documents.
+          - target: json_nesting
+            max_len: 4096
           # Short-string targets — bech32 entities, URLs, encrypted-key
           # strings, and authorization tokens — do not need large inputs to
           # cover their grammars and stay at 4 KiB.
