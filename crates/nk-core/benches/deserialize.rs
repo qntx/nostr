@@ -1,5 +1,6 @@
 #![allow(
     clippy::disallowed_methods,
+    clippy::disallowed_types,
     reason = "tests and benches may parse fixture JSON freely"
 )]
 //! Wire deserialization benchmarks: `serde_json::from_str::<Event>` on a
@@ -66,6 +67,9 @@ fn bench_deserialize(c: &mut Criterion) {
     let mut group = c.benchmark_group("deserialize");
     group.bench_function("event", |b| {
         b.iter(|| serde_json::from_str::<Event>(EVENT_JSON).expect("valid event"));
+    });
+    group.bench_function("event_from_json", |b| {
+        b.iter(|| Event::from_json(EVENT_JSON).expect("valid event"));
     });
     group.bench_function("filter", |b| {
         b.iter(|| serde_json::from_str::<Filter>(FILTER_JSON).expect("valid filter"));

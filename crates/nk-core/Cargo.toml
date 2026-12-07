@@ -64,6 +64,11 @@ name    = "it"
 path    = "tests/it/main.rs"
 harness = true
 
+[[test]]
+name    = "alloc"
+path    = "tests/alloc/main.rs"
+harness = true
+
 [[bench]]
 name    = "deserialize"
 harness = false

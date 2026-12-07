@@ -8,6 +8,10 @@
     clippy::excessive_nesting,
     reason = "URI and JSON codecs validate nested wire shapes directly"
 )]
+#![expect(
+    clippy::disallowed_types,
+    reason = "NWC result and metadata are free-form JSON; serde_json >= 1.0.157 without raw_value bounds Value at 128 levels"
+)]
 
 use alloc::borrow::ToOwned;
 use alloc::string::{String, ToString};

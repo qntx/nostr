@@ -470,7 +470,7 @@ impl Filter {
     /// [`json::JsonError`] on any malformed input, reported by category and
     /// position — never with input text.
     pub fn from_json(json: &str) -> json::Result<Self> {
-        json::from_str(json)
+        json::from_strict_str(json)
     }
 }
 
@@ -698,7 +698,7 @@ impl<'de> Deserialize<'de> for Filter {
                                     }
                                 }
                             } else {
-                                map.next_value::<json::StrictIgnoredAny>()?;
+                                map.next_value::<serde::de::IgnoredAny>()?;
                             }
                         }
                     }

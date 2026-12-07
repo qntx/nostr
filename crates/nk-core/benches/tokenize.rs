@@ -1,5 +1,6 @@
 #![allow(
     clippy::disallowed_methods,
+    clippy::disallowed_types,
     reason = "tests and benches may parse fixture JSON freely"
 )]
 //! NIP-27 tokenizer benchmark: [`parse_content`] over a 1,000-entry mixed

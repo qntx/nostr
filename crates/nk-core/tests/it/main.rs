@@ -1,5 +1,6 @@
 #![allow(
     clippy::disallowed_methods,
+    clippy::disallowed_types,
     reason = "tests and benches may parse fixture JSON freely"
 )]
 //! Shared-vector conformance: every `core.*` capability from
@@ -35,6 +36,7 @@ mod bip340;
 mod blossom;
 mod common;
 mod core;
+mod depth;
 mod diff;
 mod ecdh;
 mod errors;

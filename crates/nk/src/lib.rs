@@ -9,6 +9,7 @@
     test,
     allow(
         clippy::disallowed_methods,
+        clippy::disallowed_types,
         reason = "unit tests may parse fixture JSON freely"
     )
 )]
