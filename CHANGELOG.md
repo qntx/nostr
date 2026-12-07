@@ -16,6 +16,8 @@ A `vX.Y.Z` tag runs `publish-npm.yml`: once both test suites, the wasm rebuild c
   `check-version.ts --tag` match, then creates the GitHub release; `publish-crates.yml` is gone
   and `release.yml` is manual-only. A failed gate no longer leaves a partial release.
 
+## [0.19.1] - 2026-12-07
+
 ### Fixed
 
 - (TS) `NwcClient` signs the request `expiration` as the response deadline rounded up to the whole
@@ -24,6 +26,9 @@ A `vX.Y.Z` tag runs `publish-npm.yml`: once both test suites, the wasm rebuild c
   to a second before the client stopped waiting: NIP-40 relays rejected it as expired and wallets
   ignored it, which surfaced as `NwcError`/`NwcTimeoutError` for short timeouts. The timeout now
   also covers request signing.
+- (TS) `@qntx/nostr` loads again in runtimes without a `Reflect` global (a hardened Hermes
+  profile): 0.19.0 read `String.prototype.isWellFormed` through `Reflect.get` at module load, which
+  threw before any SDK code ran. Package source may no longer reference `Reflect` or `Proxy` (lint).
 - (TS) `createFakeNwcWallet` (`@qntx/nostr/testing`) lists transactions created in the same second
   newest first, as NWC-04's descending creation order requires, instead of in insertion order.
 
@@ -887,7 +892,8 @@ host and port needs one entry.
 - An extra live REQ while disconnected no longer resets reconnect backoff.
 - `subscribePrivateMessages` close/abort skips later persist and `onevent`; junk wraps are not stored.
 
-[Unreleased]: https://github.com/qntx/nostr/compare/v0.19.0...HEAD
+[Unreleased]: https://github.com/qntx/nostr/compare/v0.19.1...HEAD
+[0.19.1]: https://github.com/qntx/nostr/compare/v0.19.0...v0.19.1
 [0.19.0]: https://github.com/qntx/nostr/compare/v0.18.0...v0.19.0
 [0.18.0]: https://github.com/qntx/nostr/compare/v0.17.0...v0.18.0
 [0.17.0]: https://github.com/qntx/nostr/compare/v0.16.0...v0.17.0
