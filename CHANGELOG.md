@@ -5,9 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-A `vX.Y.Z` tag runs `publish-npm.yml` (publishing `packages/nostr`, `packages/nostr-wasm` and `packages/nostr-native` via npm trusted publishing / OIDC), `publish-crates.yml` (publishing `nk-core`, `nk-store` and `nk` to crates.io) and `release.yml` (the GitHub release).
+A `vX.Y.Z` tag runs `publish-npm.yml`: once both test suites, the wasm rebuild check and the tag/version match pass, it publishes `packages/nostr`, `packages/nostr-wasm` and `packages/nostr-native` (npm trusted publishing / OIDC) and `nk-core`, `nk-store` and `nk` (crates.io), then creates the GitHub release.
 
 ## [Unreleased]
+
+### Changed
+
+- (both) One tag workflow (`publish-npm.yml`) publishes npm and crates.io behind a single `verify`
+  fan-in of the TypeScript and Rust suites, the wasm rebuild check and a new
+  `check-version.ts --tag` match, then creates the GitHub release; `publish-crates.yml` is gone
+  and `release.yml` is manual-only. A failed gate no longer leaves a partial release.
 
 ### Fixed
 

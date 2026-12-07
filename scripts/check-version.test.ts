@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vite-plus/test";
 
-import { checkVersion } from "./check-version.ts";
+import { checkTag, checkVersion } from "./check-version.ts";
 
 const NOSTR = {
   path: "packages/nostr/package.json",
@@ -321,5 +321,18 @@ describe("check-version", () => {
     expect(
       checkVersion(PACKAGES, PARSED, CARGO_TOML, MEMBERS, LOCK, FUZZ_LOCK, BUN_LOCK),
     ).toStrictEqual([]);
+  });
+});
+
+describe("check-version --tag", () => {
+  test("accepts the tag of the workspace version", () => {
+    expect(checkTag("v0.9.0", PARSED)).toStrictEqual([]);
+  });
+
+  test("rejects a tag that names another version", () => {
+    expect(checkTag("v0.9.1", PARSED)).toStrictEqual([
+      'tag "v0.9.1" does not match the workspace version "0.9.0"',
+    ]);
+    expect(checkTag("0.9.0", PARSED)).toHaveLength(1);
   });
 });

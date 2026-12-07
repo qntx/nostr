@@ -106,8 +106,12 @@ git tag -a vX.Y.Z <merge-sha> -m vX.Y.Z && git push origin vX.Y.Z
 `scripts/check-version.ts` fails the lint gate when the internal `@qntx/*`
 ranges, the Cargo workspace version, member `version.workspace = true`
 inheritance, internal `=<version>` pins, Cargo.lock workspace-member entries,
-or bun.lock workspace entries drift from the manifests. The pushed tag also
-triggers `publish-crates.yml`, which publishes `nk-core` to crates.io.
+or bun.lock workspace entries drift from the manifests. The pushed tag
+triggers `publish-npm.yml`: it reruns the TypeScript and Rust suites, the
+wasm rebuild check and `check-version.ts --tag`, and only when all pass
+publishes the npm packages and crates and creates the GitHub release. A
+failed gate publishes nothing: re-run the failed jobs once the cause is fixed,
+or fix it on `main` and cut a new tag.
 
 ## License
 
