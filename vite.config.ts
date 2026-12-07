@@ -143,6 +143,8 @@ const config: UserConfig = defineConfig({
             { name: "location", message: "browser-only global — use globalThis" },
             { name: "localStorage", message: "browser-only global — inject a store" },
             { name: "sessionStorage", message: "browser-only global — inject a store" },
+            { name: "Reflect", message: "absent in hardened runtimes — use Object.* instead" },
+            { name: "Proxy", message: "absent in hardened runtimes" },
           ],
           "eslint/no-restricted-imports": ["error", platformNeutralImports],
         },

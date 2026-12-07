@@ -219,10 +219,13 @@ export function normalizeRelayUrls(urls: Iterable<string>): string[] {
 
 // `isWellFormed` is es2024 — lib is es2023, so the method is typed through
 // this local shape and detected once at module load (Hermes may lack it).
-// Reflect access keeps this free of type assertions on the es2023 lib type;
-// the method is held directly and invoked with `.call` — no per-call closure
-// allocation or Reflect round trip.
-const maybeWellFormed: unknown = Reflect.get(String.prototype, "isWellFormed");
+// The descriptor read keeps this free of type assertions on the es2023 lib
+// type without touching `Reflect`, which hardened runtimes do not expose;
+// the method is held directly and invoked with `.call`.
+const maybeWellFormed: unknown = Object.getOwnPropertyDescriptor(
+  String.prototype,
+  "isWellFormed",
+)?.value;
 const isWellFormedMethod = (value: unknown): value is (this: string) => boolean =>
   typeof value === "function";
 const nativeIsWellFormed: ((this: string) => boolean) | undefined = isWellFormedMethod(

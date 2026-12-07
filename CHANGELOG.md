@@ -17,6 +17,9 @@ A `vX.Y.Z` tag runs `publish-npm.yml` (publishing `packages/nostr`, `packages/no
   to a second before the client stopped waiting: NIP-40 relays rejected it as expired and wallets
   ignored it, which surfaced as `NwcError`/`NwcTimeoutError` for short timeouts. The timeout now
   also covers request signing.
+- (TS) `@qntx/nostr` loads again in runtimes without a `Reflect` global (a hardened Hermes
+  profile): 0.19.0 read `String.prototype.isWellFormed` through `Reflect.get` at module load, which
+  threw before any SDK code ran. Package source may no longer reference `Reflect` or `Proxy` (lint).
 - (TS) `createFakeNwcWallet` (`@qntx/nostr/testing`) lists transactions created in the same second
   newest first, as NWC-04's descending creation order requires, instead of in insertion order.
 
