@@ -46,6 +46,11 @@ JSON files share a single envelope:
   (`MessageError`, `EventValidationError`) or a null expectation field
   (`parsed: null`, `output: null`). Runners branch on the case fields; a file
   may mix case shapes (e.g. `tag-address.json` uses `op: "parse" | "format"`).
+- `raw` — when a case carries raw JSON text, the field is either the text
+  itself or an array of segments concatenated in order. A segment is either
+  a literal string or `{ "repeat": [text, count] }`, which expands to
+  `count` repetitions of `text`. The segmented form keeps deep-nesting
+  vectors compact; it does not change any other case field.
 - `nonCanonicalJson` — when `true`, the case's raw JSON input uses a form
   `JSON.parse` accepts but strict parsers must reject: an integral-valued
   number spelled with a fraction or exponent (`1e3`, `1.0`,

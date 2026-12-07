@@ -35,7 +35,7 @@ use nk_core::{
 };
 use serde::Deserialize;
 
-use crate::common::{AuxRng, json_eq, unhex_arr};
+use crate::common::{AuxRng, json_eq, unhex_arr, vector_raw};
 
 const V: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../vectors/core");
 
@@ -1025,6 +1025,41 @@ fn json_surrogates() {
     let v: Vec_ = serde_json::from_str(vector!("json-surrogates.json")).unwrap();
     for c in &v.cases {
         let got = Event::from_json(&c.raw).is_ok();
+        if c.non_canonical {
+            assert!(!got, "{}: non-canonical JSON must reject", c.reason);
+        } else {
+            assert_eq!(got, c.accept, "{}", c.reason);
+        }
+    }
+}
+
+#[test]
+fn json_nesting() {
+    #[derive(Deserialize)]
+    struct Case {
+        reason: String,
+        entry: String,
+        raw: serde_json::Value,
+        accept: bool,
+        #[serde(default, rename = "nonCanonicalJson")]
+        non_canonical: bool,
+    }
+    #[derive(Deserialize)]
+    struct Vec_ {
+        cases: Vec<Case>,
+    }
+    let v: Vec_ = serde_json::from_str(vector!("json-nesting.json")).unwrap();
+    for c in &v.cases {
+        let raw = vector_raw(&c.raw);
+        let got = match c.entry.as_str() {
+            "event" => Event::from_json(&raw).is_ok(),
+            "relay" => RelayMessage::from_json(&raw).is_ok(),
+            "client" => ClientMessage::from_json(&raw).is_ok(),
+            "nip11" => nk_core::nips::nip11::RelayInformation::from_json(&raw).is_ok(),
+            "nip05" => nk_core::nips::nip05::Nip05Document::from_json(&raw).is_ok(),
+            "blossom" => nk_core::nips::blossom::BlobDescriptor::from_json(&raw).is_ok(),
+            entry => panic!("unknown json-nesting entry {entry}"),
+        };
         if c.non_canonical {
             assert!(!got, "{}: non-canonical JSON must reject", c.reason);
         } else {

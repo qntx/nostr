@@ -36,6 +36,17 @@
     }
   },
   {
+    "id": "core.json-nesting",
+    "ts": {
+      "module": "packages/nostr/src/core/json.ts",
+      "tests": ["packages/nostr/tests/vectors/core.test.ts"]
+    },
+    "vectors": ["vectors/core/json-nesting.json"],
+    "rust": {
+      "tests": ["crates/nk-core/tests/it/core.rs"]
+    }
+  },
+  {
     "id": "core.hex",
     "ts": {
       "module": "packages/nostr/src/core/util.ts",
