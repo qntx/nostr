@@ -703,17 +703,27 @@ async fn reconnect_backoff_grows_when_relay_closes_at_once() {
     )
     .await;
     tokio::time::pause();
-    // Pausing is safe here: the clock outrunning real I/O can only create
-    // MORE connect attempts, so the upper bound on connection count below
-    // can only become harder to pass — never easier.
-    // Advance in small virtual steps and yield after each one so the
-    // loopback close exchange can keep up with the clock.
+    // Virtual time may never advance while a connection is up: the driver
+    // measures connection stability with the same paused clock, so a close
+    // still in flight would otherwise cross the 10s stable threshold,
+    // reset the backoff, and break the count below. Before each virtual
+    // step, wait in REAL time (yielding — tokio::time::sleep would advance
+    // the paused clock) until the close exchange has fully landed, so every
+    // connection lives ~0 virtual seconds and the backoff growth is
+    // deterministic.
     let start = tokio::time::Instant::now();
     while start.elapsed() < Duration::from_secs(120) {
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        for _ in 0..10 {
+        let real_deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while relay.status() == RelayStatus::Connected || mock.connections() > 0 {
+            assert!(
+                std::time::Instant::now() < real_deadline,
+                "close exchange never settled: status {:?}, connections {}",
+                relay.status(),
+                mock.connections()
+            );
             tokio::task::yield_now().await;
         }
+        tokio::time::sleep(Duration::from_millis(100)).await;
     }
     assert!(
         mock.accepted() <= 10,
