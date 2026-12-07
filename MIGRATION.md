@@ -232,7 +232,7 @@ fn inspect(gossip: &mut Gossip, filters: &[Filter], event: &Event) {
 
 ## Expiration outcomes
 
-Expired events are now refused consistently by stores and are reported separately by synchronization. TS `PutResult` gains `"expired"` and nk-store `PutOutcome` gains `Expired`, so exhaustive switches and matches must cover the new outcome. `PutOutcome` is not `#[non_exhaustive]`; add the arm. Sync reports also gain expiration/deferral fields.
+Expired events are now refused consistently by stores and are reported separately by synchronization. TS `PutResult` gains `"expired"` and nk-store `PutOutcome` gains `Expired`, so exhaustive switches and matches must cover the new outcome. `PutOutcome` is not `#[non_exhaustive]`; add the arm (its `Deleted` discriminant also moves, which only matters to `as` casts). Sync reports also gain expiration/deferral fields. nk-store `MemoryStore` and `SqliteStore` now hold their injected clock as `Arc<dyn Fn() -> Timestamp + Send + Sync>`, so they — and nk's `MockRelay` — are no longer `UnwindSafe`/`RefUnwindSafe`; wrap them in `AssertUnwindSafe` where `catch_unwind` needs it.
 
 Before (TypeScript, 0.18.0)
 
@@ -428,6 +428,16 @@ fn handle_json(error: JsonError) {
     }
 }
 ```
+
+nk-core codec errors no longer carry the rejected input. These variants are now unit variants; match them without fields:
+
+- `message::Error::UnknownType` (was `{ ty }`)
+- `filter::Error::InvalidTagLetter` (was `{ letter }`)
+- `url::Error::UnsupportedScheme` (was `{ scheme }`)
+- `nips::nip19::Error::UnknownPrefix` (was `{ prefix }`) and `nips::nip19::DecodeError::Bech32` (was `Bech32(CheckedHrpstringError)`)
+- `nips::nip49::Error::UnexpectedPrefix` (was `{ found }`), `UnsupportedVersion` (was `{ version }`), and `InvalidKeySecurity` (was `{ byte }`)
+
+`nips::nip19::Error::UnexpectedPrefix` keeps its fields, but `found` is now `&'static str` (always a known NIP-19 prefix) instead of `String`.
 
 ## NWC cancellation shape
 

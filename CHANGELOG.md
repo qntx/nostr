@@ -5,9 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-A `vX.Y.Z` tag runs `publish-npm.yml` (publishing `packages/nostr`, `packages/nostr-wasm` and `packages/nostr-native` via npm trusted publishing / OIDC).
+A `vX.Y.Z` tag runs `publish-npm.yml` (publishing `packages/nostr`, `packages/nostr-wasm` and `packages/nostr-native` via npm trusted publishing / OIDC), `publish-crates.yml` (publishing `nk-core`, `nk-store` and `nk` to crates.io) and `release.yml` (the GitHub release).
 
 ## [Unreleased]
+
+## [0.19.0] - 2026-12-07
+
+Security audit release. It closes the findings of the cross-language audit of the TypeScript SDK,
+the event stores, the codecs and the Rust crates: one strict JSON entry point per language that
+rejects lone surrogates, default-deny admission of relay URLs learned from untrusted data, bounds
+on fetches, NIP-42 AUTH, relay routing, HTTP exchanges, peer messages and store ledgers, NIP-40
+expiration in every store, verifier-local event verification, zeroized secrets, and errors that no
+longer echo input or peer text. Most of these changes are breaking: every **BREAKING** entry links
+to its section in [MIGRATION.md](MIGRATION.md), which also lists the behaviour changes that compile
+without a type error.
 
 ### Security
 
@@ -54,8 +65,9 @@ A `vX.Y.Z` tag runs `publish-npm.yml` (publishing `packages/nostr`, `packages/no
   input echoes. The oxlint `qntx/json-parse` rule enforces it.
 - (TS) `subscribePrivateMessages` and `onEventSeen` consumers only see verified EVENTs matching
   their REQ filters; DM receipt buffers and fan-in/outbox dedupe sets are bounded.
-- (TS) Relay ingest accepts only an exact `true` verifier result. Other values and throws disable
-  the backend and emit `verifiererror`; NWC and NIP-59 checks use the same rule.
+- (TS) Relay ingest accepts an EVENT only when the verifier returns exactly `true`; `false` drops it
+  as invalid, and any other value or a throw disables verification for that relay (every later
+  EVENT is dropped) and emits `verifiererror`. NWC and NIP-59 checks also accept only `true`.
 - (TS) Event verifier caches are owned by each verifier instance, cannot be poisoned across
   backends, and signing no longer pre-marks output as verified.
 - (TS) `NwcClient` and `Nip46Signer` do not publish after abort/close, cancellation settles the
@@ -75,13 +87,11 @@ A `vX.Y.Z` tag runs `publish-npm.yml` (publishing `packages/nostr`, `packages/no
   wiping support.
 - (nk-core) NIP-47 invoice metadata is a validated/canonicalized `Metadata` type, preventing a raw
   metadata string from injecting duplicate request keys into a last-duplicate-wins parser.
-- (nk-core) `parse_content` and TS `parseContent` are linear-time; adversarial URL runs no longer
-  cost quadratic time.
+- (both) TS `parseContent` and nk-core `parse_content` are linear-time; adversarial URL runs no
+  longer cost quadratic time.
 - (nk) Relay pools cap routed relays at 256, evict idle entries, fail a full busy pool with
   `PoolFull`, and yield between inbound frames so one burst cannot monopolize a current-thread
   runtime.
-- (nk) Sync and gossip ingestion cannot be steered at private/local networks by default; nk
-  `GossipOptions` and `RemoteSignerOptions` expose explicit opt-ins.
 - (both) Error messages no longer embed input or peer-controlled text. Rust JSON and codec errors
   use fixed categories/positions, TS parsing and codec errors use fixed messages without input
   causes, and relay URLs are displayed without userinfo.
@@ -98,6 +108,10 @@ A `vX.Y.Z` tag runs `publish-npm.yml` (publishing `packages/nostr`, `packages/no
   `Nip46SignerOptions.onError`, `Nip44DecryptOptions`, `CONVERSATION_KEY_CACHE_SIZE`,
   `SYNC_MAX_NEED_PER_RELAY`, `MAX_PENDING_DELETIONS`, `MAX_TOMBSTONES`, `MAX_FILTER_PLANS`,
   `GossipOptions`, and `CreateLoadersOptions` exports.
+- (TS) `parseJson`, `MAX_PEER_MESSAGE_CHARS`, `Nip05QueryOptions`, `StorageError.code`,
+  `ClientOptions.allowPrivateHosts`/`maxFetchEvents`, `now` clock options on `MemoryIndexOptions`,
+  `IndexedDbEventStoreOptions` and `ReactiveEventStoreOptions`, and an options argument to
+  `SqliteEventStore.open`.
 - (TS) The root facade now also exports `MemoryIndex`, `MemoryIndexOptions`,
   `MemoryEventStoreOptions`, `SqliteEventStoreOptions`, and `StorageErrorCode` from the storage
   surface.
@@ -105,16 +119,24 @@ A `vX.Y.Z` tag runs `publish-npm.yml` (publishing `packages/nostr`, `packages/no
   `MAX_SERVER_TEXT_CHARS`, `timeoutMs` HTTP options, Blossom `maxBytes`, `authlimit` on
   `Relay`/`Pool`, `MAX_AUTH_SIGNATURES_PER_CONNECTION`, and `STABLE_CONNECTION_MS`.
 - (TS) Testing additions: `createFakeNip46Signer` options `secret`, `authUrlRepeat`,
-  `silentMethods`; `FakeRelayOptions.unscopedNegentropy`; `AUTH_CREATED_AT_WINDOW_SECONDS`.
-- (nk-core) `Tags::from_json`, `JsonErrorKind`, strict JSON position accessors, NIP-47
-  `Metadata`, constant-time URI secret comparison, and documented shared limit constants.
+  `silentMethods`; `FakeRelayOptions.unscopedNegentropy`.
+- (nk-core) `Tags::from_json`, `JsonErrorKind`, `JsonError::{kind, line, column}`, NIP-47
+  `Metadata` and `nip47::Error::Metadata`, `BunkerUri`/`NostrConnectUri` `to_uri` and
+  constant-time `secret_matches`, redacting `Debug` for NIP-46/NIP-47 URIs and requests, and
+  `limits::MAX_PEER_MESSAGE_CHARS`.
 - (nk-store) `MAX_PENDING_DELETIONS`, `MAX_TOMBSTONES`, `MAX_FILTER_PLANS`,
-  `Error::FilterTooComplex`, `Error::UnsupportedSchema`, `PutOutcome::Expired`, and store clock
-  constructors.
-- (nk) `MAX_ROUTED_RELAYS_PER_OPERATION`, `Routing::skipped`, `PublishRouting`,
-  `relay::Error::Skipped`, `relay::Error::TooManyEvents`, `relay::Error::PoolFull`,
-  `http::Error::PrivateHost`, `http::Error::InvalidDescriptorUrl`, `GossipOptions`/
-  `RemoteSignerOptions` admission switches, `SyncReport::expired`, and `SyncReport::deferred`.
+  `Error::FilterTooComplex`, `Error::UnsupportedSchema`, `PutOutcome::Expired`, and
+  `MemoryStore::with_clock`/`SqliteStore::with_clock`.
+- (nk) `pool::PoolOptions` (`relay`, `idle_timeout`), `RelayPool::add`, `DEFAULT_IDLE_TIMEOUT`,
+  `MAX_ROUTED_RELAYS`, `gossip::AdmittedUrl`, `PublishRouting`, `Routing::skipped`,
+  `MAX_HINTS_PER_EVENT`, `MAX_ROUTED_RELAYS_PER_OPERATION`, `RelayOptions::max_fetch_events`,
+  `DEFAULT_MAX_FETCH_EVENTS`, `AUTH_SIGNATURE_BUDGET`, `STABLE_CONNECTION`, `FRAME_SIZE_LIMIT`,
+  `relay::Error::{Skipped, TooManyEvents, PoolFull}`, `http::Error::{PrivateHost,
+  InvalidDescriptorUrl}`, `HttpOptions::allow_private_hosts`, `MAX_DOCUMENT_SIZE`,
+  `MAX_BLOB_SIZE`, `GossipOptions`/`RemoteSignerOptions` admission switches,
+  `SyncReport::{expired, deferred}`, and `MAX_SYNC_DOWNLOAD`.
+- (nk) `MockRelay` test controls under `test-util`: `send_raw_batch`, `ignore_auth`,
+  `close_on_connect`, `accepted`, and `wait_for_accepted`.
 - (both) `eventExpiration`/`Event::expiration` implement the shared NIP-40 accessor semantics.
 
 ### Changed
@@ -140,17 +162,19 @@ A `vX.Y.Z` tag runs `publish-npm.yml` (publishing `packages/nostr`, `packages/no
   `dialer: RelayDialer`; `Nip46Transport` takes admitted relays and exposes an `admit` operation
   ([migration](MIGRATION.md#loader-context-dialer))
 - **BREAKING (both):** TS `SyncSummary` gains required `expired` and `deferred` fields, nk
-  `SyncReport` gains `expired`, TS `PutResult` gains `"expired"`, and nk-store `PutOutcome` gains
-  `Expired`; stores expose injected clocks for deterministic expiration
+  `SyncReport` gains `expired` and `deferred`, TS `PutResult` gains `"expired"`, and nk-store
+  `PutOutcome` gains `Expired`; stores expose injected clocks for deterministic expiration, so
+  nk-store `MemoryStore`/`SqliteStore` and nk `MockRelay` are no longer `UnwindSafe`/`RefUnwindSafe`
   ([migration](MIGRATION.md#expiration-outcomes))
 - **BREAKING (TS):** `MemoryIndexOptions.maxTombstones` and
   `ReactiveEventStoreOptions.maxTombstones` are removed, over-complex store filters fail with the
-  typed `filter-too-complex` error, and the store conformance harness callback receives
-  `{ now }` ([migration](MIGRATION.md#store-policy-and-test-harness))
+  typed `filter-too-complex` error, and store conformance cases receive an `open({ now })`
+  callback instead of an open store ([migration](MIGRATION.md#store-policy-and-test-harness))
 - **BREAKING (both):** input and peer-controlled text moved out of error messages: TS HTTP
-  failures use `HttpError.code`, nk `relay::Error::Refused` and `nip46::Error::Remote` are struct
-  variants, nk-core `JsonError` is a kind/position struct, and input-carrying codec error fields
-  are removed ([migration](MIGRATION.md#error-variants-stop-echoing-inputs))
+  failures use `HttpError.code` and `HttpError.status` (`BlossomError.status` is removed), nk
+  `relay::Error::Refused` and `nip46::Error::Remote` are struct variants, nk-core `JsonError` is a
+  kind/position struct, and input-carrying codec error fields are removed
+  ([migration](MIGRATION.md#error-variants-stop-echoing-inputs))
 - **BREAKING (TS):** aborted or closed `NwcClient` requests reject with `NwcCancelledError`
   (`"not-sent"` or `"outcome-unknown"`) instead of the bare abort reason or `NwcError`
   ([migration](MIGRATION.md#nwc-cancellation-shape))
@@ -159,8 +183,9 @@ A `vX.Y.Z` tag runs `publish-npm.yml` (publishing `packages/nostr`, `packages/no
 - **BREAKING (TS):** `PoolOptions.maxRelays` now defaults to `DEFAULT_MAX_RELAYS` (64) instead of
   being uncapped; the soft cap closes only idle non-pinned relays
   ([migration](MIGRATION.md#typescript-pool-relay-cap))
-- **BREAKING (nk):** `RelayPool::new` takes `PoolOptions` and `ClientOptions::relay` is renamed
-  `ClientOptions::pool`; routed relays are capped and idle-evicted by pool policy
+- **BREAKING (nk):** `RelayPool::new` takes `PoolOptions`, and `ClientOptions::relay` is replaced
+  by `ClientOptions::pool: PoolOptions`, whose `relay` field holds the former `RelayOptions`;
+  routed relays are capped and idle-evicted by pool policy
   ([migration](MIGRATION.md#rust-relay-pool-options))
 - **BREAKING (both):** HTTP adapter and error contracts changed. TS NIP-05/NIP-11/Blossom
   failures are `HttpError`, `ManualFetch` responses no longer use `json()` and must expose a
@@ -191,22 +216,20 @@ A `vX.Y.Z` tag runs `publish-npm.yml` (publishing `packages/nostr`, `packages/no
 - **BREAKING (both):** SQLite and IndexedDB cache schemas are versioned: newer schemas are refused
   with `unsupported-schema`/`Error::UnsupportedSchema`, while older cache databases are dropped
   and recreated empty ([migration](MIGRATION.md#schema-versions))
-- **BREAKING (nk):** `FetchEnd::Limit` is terminal, zero-bound fetches complete without a REQ, and
-  fetch dedupe is bounded by `RelayOptions::max_fetch_events` with `TooManyEvents` on overflow
+- **BREAKING (nk):** `FetchEnd` gains the terminal `Limit` variant: a fetch ends with `CLOSE` once
+  the filters' limit bound is reached, zero-bound fetches complete without a REQ, and fetch dedupe
+  is bounded by `RelayOptions::max_fetch_events` with `TooManyEvents` on overflow
   ([migration](MIGRATION.md#rust-fetch-stream-limit))
 - (nk) `GossipOptions::allow_private_hosts` and `RemoteSignerOptions::{allow_insecure,
   allow_private_hosts}` default to `false` and control relays learned from untrusted data.
-- (nk) `SyncReport::deferred` counts ids deferred by the per-run cap; downloads outside the
-  requested chunk or sync filter are discarded.
 - (nk) docs.rs builds all features with feature badges; `test-util` remains documented as a
   supported integration-test API.
 - (both) CI now runs the cargo-fuzz matrix in-repo, pins reusable qntx workflows by commit SHA,
-  verifies release tags before publishing, and checks the bare-metal nk-core dependency boundary.
+  runs the full Bun and Rust CI suites on a release tag before any publish job, and checks the
+  bare-metal nk-core dependency boundary.
 
 ### Fixed
 
-- (nk) Relay drivers publish their busy state before answering `subscribe`, so an idle sweep cannot
-  evict a relay whose subscription was accepted but whose caller had not resumed.
 - (TS) `onAbort` observes an already-aborted signal asynchronously and its disposer cancels the
   pending callback; NIP-77 reconciliation no longer waits for timeout when aborted between rounds.
 - (TS) The NIP-77 responder truncates an oversized IdList like the reference implementation instead
@@ -846,7 +869,8 @@ host and port needs one entry.
 - An extra live REQ while disconnected no longer resets reconnect backoff.
 - `subscribePrivateMessages` close/abort skips later persist and `onevent`; junk wraps are not stored.
 
-[Unreleased]: https://github.com/qntx/nostr/compare/v0.18.0...HEAD
+[Unreleased]: https://github.com/qntx/nostr/compare/v0.19.0...HEAD
+[0.19.0]: https://github.com/qntx/nostr/compare/v0.18.0...v0.19.0
 [0.18.0]: https://github.com/qntx/nostr/compare/v0.17.0...v0.18.0
 [0.17.0]: https://github.com/qntx/nostr/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/qntx/nostr/compare/v0.15.4...v0.16.0
