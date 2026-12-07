@@ -25,6 +25,11 @@ import { FakeRelayCore } from "../src/testing/relay-core.ts";
 import type { FakeRelaySession } from "../src/testing/relay-core.ts";
 import { turn, waitUntil } from "./helpers/wait.ts";
 
+// Fake timers are per-test; never leak them into the next test.
+afterEach(() => {
+  vi.useRealTimers();
+});
+
 const SK = "d217c1ff2f8a65c3e3a1740db3b9f58b8c848bb45e26d00ed4714e4a0f4ceecf";
 
 const containsAll = (list: ReadonlyArray<string>, items: ReadonlyArray<string>): boolean =>
@@ -119,6 +124,7 @@ describe("FakeRelay NIP-01 + faults", () => {
   });
 
   test("COUNT returns the stored match count", async () => {
+    vi.useFakeTimers();
     const keys = Keys.fromSecretKey(SK);
     net.relay("wss://count.example").seed([note("a", 1), note("b", 2), note("c", 3)]);
     const relay = await Relay.connect("wss://count.example", {
@@ -132,6 +138,7 @@ describe("FakeRelay NIP-01 + faults", () => {
   });
 
   test("search matches content case-insensitively", async () => {
+    vi.useFakeTimers();
     net
       .relay("wss://search.example")
       .seed([note("Hello Nostr", 1), note("goodbye", 2), note("heLLO world", 3)]);
@@ -352,6 +359,7 @@ describe("FakeRelay NIP-40 expiry", () => {
   });
 
   test("refused expired events stay out of fetch, COUNT, and negentropy", async () => {
+    vi.useFakeTimers();
     const net = createFakeRelayNetwork();
     try {
       net.relay("wss://expiry-wire.example");
@@ -538,6 +546,7 @@ describe("serveFakeRelay over real ws", () => {
       expect(results.every((r) => r.status === "ok")).toBe(true);
       const fetched = await client.fetchEvents(
         { kinds: [1], authors: [keys.publicKey] },
+        // real-time: real WebSocket server over a loopback socket — the budget only bounds a hang
         { timeoutMs: 3000 },
       );
       expect(fetched.some((e) => e.content === "real ws hello")).toBe(true);
@@ -550,6 +559,7 @@ describe("serveFakeRelay over real ws", () => {
 
 describe("createFakeNip46Signer", () => {
   test("signs events remotely through the fake relay", async () => {
+    vi.useFakeTimers();
     const net = createFakeRelayNetwork();
     try {
       const clientKeys = Keys.generate();
@@ -607,6 +617,7 @@ describe("issue #125", () => {
   });
 
   test("#3 fake relay applies per-filter limits and search, and COUNT matches only search hits", async () => {
+    vi.useFakeTimers();
     const keys = Keys.fromSecretKey(SK);
     const notes = [1, 2, 3, 4, 5].map((t) =>
       EventBuilder.textNote(`n${t}`).createdAt(t).signWithKeys(keys),

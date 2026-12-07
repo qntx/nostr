@@ -71,6 +71,7 @@ const nullsEncoder = (res: Nip46Response): string =>
   });
 
 beforeEach(() => {
+  vi.useFakeTimers();
   net = createFakeRelayNetwork();
 });
 
@@ -533,35 +534,37 @@ describe("Nip46Signer", () => {
   test("connect closes signer when connectRemote fails", async () => {
     let poolClosed = false;
     let subClosed = false;
-    await expect(
-      Nip46Signer.connect(
-        {
-          pubkey: getPublicKey(BUNKER_SK),
-          relays: ["wss://bunker.example"],
-          secret: "tok",
-        },
-        {
-          clientSigner: clientSigner(),
-          createPool: () => ({
-            admit: (urls) =>
-              configuredRelayUrls([...urls].filter((u): u is string => typeof u === "string")),
-            subscribe: () => ({
-              close: () => {
-                subClosed = true;
-              },
-            }),
-            publish: async () => {
-              await Promise.resolve();
-              return [{ status: "ok", message: "" }];
-            },
+    const connectP = Nip46Signer.connect(
+      {
+        pubkey: getPublicKey(BUNKER_SK),
+        relays: ["wss://bunker.example"],
+        secret: "tok",
+      },
+      {
+        clientSigner: clientSigner(),
+        createPool: () => ({
+          admit: (urls) =>
+            configuredRelayUrls([...urls].filter((u): u is string => typeof u === "string")),
+          subscribe: () => ({
             close: () => {
-              poolClosed = true;
+              subClosed = true;
             },
           }),
-          timeoutMs: 50,
-        },
-      ),
-    ).rejects.toThrow(/timed out/);
+          publish: async () => {
+            await Promise.resolve();
+            return [{ status: "ok", message: "" }];
+          },
+          close: () => {
+            poolClosed = true;
+          },
+        }),
+        timeoutMs: 50,
+      },
+    );
+    const rejection = captureError(connectP);
+    await vi.advanceTimersByTimeAsync(50);
+    const timedOut = await rejection;
+    expect(timedOut).toMatchObject({ message: expect.stringMatching(/timed out/) });
     expect(subClosed).toBe(true);
     expect(poolClosed).toBe(true);
   });
@@ -1219,13 +1222,15 @@ describe("request lifecycle hardening (F4-sibling, F9)", () => {
     });
     try {
       // bunker never answers: handshake times out with no signer built
-      await expect(
-        Nip46Signer.fromNostrConnectURI(uri, {
-          clientSigner: clientSigner(),
-          createPool: () => sharedPool,
-          handshakeTimeoutMs: 60,
-        }),
-      ).rejects.toThrow(/timed out/);
+      const handshakeP = Nip46Signer.fromNostrConnectURI(uri, {
+        clientSigner: clientSigner(),
+        createPool: () => sharedPool,
+        handshakeTimeoutMs: 60,
+      });
+      const rejection = captureError(handshakeP);
+      await vi.advanceTimersByTimeAsync(60);
+      const timedOut = await rejection;
+      expect(timedOut).toMatchObject({ message: expect.stringMatching(/timed out/) });
       await turn();
       // no live subscriptions remain on the fake relay: REQ count stays zero after close
       const msgs = net
@@ -1327,6 +1332,7 @@ describe("F9 nostrconnect handshake ownership", () => {
       });
       const rejection = captureError(handshake);
       await pumpHandshake(remote);
+      await vi.advanceTimersByTimeAsync(150);
       const error = await rejection;
       expect(error).toMatchObject({ name: "Nip46Error" });
       await waitUntil(() => liveSubscriptions("wss://nc.example") === 0);

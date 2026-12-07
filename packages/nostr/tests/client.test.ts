@@ -163,6 +163,7 @@ afterEach(() => {
 
 describe("Client", () => {
   test("builder publish + fetchEvents end to end on mock relays", async () => {
+    vi.useFakeTimers();
     const client = new Client({
       signer: new KeysSigner(SK),
       relays: ["wss://a.example", "wss://b.example"],
@@ -215,6 +216,7 @@ describe("Client", () => {
   });
 
   test("fetchEach reports per-relay ends and ingests events with seenOn", async () => {
+    vi.useFakeTimers();
     const client = new Client({
       relays: ["wss://a.example", "wss://b.example"],
       websocketImplementation: MockWebSocketCtor,
@@ -259,6 +261,7 @@ describe("Client", () => {
   });
 
   test("fetchEach skips observe when asked", async () => {
+    vi.useFakeTimers();
     const client = new Client({
       relays: ["wss://quiet.example"],
       websocketImplementation: MockWebSocketCtor,
@@ -419,6 +422,7 @@ describe("Client", () => {
 
     const shutdownP = client.shutdown();
     // The relay keeps emitting while shutdown drains; the drain must not wait on it.
+    // real-time: drain loop yields macrotasks like IndexedDB/SQLite; the pump must race it for real
     const emitter = setInterval(() => {
       ws.receive(JSON.stringify(["EVENT", req, next()]));
     }, 1);
@@ -504,6 +508,7 @@ describe("Client", () => {
   });
 
   test("gossip fetchEvents leftover authors read notes from default relays", async () => {
+    vi.useFakeTimers();
     const a = Keys.fromSecretKey(SK);
     const b = Keys.fromSecretKey(SK2);
     const client = new Client({
@@ -541,6 +546,7 @@ describe("Client", () => {
   });
 
   test("gossip fetchEvents leftover skips a failed outbox relay", async () => {
+    vi.useFakeTimers();
     MockWebSocket.autoConnect = false;
     const a = Keys.fromSecretKey(SK);
     const b = Keys.fromSecretKey(SK2);
@@ -569,6 +575,7 @@ describe("Client", () => {
     def.receive(JSON.stringify(["EVENT", lastReqId(def), noteB]));
     def.receive(JSON.stringify(["EOSE", lastReqId(def)]));
 
+    await vi.advanceTimersByTimeAsync(40);
     const notes = await fetchP;
     expect(notes.map((n) => n.id)).toStrictEqual([noteB.id]);
     expect(findWs("out-a.example")!.readyState).not.toBe(MockWebSocket.OPEN);
@@ -631,6 +638,7 @@ describe("Client", () => {
   });
 
   test("gossip fetchEvents all-routed authors skip empty Client.relays", async () => {
+    vi.useFakeTimers();
     const a = Keys.fromSecretKey(SK);
     const client = new Client({
       websocketImplementation: MockWebSocketCtor,
@@ -1370,6 +1378,7 @@ describe("issue #130", () => {
   });
 
   test("throwing storageerror listener is reported and storage errors still surface", async () => {
+    vi.useFakeTimers();
     const { reported, restore } = stubReportError();
     const boom = new Error("callback boom");
     try {

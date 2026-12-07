@@ -723,6 +723,7 @@ async fn reconnect_backoff_grows_when_relay_closes_at_once() {
             );
             tokio::task::yield_now().await;
         }
+        // real-time: deliberate 100ms virtual step — the clock is paused mid-test, after the handshake
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     assert!(

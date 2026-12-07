@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vite-plus/test";
 
 import {
   Client,
@@ -118,6 +118,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   MockWebSocket.reset();
   unstubGlobalWebSocket();
 });
@@ -153,6 +154,7 @@ describe("Client storage + observe", () => {
   });
 
   test("fetchEvents observes into storage and localFirst merges", async () => {
+    vi.useFakeTimers();
     const store = new MemoryEventStore();
     const keys = Keys.fromSecretKey(SK);
     const note = EventBuilder.textNote("from net").createdAt(5).signWithKeys(keys);
@@ -200,6 +202,7 @@ describe("Client storage + observe", () => {
   });
 
   test("fetchEvents localFirst query throw reports onstorageerror and still returns network events", async () => {
+    vi.useFakeTimers();
     const keys = Keys.fromSecretKey(SK);
     const note = EventBuilder.textNote("from net").createdAt(5).signWithKeys(keys);
     const inner = new MemoryEventStore();

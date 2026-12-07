@@ -79,6 +79,7 @@ async function setup(
     connection: { walletPubkey: connection.walletPubkey, relays: connection.relays },
     signer,
     pool: clientPool,
+    // real-time: shared setup helper — virtual under the fake-clock tests, a hang guard otherwise
     timeoutMs: 1500,
   });
   closers.push(() => {
@@ -441,6 +442,7 @@ describe("NwcClient methods and errors", () => {
   });
 
   test("hand-encoded nip04 request to a nip44-only wallet returns UNSUPPORTED_ENCRYPTION", async () => {
+    vi.useFakeTimers();
     const { wallet, signer, pool: clientPool } = await setup({ encryptions: ["nip44_v2"] });
     const sent = await encodeRequest(
       signer,
@@ -567,6 +569,7 @@ describe("NwcClient transport behavior", () => {
   });
 
   test("abort during signing publishes nothing (not-sent), close during encrypt rejects", async () => {
+    vi.useFakeTimers();
     // gated signer: encryption and signEvent block on gates the test controls
     const wallet = createFakeNwcWallet({
       balance: 100_000,
@@ -655,10 +658,14 @@ describe("NwcClient transport behavior", () => {
   });
 
   test("instant replies survive relay latency (REQ reaches the relay before EVENT)", async () => {
+    vi.useFakeTimers();
     const url = "wss://nwc-latency.test";
-    net.relay(url, { latencyMs: 20 });
     const { client } = await setup({}, [url]);
-    const latencyBalance = await client.getBalance();
+    // Latency is set only after the handshake so setup does not depend on it.
+    net.relay(url, { latencyMs: 20 });
+    const balanceP = client.getBalance();
+    await vi.advanceTimersByTimeAsync(100);
+    const latencyBalance = await balanceP;
     expect(latencyBalance.balance).toBe(100_000);
     const messages = clientMessages(url);
     const reqIndex = messages.findIndex(
@@ -709,6 +716,7 @@ describe("NwcClient transport behavior", () => {
   });
 
   test("close rejects in-flight requests with NwcError and messages never leak the secret", async () => {
+    vi.useFakeTimers();
     const { wallet, client, secretHex } = await setup();
     wallet.setSilent(true);
     const pending = client.getBalance({ timeoutMs: 2000 });
@@ -791,6 +799,7 @@ describe("NIP-04 wallets and notifications", () => {
 
 describe("forged and replayed responses", () => {
   test("wrong author, replay, wrong recipient, tampered content, and wrong kind are ignored", async () => {
+    vi.useFakeTimers();
     const walletSk = "07".padStart(64, "0");
     const walletKeys = Keys.fromSecretKey(walletSk);
     const walletSigner = new KeysSigner(Keys.fromSecretKey(walletSk));
@@ -808,7 +817,9 @@ describe("forged and replayed responses", () => {
             ((msg[2] as { kinds?: number[] }).kinds ?? []).includes(23195),
         ),
       );
-      const first = await client.getBalance();
+      const firstP = client.getBalance();
+      await vi.advanceTimersByTimeAsync(150);
+      const first = await firstP;
       expect(first.balance).toBe(100_000);
       await waitUntil(() => captured.length === 1);
       capture.close();
@@ -894,6 +905,7 @@ describe("forged and replayed responses", () => {
       net.relay(URL1).deliver(tampered);
       net.relay(URL1).deliver(wrongKind);
       attacker.dispose();
+      await vi.advanceTimersByTimeAsync(150);
       await expect(pending).resolves.toMatchObject({ balance: 100_700 });
     } finally {
       walletSigner.dispose();
@@ -902,6 +914,7 @@ describe("forged and replayed responses", () => {
   }, 5000);
 
   test("a silent wallet plus only forged responses times out", async () => {
+    vi.useFakeTimers();
     const walletSk = "08".padStart(64, "0");
     const walletKeys = Keys.fromSecretKey(walletSk);
     const walletSigner = new KeysSigner(Keys.fromSecretKey(walletSk));
@@ -943,7 +956,10 @@ describe("forged and replayed responses", () => {
         walletKeys,
       );
       net.relay(URL1).deliver(wrongP);
-      await expect(pending).rejects.toBeInstanceOf(NwcTimeoutError);
+      const rejection = pending.catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(300);
+      const timeoutError = await rejection;
+      expect(timeoutError).toBeInstanceOf(NwcTimeoutError);
     } finally {
       walletSigner.dispose();
       walletKeys.secretKey.zeroize();
@@ -1026,6 +1042,7 @@ describe("F4 request-lifecycle matrix", () => {
       connection: { walletPubkey: walletKeys.publicKey, relays: ["wss://x.test"] },
       signer,
       pool: transport,
+      // real-time: harness default — the tests drive virtual time past it deliberately
       timeoutMs: 30_000,
     });
     return {

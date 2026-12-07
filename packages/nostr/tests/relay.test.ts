@@ -366,6 +366,7 @@ describe("Relay", () => {
   });
 
   test("peer OK, CLOSED, and NOTICE messages are capped at scalar boundaries", async () => {
+    vi.useFakeTimers();
     const relay = await Relay.connect("wss://peer-cap.example.com");
     const keys = Keys.fromSecretKey(SK);
     const note = EventBuilder.textNote("cap").createdAt(2).signWithKeys(keys);
@@ -528,6 +529,7 @@ describe("Relay", () => {
   });
 
   test("authSigner throw resolves publish as { ok: false }", async () => {
+    vi.useFakeTimers();
     const boom = new Error("sign failed");
     const keys = Keys.fromSecretKey(SK);
     const relay = await Relay.connect("wss://pub-auth-throw.example", {
@@ -1026,6 +1028,7 @@ describe("Relay", () => {
   });
 
   test("fetch collects until eose", async () => {
+    vi.useFakeTimers();
     const relay = await Relay.connect("wss://relay.example.com");
     const keys = Keys.fromSecretKey(SK);
     const a = EventBuilder.textNote("a").createdAt(1).signWithKeys(keys);
@@ -1047,6 +1050,7 @@ describe("Relay", () => {
   });
 
   test("fetch rejects beyond the distinct event cap and closes the REQ", async () => {
+    vi.useFakeTimers();
     const relay = await Relay.connect("wss://fetch-cap.example", { maxFetchEvents: 1 });
     const keys = Keys.fromSecretKey(SK);
     const a = EventBuilder.textNote("a").createdAt(1).signWithKeys(keys);
@@ -1074,6 +1078,7 @@ describe("Relay", () => {
   });
 
   test("fetch resolves at exactly the distinct event cap", async () => {
+    vi.useFakeTimers();
     const relay = await Relay.connect("wss://fetch-cap-exact.example", { maxFetchEvents: 2 });
     const keys = Keys.fromSecretKey(SK);
     const a = EventBuilder.textNote("a").createdAt(1).signWithKeys(keys);
@@ -1093,6 +1098,7 @@ describe("Relay", () => {
   });
 
   test("fetch returns partial events with a closed end on relay CLOSED", async () => {
+    vi.useFakeTimers();
     const relay = await Relay.connect("wss://fetch-closed.example");
     const keys = Keys.fromSecretKey(SK);
     const note = EventBuilder.textNote("kept").createdAt(1).signWithKeys(keys);
@@ -1111,6 +1117,7 @@ describe("Relay", () => {
   });
 
   test("fetch returns partial events with a timeout end at the deadline", async () => {
+    vi.useFakeTimers();
     const relay = await Relay.connect("wss://fetch-timeout.example");
     const keys = Keys.fromSecretKey(SK);
     const note = EventBuilder.textNote("early").createdAt(1).signWithKeys(keys);
@@ -1121,6 +1128,7 @@ describe("Relay", () => {
     const req = ws.sent.map((s) => JSON.parse(s)).find((m) => m[0] === "REQ") as [string, string];
     ws.receive(JSON.stringify(["EVENT", req[1], note]));
 
+    await vi.advanceTimersByTimeAsync(40);
     const result = await fetchP;
     expect(result.end).toStrictEqual({ type: "timeout" });
     expect(result.events.map((e) => e.id)).toStrictEqual([note.id]);
@@ -1152,6 +1160,7 @@ describe("Relay", () => {
   });
 
   test("fetch settles when subscribe fires onEose synchronously", async () => {
+    vi.useFakeTimers();
     let closed = false;
     let closeReason: string | undefined;
     const fakeSub: RelaySubscription = {
@@ -1503,6 +1512,7 @@ describe("Relay", () => {
   });
 
   test("subscribe throws on an explicit id used by an in-flight COUNT", async () => {
+    vi.useFakeTimers();
     const relay = await Relay.connect("wss://sub-dup-count.example", {
       websocketImplementation: MockWebSocketCtor,
     });
@@ -1544,6 +1554,7 @@ describe("Relay", () => {
   });
 
   test("negReconcile sends NEG-OPEN with a 64-char custom id", async () => {
+    vi.useFakeTimers();
     const relay = await Relay.connect("wss://neg-id-ok.example", {
       websocketImplementation: MockWebSocketCtor,
     });
@@ -1563,6 +1574,7 @@ describe("Relay", () => {
   });
 
   test("negReconcile overlapping custom id fails previous; first finally does not NEG-CLOSE the second", async () => {
+    vi.useFakeTimers();
     const relay = await Relay.connect("wss://neg-id-reuse.example", {
       websocketImplementation: MockWebSocketCtor,
     });
@@ -1588,6 +1600,7 @@ describe("Relay", () => {
   });
 
   test("negReconcile overlapping custom id: NEG-ERR after replace fails only the new session", async () => {
+    vi.useFakeTimers();
     const relay = await Relay.connect("wss://neg-id-reuse-err.example", {
       websocketImplementation: MockWebSocketCtor,
     });
@@ -1617,6 +1630,7 @@ describe("Relay", () => {
   });
 
   test("negReconcile invalid custom id does not replace or NEG-CLOSE a live session", async () => {
+    vi.useFakeTimers();
     const relay = await Relay.connect("wss://neg-id-invalid-reuse.example", {
       websocketImplementation: MockWebSocketCtor,
     });
@@ -1648,6 +1662,7 @@ describe("Relay", () => {
 
 describe("Pool", () => {
   test("fetch dedupes across relays", async () => {
+    vi.useFakeTimers();
     const pool = new Pool({ websocketImplementation: MockWebSocketCtor });
     const keys = Keys.fromSecretKey(SK);
     const note = EventBuilder.textNote("shared").createdAt(1).signWithKeys(keys);
@@ -1673,6 +1688,7 @@ describe("Pool", () => {
   });
 
   test("fetchEach reports per-relay eose, closed and failed ends", async () => {
+    vi.useFakeTimers();
     const pool = new Pool({ websocketImplementation: MockWebSocketCtor });
     const keys = Keys.fromSecretKey(SK);
     const note = EventBuilder.textNote("per-relay").createdAt(1).signWithKeys(keys);
@@ -1714,6 +1730,7 @@ describe("Pool", () => {
   });
 
   test("fetchEach reports a timeout end with the partial events", async () => {
+    vi.useFakeTimers();
     const pool = new Pool({ websocketImplementation: MockWebSocketCtor });
     const keys = Keys.fromSecretKey(SK);
     const note = EventBuilder.textNote("partial").createdAt(1).signWithKeys(keys);
@@ -1725,6 +1742,7 @@ describe("Pool", () => {
     const ws = socketFor("slow.example");
     ws.receive(JSON.stringify(["EVENT", reqId(ws), note]));
 
+    await vi.advanceTimersByTimeAsync(60);
     const results = await fetchP;
     expect(results).toHaveLength(1);
     expect(results[0]!.end).toStrictEqual({ type: "timeout" });
@@ -1733,6 +1751,7 @@ describe("Pool", () => {
   });
 
   test("fetchEach rejects the whole call on abort", async () => {
+    vi.useFakeTimers();
     const pool = new Pool({ websocketImplementation: MockWebSocketCtor });
     const ac = new AbortController();
     const reason = new Error("user aborted");
@@ -2538,6 +2557,7 @@ describe("Relay generation / close", () => {
   });
 
   test("stale connect timeout after close() does not kill the next socket", async () => {
+    vi.useFakeTimers();
     const realSetTimeout = globalThis.setTimeout;
     const held: Array<() => void> = [];
     globalThis.setTimeout = heldTimeout(80, held, realSetTimeout);
@@ -3270,6 +3290,7 @@ describe("live REQ coalescing", () => {
   });
 
   test("fetch while live same filters uses a separate REQ then CLOSE; live stays", async () => {
+    vi.useFakeTimers();
     const relay = await Relay.connect("wss://coal-fetch.example");
     const keys = Keys.fromSecretKey(SK);
     const liveNote = EventBuilder.textNote("live").createdAt(2).signWithKeys(keys);
@@ -3832,13 +3853,18 @@ describe("issue #130", () => {
       enableReconnect: false,
     });
     const note = EventBuilder.textNote("never acked").createdAt(2).signWithKeys(keys);
-    const err = await captureError(relay.publish(note, { timeoutMs: 40 }));
+    vi.useFakeTimers();
+    const publishP = relay.publish(note, { timeoutMs: 40 });
+    const errP = captureError(publishP);
+    await vi.advanceTimersByTimeAsync(40);
+    const err = await errP;
     expect(err).toBeInstanceOf(RelayTimeoutError);
     expect((err as Error).message).toMatch(/publish timed out/);
     relay.close();
   });
 
   test("Relay.fetch aborts mid-flight with signal.reason", async () => {
+    vi.useFakeTimers();
     const relay = await Relay.connect("wss://fetch-abort.example", {
       websocketImplementation: MockWebSocketCtor,
       enableReconnect: false,
@@ -3852,6 +3878,7 @@ describe("issue #130", () => {
   });
 
   test("Pool.fetch aborts mid-flight with signal.reason", async () => {
+    vi.useFakeTimers();
     const pool = new Pool({ websocketImplementation: MockWebSocketCtor });
     const ac = new AbortController();
     const reason = new Error("user aborted");
@@ -4177,6 +4204,7 @@ describe("duplicate publish and abort-listener cleanup", () => {
   });
 
   test("relay.fetch leaves no abort listeners after 5 EOSE-completed fetches", async () => {
+    vi.useFakeTimers();
     const relay = new Relay("wss://fetch.example", {
       websocketImplementation: net.websocketImplementation,
       enableReconnect: false,
@@ -4201,6 +4229,7 @@ describe("duplicate publish and abort-listener cleanup", () => {
   });
 
   test("pool.fetch leaves no abort listeners after 5 EOSE-completed fetches", async () => {
+    vi.useFakeTimers();
     const pool = new Pool({
       websocketImplementation: net.websocketImplementation,
       enableReconnect: false,
@@ -4224,6 +4253,7 @@ describe("duplicate publish and abort-listener cleanup", () => {
   });
 
   test("pool.fetchEach leaves no abort listeners after 5 EOSE-completed fetches", async () => {
+    vi.useFakeTimers();
     const pool = new Pool({
       websocketImplementation: net.websocketImplementation,
       enableReconnect: false,
@@ -4296,6 +4326,7 @@ describe("duplicate publish and abort-listener cleanup", () => {
   });
 
   test("relay.count leaves no abort listeners after 5 completed counts", async () => {
+    vi.useFakeTimers();
     const relay = new Relay("wss://count.example", {
       websocketImplementation: net.websocketImplementation,
       enableReconnect: false,
@@ -4430,6 +4461,7 @@ describe("relay message trailing elements", () => {
   });
 
   test("fetch end is a bare eose on a plain EOSE frame", async () => {
+    vi.useFakeTimers();
     const relay = await Relay.connect("wss://eose-plain.example", {
       websocketImplementation: MockWebSocketCtor,
     });
@@ -4443,6 +4475,7 @@ describe("relay message trailing elements", () => {
   });
 
   test("CLOSED params reach fetch, stream, and count", async () => {
+    vi.useFakeTimers();
     const relay = await Relay.connect("wss://closed-params.example", {
       websocketImplementation: MockWebSocketCtor,
     });
@@ -4553,6 +4586,7 @@ describe("relay message trailing elements", () => {
   });
 
   test("malformed relay frames fire invalidmessage and settle nothing", async () => {
+    vi.useFakeTimers();
     const relay = await Relay.connect("wss://bad-frames.example", {
       websocketImplementation: MockWebSocketCtor,
     });
@@ -4574,6 +4608,7 @@ describe("relay message trailing elements", () => {
   });
 
   test("Pool forwards invalidmessage with the normalized relay url", async () => {
+    vi.useFakeTimers();
     const pool = new Pool();
     const invalid: Array<{ url: string; raw: string; error: Error }> = [];
     pool.on("invalidmessage", (payload) => invalid.push(payload));

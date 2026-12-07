@@ -42,32 +42,30 @@ afterEach(() => {
 async function respondReplaceables(
   events: Array<{ kind: number; event: ReturnType<typeof EventBuilder.prototype.signWithKeys> }>,
 ) {
-  // after microtasks, answer each REQ with matching events
-  return new Promise<void>((resolve) => {
-    setTimeout(() => {
-      for (const ws of MockWebSocket.instances) {
-        for (const raw of ws.sent) {
-          const msg = JSON.parse(raw) as unknown[];
-          if (msg[0] !== "REQ") {
-            continue;
-          }
-          const subId = msg[1] as string;
-          const filter = msg[2] as { kinds?: number[]; authors?: string[] };
-          for (const { kind, event } of events) {
-            if (filter.kinds && !filter.kinds.includes(kind)) {
-              continue;
-            }
-            if (filter.authors && !filter.authors.includes(event.pubkey)) {
-              continue;
-            }
-            ws.receive(JSON.stringify(["EVENT", subId, event]));
-          }
-          ws.receive(JSON.stringify(["EOSE", subId]));
-        }
+  // Answer each REQ positively once it is on the wire — no time passes.
+  await waitUntil(() =>
+    MockWebSocket.instances.some((ws) => ws.sent.some((raw) => isReq(JSON.parse(raw)))),
+  );
+  for (const ws of MockWebSocket.instances) {
+    for (const raw of ws.sent) {
+      const msg = JSON.parse(raw) as unknown[];
+      if (msg[0] !== "REQ") {
+        continue;
       }
-      resolve();
-    }, 15);
-  });
+      const subId = msg[1] as string;
+      const filter = msg[2] as { kinds?: number[]; authors?: string[] };
+      for (const { kind, event } of events) {
+        if (filter.kinds && !filter.kinds.includes(kind)) {
+          continue;
+        }
+        if (filter.authors && !filter.authors.includes(event.pubkey)) {
+          continue;
+        }
+        ws.receive(JSON.stringify(["EVENT", subId, event]));
+      }
+      ws.receive(JSON.stringify(["EOSE", subId]));
+    }
+  }
 }
 
 function requireRemainder(routed: { remainder: Filter[] }): Filter {

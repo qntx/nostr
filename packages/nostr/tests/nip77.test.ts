@@ -452,6 +452,7 @@ describe("Relay.negReconcile + Client.sync", () => {
   let net: FakeRelayNetwork;
 
   beforeEach(() => {
+    vi.useFakeTimers();
     net = createFakeRelayNetwork();
   });
 
@@ -766,11 +767,13 @@ describe("Relay.negReconcile + Client.sync", () => {
         inflight -= 1;
       }
     };
-    const summary = await client.syncToRelay(
+    const syncP = client.syncToRelay(
       "wss://neg.example",
       { kinds: [1] },
       { direction: SyncDirection.Up, timeoutMs: 2000 },
     );
+    await vi.advanceTimersByTimeAsync(500);
+    const summary = await syncP;
     expect(maxInflight).toBeGreaterThan(1);
     expect(maxInflight).toBe(8);
     expect(new Set(summary.sent)).toStrictEqual(new Set(events.map((event) => event.id)));
@@ -1306,10 +1309,9 @@ describe("Relay.negReconcile + Client.sync", () => {
       enableReconnect: false,
     });
     await client.connect();
-    const summary = await client.sync(
-      { kinds: [1] },
-      { direction: SyncDirection.Down, timeoutMs: 150 },
-    );
+    const syncP = client.sync({ kinds: [1] }, { direction: SyncDirection.Down, timeoutMs: 150 });
+    await vi.advanceTimersByTimeAsync(150);
+    const summary = await syncP;
     expect(summary.remote).toStrictEqual([remote.id]);
     expect(summary.received).toStrictEqual([remote.id]);
     expect(summary.persistFailures).toStrictEqual({});
@@ -1358,6 +1360,7 @@ describe("Negentropy session timeout", () => {
   });
 
   test("Client.sync throws the first rejection in URL order when every relay rejects", async () => {
+    vi.useFakeTimers();
     const store = new MemoryEventStore();
     const client = new Client({
       storage: store,
@@ -1366,9 +1369,11 @@ describe("Negentropy session timeout", () => {
       enableReconnect: false,
     });
     await client.connect();
-    const syncErr = await captureError(
+    const errP = captureError(
       client.sync({ kinds: [1] }, { direction: SyncDirection.Down, timeoutMs: 80 }),
     );
+    await vi.advanceTimersByTimeAsync(80);
+    const syncErr = await errP;
     expect(syncErr).toBeInstanceOf(RelayTimeoutError);
     expect((syncErr as Error).message).toMatch(
       /negentropy timed out \(wss:\/\/silent-a\.example\/\)/,
@@ -1381,6 +1386,7 @@ describe("issue #125", () => {
   let net: FakeRelayNetwork;
 
   beforeEach(() => {
+    vi.useFakeTimers();
     net = createFakeRelayNetwork();
   });
 
@@ -1410,7 +1416,12 @@ describe("issue #125", () => {
 });
 
 describe("runWiredNegSession abort registration", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   test("a signal aborted between negentropy waits rejects the next wait", async () => {
+    vi.useFakeTimers();
     const shared = Array.from({ length: 40 }, (_, i) => markedFakeNote(i + 1, i + 1));
     const localOnly = Array.from({ length: 40 }, (_, i) => markedFakeNote(1000 + i, 100 + i));
     const remoteOnly = Array.from({ length: 40 }, (_, i) => markedFakeNote(2000 + i, 200 + i));

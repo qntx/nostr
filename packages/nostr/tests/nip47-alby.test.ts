@@ -38,6 +38,7 @@ function ourClient(uri: string, signer: KeysSigner, pool: Pool): NwcClient {
     connection: { walletPubkey: connection.walletPubkey, relays: connection.relays },
     signer,
     pool,
+    // real-time: the wallet service runs over a real loopback relay — hang-guard budget
     timeoutMs: 8000,
   });
 }

@@ -72,6 +72,7 @@ pub(crate) async fn wait_until(budget: Duration, mut cond: impl FnMut() -> bool,
     let deadline = std::time::Instant::now() + budget;
     while !cond() {
         assert!(std::time::Instant::now() < deadline, "{msg}");
+        // real-time: poll interval of the shared wait helper — the budget only bounds a hang
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
 }

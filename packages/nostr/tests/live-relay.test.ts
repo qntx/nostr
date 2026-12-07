@@ -47,6 +47,7 @@ describeLive("live relay", () => {
 
     const found = await client.fetchEvents(
       { kinds: [1], authors: [keys.publicKey], limit: 5 },
+      // real-time: NOSTR_LIVE_RELAY is a real network relay — hang-guard budget
       { timeoutMs: 8000 },
     );
     expect(found.some((e) => e.content === stamp)).toBe(true);

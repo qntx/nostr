@@ -260,6 +260,7 @@ async fn bunker_loop(relays: Vec<RelayUrl>, remote: Keys, user: Keys, cfg: Bunke
                     },
                 )
                 .await;
+                // real-time: bunker answer spacing — the margin the deadline tests measure
                 tokio::time::sleep(cfg.auth_delay).await;
             }
             if cfg.auth_then_silent {

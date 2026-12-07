@@ -42,6 +42,7 @@ async fn assert_returns_to_baseline(baseline: usize) {
             alive_tasks()
         );
         tokio::task::yield_now().await;
+        // real-time: wall-clock poll — under a paused clock a virtual sleep costs nothing
         tokio::time::sleep(Duration::from_millis(1)).await;
     }
 }

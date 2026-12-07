@@ -24,6 +24,11 @@ import { createFakeRelayNetwork } from "../src/testing/index.ts";
 import type { FakeRelayNetwork } from "../src/testing/index.ts";
 import { turn, waitUntil } from "./helpers/wait.ts";
 
+// Fake timers are per-test; never leak them into the next test.
+afterEach(() => {
+  vi.useRealTimers();
+});
+
 const ALICE_SK = "d217c1ff2f8a65c3e3a1740db3b9f58b8c848bb45e26d00ed4714e4a0f4ceecf";
 const BOB_SK = "0000000000000000000000000000000000000000000000000000000000000001";
 const MALLORY_SK = "0000000000000000000000000000000000000000000000000000000000000002";
@@ -299,6 +304,7 @@ describe("Client NIP-17", () => {
   });
 
   test("fetchPrivateMessages returns the rumor and drops junk and forgery", async () => {
+    vi.useFakeTimers();
     const aliceKeys = Keys.fromSecretKey(ALICE_SK);
     const bobKeys = Keys.fromSecretKey(BOB_SK);
     const malloryKeys = Keys.fromSecretKey(MALLORY_SK);
@@ -356,6 +362,7 @@ describe("Client NIP-17", () => {
   });
 
   test("fetchPrivateMessages batches unwrapGiftWraps in chunks of 50", async () => {
+    vi.useFakeTimers();
     const aliceKeys = Keys.fromSecretKey(ALICE_SK);
     const bobKeys = Keys.fromSecretKey(BOB_SK);
     seedLists(net, aliceKeys, bobKeys);
@@ -405,6 +412,7 @@ describe("Client NIP-17", () => {
   }, 20_000);
 
   test("fetchPrivateMessages rejects a batch unwrap that drops results", async () => {
+    vi.useFakeTimers();
     const aliceKeys = Keys.fromSecretKey(ALICE_SK);
     const bobKeys = Keys.fromSecretKey(BOB_SK);
     seedLists(net, aliceKeys, bobKeys);
@@ -446,6 +454,7 @@ describe("Client NIP-17", () => {
   });
 
   test("fetchPrivateMessages falls back per-event when the signer lacks unwrapGiftWraps", async () => {
+    vi.useFakeTimers();
     const aliceKeys = Keys.fromSecretKey(ALICE_SK);
     const bobKeys = Keys.fromSecretKey(BOB_SK);
     seedLists(net, aliceKeys, bobKeys);
@@ -498,6 +507,7 @@ describe("Client NIP-17", () => {
   });
 
   test("fetchPrivateMessages REQ kinds are 1059 only and skip seeded 21059", async () => {
+    vi.useFakeTimers();
     const aliceKeys = Keys.fromSecretKey(ALICE_SK);
     const bobKeys = Keys.fromSecretKey(BOB_SK);
     seedLists(net, aliceKeys, bobKeys);
@@ -1162,6 +1172,7 @@ describe("issue #125", () => {
   });
 
   test("#11 sync, outbox live, and DM paths write the index and seenOn", async () => {
+    vi.useFakeTimers();
     const aliceKeys = Keys.fromSecretKey(ALICE_SK);
     const bobKeys = Keys.fromSecretKey(BOB_SK);
     const alice = new KeysSigner(aliceKeys);
