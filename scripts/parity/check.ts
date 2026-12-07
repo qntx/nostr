@@ -73,7 +73,7 @@ export function checkParity(
     // vectors — or `null` for a TS-only capability (`rustNote` explains why).
     const rustValue = cap["rust"];
     const { rustNote } = cap;
-    const rust: { tests: string[] } = { tests: [] };
+    const rust: { tests: string[]; embedded: string[] } = { tests: [], embedded: [] };
     if (rustValue === null || rustValue === undefined) {
       if (!TS_ONLY.has(id)) {
         errors.push(`${label}: rust is null but only TS-only capabilities may skip Rust tests`);
@@ -82,6 +82,7 @@ export function checkParity(
       }
     } else if (isRecord(rustValue)) {
       rust.tests = asStrings(rustValue["tests"]);
+      rust.embedded = asStrings(rustValue["embedded"]);
       if (rust.tests.length === 0) {
         errors.push(`${label}: rust.tests must list at least one test file`);
       }
@@ -114,6 +115,19 @@ export function checkParity(
         return needles.some((needle) => content.includes(needle));
       });
     };
+    for (const embedded of rust.embedded) {
+      if (!fileExists(embedded)) {
+        errors.push(`${label}: embedded vector copy does not exist: ${embedded}`);
+        continue;
+      }
+      const source = vectors.find((vector) => basename(vector) === basename(embedded));
+      if (source === undefined) {
+        errors.push(`${label}: embedded vector copy has no same-named vector: ${embedded}`);
+      } else if (fileExists(source) && readFile(embedded) !== readFile(source)) {
+        errors.push(`${label}: embedded vector copy differs from ${source}: ${embedded}`);
+      }
+    }
+
     for (const vector of vectors) {
       referencedVectors.add(vector);
       if (!fileExists(vector)) {

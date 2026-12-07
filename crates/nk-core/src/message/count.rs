@@ -6,7 +6,7 @@ use alloc::vec::Vec;
 use core::fmt;
 use core::str::FromStr;
 
-use serde::de::{Error as DeError, IgnoredAny, MapAccess, SeqAccess, Visitor};
+use serde::de::{Error as DeError, MapAccess, SeqAccess, Visitor};
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
@@ -151,7 +151,7 @@ impl<'de> Visitor<'de> for OptBool {
     }
 
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-        while seq.next_element::<IgnoredAny>()?.is_some() {}
+        while seq.next_element::<json::StrictIgnoredAny>()?.is_some() {}
         Ok(None)
     }
 
@@ -160,7 +160,10 @@ impl<'de> Visitor<'de> for OptBool {
         reason = "a strict visitor is a loop over tagged fields"
     )]
     fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
-        while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+        let mut seen = BTreeSet::new();
+        while json::next_key(&mut map, &mut seen)?.is_some() {
+            map.next_value::<json::StrictIgnoredAny>()?;
+        }
         Ok(None)
     }
 }
@@ -201,7 +204,7 @@ impl<'de> Visitor<'de> for OptHll {
     }
 
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-        while seq.next_element::<IgnoredAny>()?.is_some() {}
+        while seq.next_element::<json::StrictIgnoredAny>()?.is_some() {}
         Ok(None)
     }
 
@@ -210,7 +213,10 @@ impl<'de> Visitor<'de> for OptHll {
         reason = "a strict visitor is a loop over tagged fields"
     )]
     fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
-        while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+        let mut seen = BTreeSet::new();
+        while json::next_key(&mut map, &mut seen)?.is_some() {
+            map.next_value::<json::StrictIgnoredAny>()?;
+        }
         Ok(None)
     }
 }
@@ -250,7 +256,7 @@ impl<'de> Deserialize<'de> for CountResult {
                             hll = map.next_value::<OptHllDe>()?.0;
                         }
                         _ => {
-                            map.next_value::<IgnoredAny>()?;
+                            map.next_value::<json::StrictIgnoredAny>()?;
                         }
                     }
                 }

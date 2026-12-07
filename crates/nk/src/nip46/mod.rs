@@ -18,6 +18,7 @@ use std::time::Duration;
 
 use futures_util::FutureExt;
 use futures_util::StreamExt;
+use nk_core::limits::MAX_PEER_MESSAGE_CHARS;
 use nk_core::nips::nip44::ConversationKey;
 use nk_core::nips::nip46::{
     BunkerUri, ClientMetadata, Method, NostrConnectUri, Request, parse_switch_relays,
@@ -27,7 +28,6 @@ use nk_core::{
     Event, EventBuilder, Filter, Keys, Kind, PublicKey, RelayUrl, SignerBackendError, SignerError,
     SysRng, Tag, UnsignedEvent,
 };
-use subtle::ConstantTimeEq;
 use tokio::sync::OnceCell;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
@@ -71,8 +71,13 @@ pub enum Error {
     #[error("no relay accepted the request event")]
     NotPublished(BTreeMap<RelayUrl, relay::Result<PublishOutcome>>),
     /// The remote signer reported an error.
-    #[error("remote signer error: {0}")]
-    Remote(String),
+    #[error("the remote signer returned an error")]
+    Remote {
+        /// Peer-supplied protocol data, capped by
+        /// [`nk_core::limits::MAX_PEER_MESSAGE_CHARS`] at the session
+        /// boundary and never part of this error's `Display`.
+        message: String,
+    },
     /// The response carried neither a result nor an error.
     #[error("empty response")]
     EmptyResponse,
@@ -219,9 +224,13 @@ pub struct RemoteSigner {
     inner: Arc<Inner>,
 }
 
-/// Constant-time secret equality; a length mismatch is false.
-fn secret_eq(left: &str, right: &str) -> bool {
-    bool::from(left.as_bytes().ct_eq(right.as_bytes()))
+/// Keeps at most the first [`MAX_PEER_MESSAGE_CHARS`] Unicode scalar values
+/// of a remote-signer error string.
+fn peer_message(mut message: String) -> String {
+    if let Some((end, _)) = message.char_indices().nth(MAX_PEER_MESSAGE_CHARS) {
+        message.truncate(end);
+    }
+    message
 }
 
 /// An auth challenge the application may open: HTTPS only, with no
@@ -407,11 +416,7 @@ impl RemoteSigner {
                     })
                     .await?,
             );
-            let secret_ok = signer
-                .inner
-                .secret
-                .as_deref()
-                .is_some_and(|s| !s.is_empty() && secret_eq(&result, s));
+            let secret_ok = bunker.secret_matches(&result);
             if result.as_str() != "ack" && !secret_ok {
                 return Err(Error::UnexpectedResult(Method::Connect));
             }
@@ -479,7 +484,7 @@ impl RemoteSigner {
                             && response
                                 .result
                                 .as_deref()
-                                .is_some_and(|result| secret_eq(result, uri.secret()))
+                                .is_some_and(|result| uri.secret_matches(result))
                         {
                             break Ok(event.pubkey());
                         }
@@ -586,7 +591,9 @@ impl RemoteSigner {
                     }
                     Some(rpc::Reply::Response { result, error }) => {
                         break match (result, error) {
-                            (_, Some(error)) if !error.is_empty() => Err(Error::Remote(error)),
+                            (_, Some(error)) if !error.is_empty() => Err(Error::Remote {
+                                message: peer_message(error),
+                            }),
                             (Some(result), _) => Ok(result),
                             _ => Err(Error::EmptyResponse),
                         };

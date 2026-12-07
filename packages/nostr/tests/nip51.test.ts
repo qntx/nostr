@@ -540,3 +540,15 @@ describe("nip51 private tags", () => {
     expect(crypto.decryptInvocations).toBe(0);
   });
 });
+
+describe("lone surrogate JSON rejection", () => {
+  test("private tag plaintext containing an escaped lone surrogate is invalid", async () => {
+    const crypto = trackingCrypto({
+      pubkey: PK,
+      decrypt: () => String.raw`[["p","\ud800"]]`,
+    });
+    await expect(decryptPrivateTags(crypto, { pubkey: PK, content: "payload" })).rejects.toThrow(
+      "invalid NIP-51 private tags",
+    );
+  });
+});

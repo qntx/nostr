@@ -23,11 +23,6 @@ export type ReactiveEventStoreOptions = {
   maxEvents?: number | undefined;
   /** Max ids tracked by `seenOn`. Default 20_000. */
   maxSeenOnEntries?: number | undefined;
-  /**
-   * FIFO cap on id and coordinate tombstones; pending deletions use their own fair-share bound.
-   * Default 100_000.
-   */
-  maxTombstones?: number | undefined;
   /** Store clock in unix seconds, used for NIP-40 expiry. Default wall clock. */
   now?: (() => number) | undefined;
 };
@@ -262,7 +257,6 @@ export class ReactiveEventStore {
     this.#maxSeenOnEntries = opts?.maxSeenOnEntries ?? 20_000;
     this.#index = new MemoryIndex({
       now: opts?.now,
-      maxTombstones: opts?.maxTombstones ?? 100_000,
       // Keep evicted replaceable winners rejectable while their body is gone.
       maxWatermarks: this.#maxEvents,
       onInsert: (event) => this.#onInsert(event),

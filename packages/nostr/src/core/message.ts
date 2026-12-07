@@ -3,9 +3,10 @@ import type { Event } from "./event.ts";
 import { acceptWireEvent } from "./event.ts";
 import { canonicalizeFilter, canonicalizeFilters } from "./filter.ts";
 import type { Filter } from "./filter.ts";
+import { parseJson } from "./json.ts";
 import { SUBSCRIPTION_ID_MAX_CHARS } from "./limits.ts";
 import type { Mutable } from "./util.ts";
-import { bytesToHex, hasLoneSurrogateJson, hexToBytes, isRecord } from "./util.ts";
+import { bytesToHex, hexToBytes, isRecord } from "./util.ts";
 
 /** NIP-01 subscription id: 1..64 chars. */
 export type SubscriptionId = string;
@@ -123,13 +124,8 @@ export function encodeRelayMessage(message: RelayMessage): string {
  * trailing elements; REQ/COUNT treat every trailing element as a filter.
  */
 export function parseClientMessage(raw: string): ClientMessage {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    throw new MessageError("client message is not valid JSON");
-  }
-  if (hasLoneSurrogateJson(raw, parsed)) {
+  const parsed: unknown = parseJson(raw);
+  if (parsed === undefined) {
     throw new MessageError("client message is not valid JSON");
   }
   if (!Array.isArray(parsed) || parsed.length === 0 || typeof parsed[0] !== "string") {
@@ -213,13 +209,8 @@ export function parseClientMessage(raw: string): ClientMessage {
  * trailing elements are ignored.
  */
 export function parseRelayMessage(raw: string): RelayMessage {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    throw new MessageError("relay message is not valid JSON");
-  }
-  if (hasLoneSurrogateJson(raw, parsed)) {
+  const parsed: unknown = parseJson(raw);
+  if (parsed === undefined) {
     throw new MessageError("relay message is not valid JSON");
   }
   if (!Array.isArray(parsed) || parsed.length === 0 || typeof parsed[0] !== "string") {

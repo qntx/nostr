@@ -124,3 +124,15 @@ name = "relay_session"
 path = "fuzz_targets/relay_session.rs"
 test = false
 doc  = false
+
+[[bin]]
+name = "tags_json"
+path = "fuzz_targets/tags_json.rs"
+test = false
+doc  = false
+
+[[bin]]
+name = "gossip_admission"
+path = "fuzz_targets/gossip_admission.rs"
+test = false
+doc  = false

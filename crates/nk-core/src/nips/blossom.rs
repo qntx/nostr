@@ -380,7 +380,7 @@ impl BlobDescriptor {
     /// fields.
     pub fn from_json(json: &str) -> Result<Self, Error> {
         let value: Value =
-            serde_json::from_str(json).map_err(|e| Error::InvalidJson { source: e.into() })?;
+            crate::json::from_str(json).map_err(|source| Error::InvalidJson { source })?;
         Self::from_value(&value)
     }
 
@@ -394,7 +394,7 @@ impl BlobDescriptor {
     /// errors on any element.
     pub fn list_from_json(json: &str) -> Result<Vec<Self>, Error> {
         let value: Value =
-            serde_json::from_str(json).map_err(|e| Error::InvalidJson { source: e.into() })?;
+            crate::json::from_str(json).map_err(|source| Error::InvalidJson { source })?;
         let items = value.as_array().ok_or(Error::NotAnArray)?;
         items.iter().map(Self::from_value).collect()
     }

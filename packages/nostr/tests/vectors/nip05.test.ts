@@ -3,6 +3,7 @@ import { join } from "node:path";
 
 import { describe, expect, test } from "vite-plus/test";
 
+import { parseJson } from "../../src/core/json.ts";
 import {
   Nip05Error,
   lookupFromDocument,
@@ -40,6 +41,14 @@ const documentErr = codec.document.filter((c) => "err" in c.out);
 const lookupOk = codec.lookup.filter((c) => c.out !== null);
 const lookupErr = codec.lookup.filter((c) => c.out === null);
 
+function parseDocumentText(text: string): Nip05Document {
+  const parsed = parseJson(text);
+  if (parsed === undefined) {
+    throw new Nip05Error("invalid JSON document");
+  }
+  return parseNip05Document(parsed);
+}
+
 describe("vectors/nip05/codec.json", () => {
   test.each(parseOk)("parseNip05: $name", (c) => {
     expect(parseNip05(c.input)).toStrictEqual(c.out);
@@ -54,20 +63,20 @@ describe("vectors/nip05/codec.json", () => {
   });
 
   test.each(documentOk)("parseNip05Document: $name", (c) => {
-    expect(parseNip05Document(JSON.parse(c.json))).toStrictEqual(c.out);
+    expect(parseDocumentText(c.json)).toStrictEqual(c.out);
   });
 
   test.each(documentErr)("parseNip05Document invalid: $name", (c) => {
-    expect(() => parseNip05Document(JSON.parse(c.json))).toThrow(Nip05Error);
+    expect(() => parseDocumentText(c.json)).toThrow(Nip05Error);
   });
 
   test.each(lookupOk)("lookupFromDocument: $name", (c) => {
-    const doc = parseNip05Document(JSON.parse(c.json));
+    const doc = parseDocumentText(c.json);
     expect(lookupFromDocument(doc, parseNip05(c.identifier))).toStrictEqual(c.out);
   });
 
   test.each(lookupErr)("lookupFromDocument no match: $name", (c) => {
-    const doc = parseNip05Document(JSON.parse(c.json));
+    const doc = parseDocumentText(c.json);
     expect(lookupFromDocument(doc, parseNip05(c.identifier))).toBeUndefined();
   });
 });

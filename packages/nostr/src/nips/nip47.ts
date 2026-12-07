@@ -4,6 +4,7 @@ import { abortReason, onAbort, raceSignal, throwIfAborted } from "../core/abort.
 import { NostrError } from "../core/error.ts";
 import type { Event, UnsignedEvent } from "../core/event.ts";
 import type { Filter } from "../core/filter.ts";
+import { parseJson } from "../core/json.ts";
 import { invokeSafely } from "../core/report.ts";
 import { bytesToHex, hexToBytes, isRecord, nowSeconds } from "../core/util.ts";
 import type { EventVerifier } from "../core/verifier.ts";
@@ -221,7 +222,7 @@ export type NwcTransport = {
   ) => Promise<
     ReadonlyArray<{
       readonly url: string;
-      readonly status: "ok" | "rejected" | "failed";
+      readonly status: "ok" | "rejected" | "failed" | "skipped";
       readonly message?: string | undefined;
       readonly error?: Error | undefined;
     }>
@@ -796,10 +797,8 @@ export function parseResponsePayload(method: NwcMethod, json: string): NwcRespon
   if (json.length > MAX_PAYLOAD_LEN) {
     throw invalid("response payload too large");
   }
-  let payload: unknown;
-  try {
-    payload = JSON.parse(json);
-  } catch {
+  const payload: unknown = parseJson(json);
+  if (payload === undefined) {
     throw invalid("response payload is not valid JSON");
   }
   if (!isRecord(payload)) {
@@ -856,10 +855,8 @@ export function parseNotificationPayload(json: string): NwcNotification | undefi
   if (json.length > MAX_PAYLOAD_LEN) {
     throw invalid("notification payload too large");
   }
-  let payload: unknown;
-  try {
-    payload = JSON.parse(json);
-  } catch {
+  const payload: unknown = parseJson(json);
+  if (payload === undefined) {
     throw invalid("notification payload is not valid JSON");
   }
   if (!isRecord(payload)) {
@@ -1162,7 +1159,7 @@ export class NwcClient {
         clearTimeout(timer);
         timer = undefined;
       }
-      disposeAbort();
+      disposeAbort?.();
       for (const sub of subs.splice(0)) {
         sub.close("nwc request complete");
       }
@@ -1197,13 +1194,11 @@ export class NwcClient {
     const onCallerAbort = (): void => {
       cancel(signal?.reason);
     };
-    const disposeAbort = (): void => {
-      signal?.removeEventListener("abort", onCallerAbort);
-    };
+    let disposeAbort: (() => void) | undefined;
     if (signal?.aborted === true) {
       cancel(signal.reason);
     } else {
-      signal?.addEventListener("abort", onCallerAbort, { once: true });
+      disposeAbort = onAbort(signal, onCallerAbort);
     }
     this.#inFlight.add(entry);
 

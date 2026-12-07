@@ -24,6 +24,9 @@ use hyper::body::Bytes;
 /// descriptors and lists. Matches the TS SDK.
 pub const MAX_DOCUMENT_SIZE: usize = 1024 * 1024;
 
+/// Default maximum blob response body size. Matches the TS SDK.
+pub const MAX_BLOB_SIZE: usize = 16 * 1024 * 1024;
+
 /// The result type for this module.
 pub type Result<T, E = Error> = core::result::Result<T, E>;
 
@@ -128,7 +131,7 @@ impl Default for HttpOptions {
     fn default() -> Self {
         Self {
             timeout: Duration::from_secs(10),
-            max_blob_size: 16 * 1024 * 1024,
+            max_blob_size: MAX_BLOB_SIZE,
             allow_private_hosts: false,
             user_agent: String::from(concat!("nk/", env!("CARGO_PKG_VERSION"))),
         }

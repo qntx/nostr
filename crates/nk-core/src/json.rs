@@ -8,13 +8,20 @@
 //! surrogate — only expressible as a `\uXXXX` escape, since `&str`
 //! cannot hold a literal one — invalidates the whole text
 //! ([`JsonErrorKind::LoneSurrogate`]) before the parser runs.
+//!
+//! The rule applies to every JSON text document the crate parses, not only
+//! events and frames: NIP-05, NIP-11 and Blossom documents plus NIP-46/NWC
+//! RPC payloads are re-serialized into events or shared by both SDKs, and a
+//! lone surrogate is malformed JSON text under RFC 8259 §8.2.
 
 use alloc::borrow::Cow;
+use alloc::boxed::Box;
 use alloc::collections::BTreeSet;
+use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt;
 
-use serde::de::{Error as DeError, MapAccess, Visitor};
+use serde::de::{DeserializeOwned, Error as DeError, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 
 use crate::event::{Tag, Tags};
@@ -188,6 +195,204 @@ fn surrogate_error(raw: &str, index: usize) -> JsonError {
 /// The result type for `from_json` entry points.
 pub(crate) type Result<T> = core::result::Result<T, JsonError>;
 
+/// Parses JSON text after enforcing the crate-wide lone-surrogate rule.
+///
+/// This is the only non-test JSON text entry point in the crate. The error
+/// is deliberately the shared [`JsonError`], so no serde message can quote
+/// input text into a public error.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "this module is the single JSON text entry point"
+)]
+pub(crate) fn from_str<'a, T: Deserialize<'a>>(raw: &'a str) -> Result<T> {
+    check_surrogates(raw)?;
+    serde_json::from_str(raw).map_err(JsonError::from)
+}
+
+/// Creates a streaming deserializer after enforcing the lone-surrogate
+/// rule. Used only where the caller needs `Deserializer::end` trailing-text
+/// validation rather than a plain typed parse.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "this module is the single JSON text entry point"
+)]
+pub(crate) fn deserializer_from_str(
+    raw: &str,
+) -> Result<serde_json::Deserializer<serde_json::de::StrRead<'_>>> {
+    check_surrogates(raw)?;
+    Ok(serde_json::Deserializer::from_str(raw))
+}
+
+/// Parses a raw sub-element whose containing JSON text already passed the
+/// surrogate scan. The precondition is necessary because the sub-element
+/// text is not scanned a second time here.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the complete frame text was already checked by the JSON entry point"
+)]
+pub(crate) fn from_checked_raw<T: DeserializeOwned>(
+    raw: &serde_json::value::RawValue,
+) -> Option<T> {
+    serde_json::from_str(raw.get()).ok()
+}
+
+/// Ignored JSON value with the wire profile still enforced recursively:
+/// every object key is unique at every depth. serde's own `IgnoredAny`
+/// skips object members without inspecting them, so a duplicate key hidden
+/// inside an unknown member would escape the strict parser.
+#[derive(Debug)]
+pub(crate) struct StrictIgnoredAny;
+
+struct IgnoredScanner<'a> {
+    raw: &'a str,
+    pos: usize,
+}
+
+impl IgnoredScanner<'_> {
+    fn skip_ws(&mut self) {
+        while self
+            .raw
+            .as_bytes()
+            .get(self.pos)
+            .is_some_and(u8::is_ascii_whitespace)
+        {
+            self.pos += 1;
+        }
+    }
+
+    fn peek(&self) -> Option<u8> {
+        self.raw.as_bytes().get(self.pos).copied()
+    }
+
+    /// Scans a string token and returns its raw start/end. The input has
+    /// already been validated as JSON by `RawValue`; this scan only needs to
+    /// find the closing quote exactly (`"` and `\` are ASCII, never UTF-8
+    /// continuation bytes).
+    fn string_token(&mut self) -> Option<(usize, usize)> {
+        if self.peek() != Some(b'"') {
+            return None;
+        }
+        let start = self.pos;
+        self.pos += 1;
+        while let Some(byte) = self.peek() {
+            match byte {
+                b'\\' => self.pos += 2,
+                b'"' => {
+                    self.pos += 1;
+                    return Some((start, self.pos));
+                }
+                _ => self.pos += 1,
+            }
+        }
+        None
+    }
+
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the complete document was already validated and surrogate-checked; this decodes one captured key token"
+    )]
+    fn decoded_key(&self, start: usize, end: usize) -> Option<String> {
+        serde_json::from_str::<String>(&self.raw[start..end]).ok()
+    }
+
+    fn object(&mut self) -> bool {
+        self.pos += 1; // `{`
+        let mut seen = BTreeSet::new();
+        self.skip_ws();
+        if self.peek() == Some(b'}') {
+            self.pos += 1;
+            return true;
+        }
+        loop {
+            self.skip_ws();
+            let Some((start, end)) = self.string_token() else {
+                return false;
+            };
+            let Some(key) = self.decoded_key(start, end) else {
+                return false;
+            };
+            if !seen.insert(key) {
+                return false;
+            }
+            self.skip_ws();
+            if self.peek() != Some(b':') {
+                return false;
+            }
+            self.pos += 1;
+            if !self.value() {
+                return false;
+            }
+            self.skip_ws();
+            match self.peek() {
+                Some(b',') => self.pos += 1,
+                Some(b'}') => {
+                    self.pos += 1;
+                    return true;
+                }
+                _ => return false,
+            }
+        }
+    }
+
+    fn array(&mut self) -> bool {
+        self.pos += 1; // `[`
+        self.skip_ws();
+        if self.peek() == Some(b']') {
+            self.pos += 1;
+            return true;
+        }
+        loop {
+            if !self.value() {
+                return false;
+            }
+            self.skip_ws();
+            match self.peek() {
+                Some(b',') => self.pos += 1,
+                Some(b']') => {
+                    self.pos += 1;
+                    return true;
+                }
+                _ => return false,
+            }
+        }
+    }
+
+    fn value(&mut self) -> bool {
+        self.skip_ws();
+        match self.peek() {
+            Some(b'{') => self.object(),
+            Some(b'[') => self.array(),
+            Some(b'"') => self.string_token().is_some(),
+            Some(_) => {
+                // RawValue has already validated the primitive. Skip it
+                // lexically so out-of-range numbers such as `1e400` remain
+                // ignorable exactly as they are for serde's `IgnoredAny`.
+                while self.peek().is_some_and(|byte| {
+                    !matches!(byte, b',' | b']' | b'}' | b' ' | b'\t' | b'\n' | b'\r')
+                }) {
+                    self.pos += 1;
+                }
+                true
+            }
+            None => false,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for StrictIgnoredAny {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> core::result::Result<Self, D::Error> {
+        let raw = <Box<serde_json::value::RawValue>>::deserialize(deserializer)?;
+        let mut scanner = IgnoredScanner {
+            raw: raw.get(),
+            pos: 0,
+        };
+        if !scanner.value() {
+            return Err(DeError::custom("duplicate key"));
+        }
+        Ok(Self)
+    }
+}
+
 /// Records `key` in `seen`, failing on a duplicate object key — known and
 /// unknown keys share the one set (objects have unique keys). The set is a
 /// `BTreeSet` so duplicate detection stays linear-log in the key count.
@@ -347,6 +552,14 @@ mod tests {
     use alloc::string::ToString;
 
     use super::*;
+
+    #[test]
+    fn strict_ignored_rejects_nested_duplicate_keys() {
+        assert!(serde_json::from_str::<StrictIgnoredAny>("{\"a\":1,\"a\":2}").is_err());
+        assert!(serde_json::from_str::<StrictIgnoredAny>("[{\"a\":1,\"a\":2}]").is_err());
+        assert!(serde_json::from_str::<StrictIgnoredAny>("{\"a\":1}").is_ok());
+        assert!(serde_json::from_str::<StrictIgnoredAny>("[1e400]").is_ok());
+    }
 
     #[test]
     fn wire_int_accepts_only_plain_integers() {

@@ -159,6 +159,13 @@
       "name": "unknown keys ignored",
       "json": "{\"names\":{\"a\":1},\"posting_policy\":\"x\"}",
       "out": {}
+    },
+    {
+      "name": "lone surrogate in ignored member",
+      "json": "{\"name\":\"relay\",\"ignored\":\"\\ud800\"}",
+      "out": {
+        "err": true
+      }
     }
   ]
 }

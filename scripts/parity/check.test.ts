@@ -182,4 +182,49 @@ describe("parity check", () => {
     const errors = checkParity([c], ["vectors/x.json"], (p) => files.has(p), mapReader(files));
     expect(errors).toStrictEqual([]);
   });
+
+  test("accepts a byte-identical embedded vector copy", () => {
+    const c = cap({ rust: { tests: ["tests/x.rs"], embedded: ["crate/src/testdata/x.json"] } });
+    const files = new Map([
+      ["src/x.ts", ""],
+      ["tests/x.test.ts", "x.json"],
+      ["tests/x.rs", "x.json"],
+      ["vectors/x.json", "{}"],
+      ["crate/src/testdata/x.json", "{}"],
+    ]);
+    expect(
+      checkParity([c], ["vectors/x.json"], (p) => files.has(p), mapReader(files)),
+    ).toStrictEqual([]);
+  });
+
+  test("rejects a differing embedded vector copy", () => {
+    const c = cap({ rust: { tests: ["tests/x.rs"], embedded: ["crate/src/testdata/x.json"] } });
+    const files = new Map([
+      ["src/x.ts", ""],
+      ["tests/x.test.ts", "x.json"],
+      ["tests/x.rs", "x.json"],
+      ["vectors/x.json", "{}"],
+      ["crate/src/testdata/x.json", "{ }"],
+    ]);
+    expect(
+      checkParity([c], ["vectors/x.json"], (p) => files.has(p), mapReader(files)),
+    ).toStrictEqual([
+      'capability "core.example": embedded vector copy differs from vectors/x.json: crate/src/testdata/x.json',
+    ]);
+  });
+
+  test("rejects a missing embedded vector copy", () => {
+    const c = cap({ rust: { tests: ["tests/x.rs"], embedded: ["crate/src/testdata/x.json"] } });
+    const files = new Map([
+      ["src/x.ts", ""],
+      ["tests/x.test.ts", "x.json"],
+      ["tests/x.rs", "x.json"],
+      ["vectors/x.json", "{}"],
+    ]);
+    expect(
+      checkParity([c], ["vectors/x.json"], (p) => files.has(p), mapReader(files)),
+    ).toStrictEqual([
+      'capability "core.example": embedded vector copy does not exist: crate/src/testdata/x.json',
+    ]);
+  });
 });

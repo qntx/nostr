@@ -2,7 +2,7 @@ import { schnorr } from "@noble/curves/secp256k1.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { describe, expect, test } from "vite-plus/test";
 
-import { isMarkedFailed, isMarkedVerified, serializeEvent } from "../src/core/event.ts";
+import { serializeEvent } from "../src/core/event.ts";
 import type { Event } from "../src/core/event.ts";
 import type { NostrBackend } from "../src/core/key.ts";
 import { bytesToHex, utf8Encoder } from "../src/core/util.ts";
@@ -131,17 +131,18 @@ describe("createEventVerifier", () => {
       expect(verify(event)).toBe(true);
       expect(verify(event)).toBe(true);
       expect(calls).toBe(1);
-      expect(isMarkedVerified(event)).toBe(true);
     });
 
-    test("finalizeEvent output is already verified and never hits the backend", () => {
+    test("finalizeEvent output hits a custom verifier backend once", () => {
       let calls = 0;
       const verify = verifierWith((...args) => {
         calls += 1;
         return nobleVerifySerialized(...args);
       });
-      expect(verify(freshEvent())).toBe(true);
-      expect(calls).toBe(0);
+      const event = freshEvent();
+      expect(verify(event)).toBe(true);
+      expect(verify(event)).toBe(true);
+      expect(calls).toBe(1);
     });
 
     test("a failed event is cached and never re-verified", () => {
@@ -154,7 +155,6 @@ describe("createEventVerifier", () => {
       expect(verify(bad)).toBe(false);
       expect(verify(bad)).toBe(false);
       expect(calls).toBe(1);
-      expect(isMarkedFailed(bad)).toBe(true);
     });
 
     test("structurally invalid events are rejected without calling the backend", () => {
@@ -166,38 +166,72 @@ describe("createEventVerifier", () => {
       const bad = { ...freshEvent(), pubkey: "zz" };
       expect(verify(bad)).toBe(false);
       expect(calls).toBe(0);
-      expect(isMarkedFailed(bad)).toBe(true);
     });
   });
 
-  describe("backend exceptions", () => {
-    test("propagate to the caller and leave the event unmarked", () => {
+  describe("backend results", () => {
+    test.each([1, "true", {}])("non-boolean success value %p is false and cached", (value) => {
+      let calls = 0;
+      const verify = verifierWith(() => {
+        calls += 1;
+        return value as boolean;
+      });
+      const event = { ...freshEvent() };
+      expect(verify(event)).toBe(false);
+      expect(verify(event)).toBe(false);
+      expect(calls).toBe(1);
+    });
+
+    test("a throw is false and cached", () => {
       let calls = 0;
       const verify = verifierWith(() => {
         calls += 1;
         throw new Error("backend exploded");
       });
       const event = { ...freshEvent() };
-      expect(() => verify(event)).toThrow("backend exploded");
-      expect(isMarkedVerified(event)).toBe(false);
-      expect(isMarkedFailed(event)).toBe(false);
-      expect(() => verify(event)).toThrow("backend exploded");
-      expect(calls).toBe(2);
+      expect(verify(event)).toBe(false);
+      expect(verify(event)).toBe(false);
+      expect(calls).toBe(1);
     });
   });
 
-  test("shares the verification cache with verifyEvent", () => {
-    let calls = 0;
-    const verify = verifierWith((...args) => {
-      calls += 1;
-      return nobleVerifySerialized(...args);
+  describe("cache isolation", () => {
+    test("a custom backend accepting a forged event does not make verifyEvent accept it", () => {
+      let calls = 0;
+      const verify = verifierWith(() => {
+        calls += 1;
+        return true;
+      });
+      const forged = { ...freshEvent(), content: "forged" };
+      expect(verify(forged)).toBe(true);
+      expect(calls).toBe(1);
+      expect(verifyEvent(forged)).toBe(false);
     });
-    const event = { ...freshEvent() };
-    expect(verify(event)).toBe(true);
-    expect(calls).toBe(1);
-    // Same object verified by the default verifier hits the shared cache.
-    expect(verifyEvent(event)).toBe(true);
-    expect(calls).toBe(1);
+
+    test("verifyEvent accepting an event does not make a custom verifier trust it", () => {
+      let calls = 0;
+      const verify = verifierWith(() => {
+        calls += 1;
+        return false;
+      });
+      const event = { ...freshEvent() };
+      expect(verifyEvent(event)).toBe(true);
+      expect(verify(event)).toBe(false);
+      expect(calls).toBe(1);
+    });
+
+    test("two custom verifiers do not share verdicts", () => {
+      const accept = verifierWith(() => true);
+      let rejectCalls = 0;
+      const reject = verifierWith(() => {
+        rejectCalls += 1;
+        return false;
+      });
+      const event = { ...freshEvent() };
+      expect(accept(event)).toBe(true);
+      expect(reject(event)).toBe(false);
+      expect(rejectCalls).toBe(1);
+    });
   });
 
   test("serializes as UTF-8 before calling the backend", () => {
@@ -210,7 +244,6 @@ describe("createEventVerifier", () => {
       { kind: 1, tags: [], content: "héllo ünïcode", created_at: 1617932115 },
       SK_HEX,
     );
-    // A fresh object bypasses the finalizeEvent verification mark.
     expect(verify({ ...event })).toBe(true);
     expect(bytes[0]).toStrictEqual(utf8Encoder.encode(serializeEvent(event)));
   });

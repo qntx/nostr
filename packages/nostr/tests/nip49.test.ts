@@ -6,6 +6,7 @@ import { hexToBytes, nsecEncode } from "../src/index.ts";
 import { Bech32MaxSize, encodeBytes } from "../src/nips/nip19.ts";
 import { decrypt, encrypt, Nip49Error } from "../src/nips/nip49.ts";
 import type { KeySecurityByte, Scrypt, ScryptParams } from "../src/nips/nip49.ts";
+import { expectNoSecretLeak } from "./helpers/error-leak.ts";
 
 describe("nip49", () => {
   test("encrypt and decrypt vectors", async () => {
@@ -289,3 +290,20 @@ const vectors: Array<[string, string, number, KeySecurityByte, string]> = [
     "ncryptsec1qgy5f4lcx873yarkfpngaudarxfj4wj939xn4azmd66j6jrwcml6av87d6vnelzn70kszgkg4lj9rsdjlqz0wn7m7456sr2q5yjpy72ykgkdwckevl857hpcfnwzswj9lajxtln0tsr9h7xdwqm6pqzf",
   ],
 ];
+
+describe("error secret hygiene", () => {
+  test("wrong-password and malformed-input errors never echo the password", async () => {
+    expect.hasAssertions();
+    const password = "pw-hunter2secret";
+    const vector = vectors[3]!;
+    const wrongPassword = await decrypt(vector[4], password, { maxLogN: vector[2] }).catch(
+      (error: unknown) => error,
+    );
+    expectNoSecretLeak(wrongPassword, [password]);
+
+    const malformed = await decrypt("ncryptsec1qqq", password, { maxLogN: vector[2] }).catch(
+      (error: unknown) => error,
+    );
+    expectNoSecretLeak(malformed, [password]);
+  });
+});

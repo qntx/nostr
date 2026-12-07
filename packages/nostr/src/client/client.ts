@@ -13,7 +13,11 @@ import type { Loaders } from "../loaders/index.ts";
 import type { Recipient } from "../nips/nip17.ts";
 import { isGiftWrapKind, requireNip59Crypto } from "../nips/nip59.ts";
 import type { Nip59Crypto } from "../nips/nip59.ts";
-import { MAX_RELAY_HINTS_PER_SOURCE, configuredRelayUrls } from "../nips/relay-admission.ts";
+import {
+  MAX_RELAY_HINTS_PER_SOURCE,
+  MAX_ROUTED_RELAYS_PER_OPERATION,
+  configuredRelayUrls,
+} from "../nips/relay-admission.ts";
 import type { AdmittedRelayUrl } from "../nips/relay-admission.ts";
 import { Pool } from "../relay/pool.ts";
 import type { RelayDialer, PoolFetchResult, PoolPublishResult } from "../relay/pool.ts";
@@ -397,7 +401,12 @@ export class Client {
         const applied: Event[] = [];
         for (const [i, event] of events.entries()) {
           const result = results[i];
-          if (result === "rejected" || result === "ephemeral" || result === "invalid") {
+          if (
+            result === "rejected" ||
+            result === "ephemeral" ||
+            result === "invalid" ||
+            result === "expired"
+          ) {
             continue;
           }
           this.#ingest(event, undefined, { persist: false });
@@ -451,13 +460,24 @@ export class Client {
         : eventOrBuilder;
 
     let relays: ReadonlyArray<string> | ReadonlyArray<AdmittedRelayUrl> | undefined = opts?.relays;
+    let skipped: AdmittedRelayUrl[] = [];
     if (!relays && isGiftWrapKind(event.kind)) {
       relays = giftWrapRelays(this.gossip, event);
     } else if (!relays && opts?.gossip === true) {
       const urls: AdmittedRelayUrl[] = [];
+      const configured = new Set<string>(this.#relays);
+      let routedCount = 0;
       const add = (list: ReadonlyArray<AdmittedRelayUrl>) => {
         for (const url of list) {
-          if (!urls.includes(url)) {
+          if (urls.includes(url) || skipped.includes(url)) {
+            continue;
+          }
+          if (configured.has(url)) {
+            urls.push(url);
+          } else if (routedCount >= MAX_ROUTED_RELAYS_PER_OPERATION) {
+            skipped.push(url);
+          } else {
+            routedCount += 1;
             urls.push(url);
           }
         }
@@ -472,11 +492,19 @@ export class Client {
       add(this.#dialer.admit(hintsOf(event), MAX_RELAY_HINTS_PER_SOURCE));
       if (urls.length > 0) {
         relays = urls;
+      } else {
+        skipped = [];
       }
     }
     const results = await this.#dialer.publish(this.#defaultRelays(relays), event, {
       timeoutMs: opts?.timeoutMs,
     });
+    const configured = new Set<string>(this.#relays);
+    results.push(
+      ...skipped
+        .filter((url) => !configured.has(url))
+        .map((url) => ({ url, status: "skipped" as const })),
+    );
 
     const anyOk = results.some((r) => r.status === "ok");
     if (anyOk && opts?.observe !== false) {

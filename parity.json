@@ -1,5 +1,41 @@
 [
   {
+    "id": "core.untrusted-relay-url",
+    "ts": {
+      "module": "packages/nostr/src/nips/relay-admission.ts",
+      "tests": ["packages/nostr/tests/relay-admission.test.ts"]
+    },
+    "vectors": ["vectors/core/untrusted-relay-url.json"],
+    "rust": {
+      "tests": ["crates/nk/tests/it/gossip.rs"]
+    }
+  },
+  {
+    "id": "core.shared-limits",
+    "ts": {
+      "module": "packages/nostr/src/core/limits.ts",
+      "tests": ["packages/nostr/tests/vectors/core.test.ts"]
+    },
+    "vectors": ["vectors/core/shared-limits.json"],
+    "rust": {
+      "tests": ["crates/nk/tests/it/limits.rs"]
+    }
+  },
+  {
+    "id": "core.json-surrogates",
+    "ts": {
+      "module": "packages/nostr/src/core/json.ts",
+      "tests": [
+        "packages/nostr/tests/vectors/core.test.ts",
+        "packages/nostr/scripts/parity/diff.ts"
+      ]
+    },
+    "vectors": ["vectors/core/json-surrogates.json"],
+    "rust": {
+      "tests": ["crates/nk-core/tests/it/core.rs", "crates/nk-core/tests/it/diff.rs"]
+    }
+  },
+  {
     "id": "core.hex",
     "ts": {
       "module": "packages/nostr/src/core/util.ts",
@@ -298,7 +334,12 @@
       "vectors/nip44/shared-secret.json"
     ],
     "rust": {
-      "tests": ["crates/nk-core/src/nips/nip44.rs"]
+      "tests": ["crates/nk-core/src/nips/nip44.rs"],
+      "embedded": [
+        "crates/nk-core/src/testdata/nip44/official.json",
+        "crates/nk-core/src/testdata/nip44/extended.json",
+        "crates/nk-core/src/testdata/nip44/shared-secret.json"
+      ]
     }
   },
   {
@@ -312,7 +353,8 @@
     },
     "vectors": ["vectors/nip04/codec.json"],
     "rust": {
-      "tests": ["crates/nk-core/src/nips/nip04.rs"]
+      "tests": ["crates/nk-core/src/nips/nip04.rs"],
+      "embedded": ["crates/nk-core/src/testdata/nip04/codec.json"]
     }
   },
   {
@@ -327,7 +369,12 @@
       "vectors/nip49/max-logn.json"
     ],
     "rust": {
-      "tests": ["crates/nk-core/src/nips/nip49.rs"]
+      "tests": ["crates/nk-core/src/nips/nip49.rs"],
+      "embedded": [
+        "crates/nk-core/src/testdata/nip49/official.json",
+        "crates/nk-core/src/testdata/nip49/codec.json",
+        "crates/nk-core/src/testdata/nip49/max-logn.json"
+      ]
     }
   },
   {
@@ -374,7 +421,8 @@
     },
     "vectors": ["vectors/nip59/codec.json"],
     "rust": {
-      "tests": ["crates/nk-core/src/nips/nip59.rs"]
+      "tests": ["crates/nk-core/src/nips/nip59.rs"],
+      "embedded": ["crates/nk-core/src/testdata/nip59/codec.json"]
     }
   },
   {
@@ -535,7 +583,8 @@
     },
     "vectors": ["vectors/store/filter-plans.json"],
     "rust": {
-      "tests": ["crates/nk-store/src/policy.rs"]
+      "tests": ["crates/nk-store/src/policy.rs", "crates/nk-store/tests/it/main.rs"],
+      "embedded": ["crates/nk-store/src/testdata/filter-plans.json"]
     }
   },
   {
@@ -546,18 +595,53 @@
     },
     "vectors": ["vectors/store/pending-deletions.json"],
     "rust": {
-      "tests": ["crates/nk-store/src/policy.rs", "crates/nk-store/src/sqlite/mod.rs"]
+      "tests": ["crates/nk-store/src/policy.rs", "crates/nk-store/src/sqlite/mod.rs"],
+      "embedded": ["crates/nk-store/src/testdata/pending-deletions.json"]
     }
   },
   {
-    "id": "store.expiration",
+    "id": "store.tombstones",
     "ts": {
-      "module": "packages/nostr/src/storage/put.ts",
-      "tests": ["packages/nostr/tests/store-expiration.test.ts"]
+      "module": "packages/nostr/src/storage/deletion.ts",
+      "tests": ["packages/nostr/tests/store-tombstones.test.ts"]
     },
-    "vectors": ["vectors/store/expiration.json"],
+    "vectors": ["vectors/store/tombstones.json"],
     "rust": {
-      "tests": ["crates/nk-store/src/policy.rs"]
+      "tests": ["crates/nk-store/src/policy.rs", "crates/nk-store/src/sqlite/mod.rs"],
+      "embedded": ["crates/nk-store/src/testdata/tombstones.json"]
+    }
+  },
+  {
+    "id": "store.sqlite-schema",
+    "ts": {
+      "module": "packages/nostr/src/storage/sqlite.ts",
+      "tests": ["packages/nostr/tests/sqlite-store.test.ts"]
+    },
+    "vectors": ["vectors/store/sqlite-schema.sql"],
+    "rust": {
+      "tests": ["crates/nk-store/tests/it/main.rs"]
+    }
+  },
+  {
+    "id": "core.expiration",
+    "ts": {
+      "module": "packages/nostr/src/core/tag.ts",
+      "tests": ["packages/nostr/tests/vectors/core.test.ts"]
+    },
+    "vectors": ["vectors/core/expiration.json"],
+    "rust": {
+      "tests": ["crates/nk-core/tests/it/core.rs"]
+    }
+  },
+  {
+    "id": "gossip.route-cap",
+    "ts": {
+      "module": "packages/nostr/src/gossip/gossip.ts",
+      "tests": ["packages/nostr/tests/vectors/gossip.test.ts"]
+    },
+    "vectors": ["vectors/gossip/route-cap.json"],
+    "rust": {
+      "tests": ["crates/nk/tests/it/gossip.rs"]
     }
   }
 ]

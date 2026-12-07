@@ -145,7 +145,7 @@ impl RelayInformation {
     /// [`Error::NotAnObject`] when the document is not a JSON object.
     pub fn from_json(json: &str) -> Result<Self, Error> {
         let value: serde_json::Value =
-            serde_json::from_str(json).map_err(|e| Error::InvalidJson { source: e.into() })?;
+            crate::json::from_str(json).map_err(|source| Error::InvalidJson { source })?;
         let object = value.as_object().ok_or(Error::NotAnObject)?;
         let mut info = Self::default();
         for (key, field) in STRING_FIELDS {

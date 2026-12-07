@@ -80,3 +80,32 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 | feature  | default | effect                                         |
 | -------- | ------- | ---------------------------------------------- |
 | `sqlite` | no      | `SqliteStore` over `rusqlite` (bundled SQLite) |
+
+## Migrating from 0.18
+
+Compact examples for the breaking API changes in 0.19.0.
+
+### Schema versions
+
+```rust
+# #[cfg(feature = "sqlite")]
+# fn demo() -> Result<(), Box<dyn std::error::Error>> {
+use nk_store::SqliteStore;
+
+fn open() -> Result<SqliteStore, nk_store::Error> {
+    match SqliteStore::open("cache.db") {
+        Ok(store) => Ok(store),
+        Err(error @ nk_store::Error::UnsupportedSchema { .. }) => {
+            eprintln!("the cache database was written by a newer version: {error}");
+            Err(error)
+        }
+        Err(error) => Err(error),
+    }
+}
+# Ok(())
+# }
+# #[cfg(feature = "sqlite")]
+# fn main() { demo().unwrap() }
+# #[cfg(not(feature = "sqlite"))]
+# fn main() {}
+```

@@ -4,6 +4,7 @@
 
 use nk_core::{Event, EventId, Filter, RelayMessage, SubscriptionId, Timestamp};
 
+use crate::gossip::{Admission, admit_str};
 use crate::relay::neg::NegSession;
 use crate::relay::session::Session;
 
@@ -130,4 +131,21 @@ pub fn neg_round(items: &[(u64, [u8; 32])], frames: &[&str]) {
             _ => {}
         }
     }
+}
+
+/// Exercises untrusted relay-url admission under all four policy combinations.
+/// Returns a bitmask of accepted policies so the result is not optimized away.
+#[must_use]
+pub fn gossip_admission(raw: &str) -> u8 {
+    let mut bits = 0;
+    for index in 0..4 {
+        let policy = Admission {
+            allow_insecure: index & 1 != 0,
+            allow_private_hosts: index & 2 != 0,
+        };
+        if admit_str(raw, policy).is_some() {
+            bits |= 1 << index;
+        }
+    }
+    bits
 }

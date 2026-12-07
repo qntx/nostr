@@ -12,6 +12,8 @@ use tokio::sync::{mpsc, oneshot};
 #[non_exhaustive]
 pub enum CloseReason {
     /// The relay sent `CLOSED` with this machine-readable message.
+    /// Peer-supplied protocol data, capped by
+    /// [`nk_core::limits::MAX_PEER_MESSAGE_CHARS`] at the session boundary.
     Relay(String),
     /// The consumer fell behind; the subscription closed locally.
     Lagged,

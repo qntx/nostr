@@ -47,7 +47,7 @@ pub(crate) fn admit(url: &RelayUrl, policy: Admission) -> Option<AdmittedUrl> {
         && !policy.allow_insecure
         && parsed
             .host_str()
-            .is_none_or(|host| host.strip_suffix(".onion").is_none())
+            .is_none_or(|host| host.trim_end_matches('.').strip_suffix(".onion").is_none())
     {
         return None;
     }
@@ -60,8 +60,19 @@ pub(crate) fn admit(url: &RelayUrl, policy: Admission) -> Option<AdmittedUrl> {
     Some(AdmittedUrl(url.clone()))
 }
 
-/// Parses and admits `raw`; parse failures are inadmissible.
+/// Parses and admits `raw`; parse failures are inadmissible. Raw strings
+/// learned from peers must carry an explicit `ws://` or `wss://` scheme as
+/// written: scheme-less input and `http(s)` are never upgraded here.
 pub(crate) fn admit_str(raw: &str, policy: Admission) -> Option<AdmittedUrl> {
+    let is_wss = raw
+        .get(..6)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("wss://"));
+    let is_ws = raw
+        .get(..5)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("ws://"));
+    if !is_wss && !is_ws {
+        return None;
+    }
     admit(&RelayUrl::parse(raw).ok()?, policy)
 }
 
@@ -118,7 +129,7 @@ const PRIVATE_HOSTNAME_RULES: &[HostnameRule] = &[
 
 /// Whether `host` is loopback, private, link-local, or locally resolved.
 ///
-/// Hostname matching strips one trailing dot and ASCII-lowercases first.
+/// Hostname matching strips every trailing dot and ASCII-lowercases first.
 /// IPv4-mapped IPv6 addresses are classified by their embedded IPv4 address.
 pub(crate) fn is_private_host(host: &url::Host<&str>) -> bool {
     match host {
@@ -143,9 +154,12 @@ pub(crate) fn is_private_host_str(host: &str) -> bool {
     }
 }
 
-/// Hostname rules after stripping one trailing dot and ASCII-lowercasing.
+/// Hostname rules after stripping every trailing dot and ASCII-lowercasing.
 fn is_private_hostname(host: &str) -> bool {
-    let host = host.strip_suffix('.').unwrap_or(host).to_ascii_lowercase();
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    if host.parse::<Ipv4Addr>().is_ok_and(is_private_ipv4) {
+        return true;
+    }
     PRIVATE_HOSTNAME_RULES.iter().any(|rule| match rule {
         HostnameRule::Exact(exact) => host == *exact,
         HostnameRule::Suffix(suffix) => host.ends_with(suffix),

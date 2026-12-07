@@ -1,0 +1,24 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "paths": {
+      "@qntx/nostr": ["../../packages/nostr/src/index.ts"],
+      "@qntx/nostr/client": ["../../packages/nostr/src/client/index.ts"],
+      "@qntx/nostr/core": ["../../packages/nostr/src/core/index.ts"],
+      "@qntx/nostr/gossip": ["../../packages/nostr/src/gossip/index.ts"],
+      "@qntx/nostr/loaders": ["../../packages/nostr/src/loaders/index.ts"],
+      "@qntx/nostr/relay": ["../../packages/nostr/src/relay/index.ts"],
+      "@qntx/nostr/signer": ["../../packages/nostr/src/signer/index.ts"],
+      "@qntx/nostr/storage": ["../../packages/nostr/src/storage/index.ts"],
+      "@qntx/nostr/store": ["../../packages/nostr/src/store/index.ts"],
+      "@qntx/nostr/testing": ["../../packages/nostr/src/testing/index.ts"],
+      "@qntx/nostr/nips/*": ["../../packages/nostr/src/nips/*.ts"],
+      "@qntx/nostr-wasm": ["../../packages/nostr-wasm/src/index.ts"]
+    }
+  },
+  "include": [
+    "./*.ts",
+    "../../packages/nostr-wasm/src/wasm-env.d.ts",
+    "../../packages/nostr-wasm/src/wasm-modules.d.ts"
+  ]
+}

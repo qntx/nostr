@@ -149,7 +149,7 @@ describe("wasm verify edge cases", () => {
 });
 
 describe("adapter poison", () => {
-  test("RuntimeError becomes sticky WasmPoisonedError", () => {
+  test("RuntimeError verifies false and stays sticky in poison.error", () => {
     const poison: { error?: Error } = {};
     let calls = 0;
     const fn = createWasmEventVerifier(() => {
@@ -157,9 +157,9 @@ describe("adapter poison", () => {
       throw new WebAssembly.RuntimeError("trap");
     }, poison);
     const event = copyEvent(helloEvent());
-    expect(() => fn(event)).toThrow(WasmPoisonedError);
+    expect(fn(event)).toBe(false);
     expect(poison.error).toBeInstanceOf(WasmPoisonedError);
-    expect(() => fn(copyEvent(event))).toThrow(WasmPoisonedError);
+    expect(fn(copyEvent(event))).toBe(false);
     expect(calls).toBe(1);
   });
 

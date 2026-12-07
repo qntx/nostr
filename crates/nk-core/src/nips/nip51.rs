@@ -535,7 +535,7 @@ pub(crate) fn private_tags_plaintext(tags: &Tags) -> String {
 /// JSON input.
 #[cfg(feature = "nip44")]
 pub(crate) fn parse_private_tags(plaintext: &str) -> Result<Tags> {
-    serde_json::from_str::<Tags>(plaintext).map_err(|e| Error::PrivateJson(e.into()))
+    crate::json::from_str::<Tags>(plaintext).map_err(Error::PrivateJson)
 }
 
 /// NIP-44 ciphertext of the private tags, conversation peer = the author's
@@ -842,6 +842,7 @@ mod tests {
             "[[\"p\", 1]]",
             "[1]",
             "not-json",
+            "[[\"p\", \"\\ud800\"]]",
         ] {
             assert!(parse_private_tags(bad).is_err(), "{bad} must reject");
         }

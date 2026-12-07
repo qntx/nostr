@@ -5,8 +5,9 @@
  * @see https://github.com/nostr-protocol/nips/blob/master/46.md
  */
 import { NostrError } from "../core/error.ts";
+import { parseJson } from "../core/json.ts";
 import type { Mutable } from "../core/util.ts";
-import { containsLoneSurrogate, isHex32, isRecord, lowerAscii, trimAscii } from "../core/util.ts";
+import { isHex32, isRecord, lowerAscii, trimAscii } from "../core/util.ts";
 
 export type BunkerPointer = {
   /** Remote signer / bunker public key (hex). */
@@ -169,15 +170,8 @@ export function encodeNip46Request(req: Nip46Request): string {
 }
 
 export function decodeNip46Request(json: string): Nip46Request {
-  let data: unknown;
-  try {
-    data = JSON.parse(json);
-  } catch {
-    // No `cause`: some runtimes embed an input excerpt in the SyntaxError and
-    // RPC payloads may carry the handshake `secret` (N11).
-    throw new Nip46Error("invalid NIP-46 request JSON");
-  }
-  if (containsLoneSurrogate(data)) {
+  const data: unknown = parseJson(json);
+  if (data === undefined) {
     throw new Nip46Error("invalid NIP-46 request JSON");
   }
   if (!isRecord(data) || typeof data["id"] !== "string" || typeof data["method"] !== "string") {
@@ -201,14 +195,8 @@ export function encodeNip46Response(res: Nip46Response): string {
 }
 
 export function decodeNip46Response(json: string): Nip46Response {
-  let data: unknown;
-  try {
-    data = JSON.parse(json);
-  } catch {
-    // No `cause`: same N11 reasoning as the request decoder.
-    throw new Nip46Error("invalid NIP-46 response JSON");
-  }
-  if (containsLoneSurrogate(data)) {
+  const data: unknown = parseJson(json);
+  if (data === undefined) {
     throw new Nip46Error("invalid NIP-46 response JSON");
   }
   if (!isRecord(data) || typeof data["id"] !== "string") {

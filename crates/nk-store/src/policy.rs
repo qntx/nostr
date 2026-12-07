@@ -50,31 +50,9 @@ pub(crate) struct DeletionPlan {
     pub(crate) coordinates: Vec<(Coordinate, Timestamp)>,
 }
 
-/// Parses the first NIP-40 `expiration` tag: ASCII digits only, at most
-/// 2^53-1; a malformed first tag means no expiration.
-pub(crate) fn expiration(event: &Event) -> Option<Timestamp> {
-    for tag in event.tags() {
-        if tag.name() != "expiration" {
-            continue;
-        }
-        let Some(value) = tag.value() else {
-            continue;
-        };
-        if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
-            return None;
-        }
-        return value
-            .parse::<u64>()
-            .ok()
-            .filter(|value| *value <= 9_007_199_254_740_991)
-            .map(Timestamp::from_secs);
-    }
-    None
-}
-
 /// Expiry is inclusive: `expiration <= now`.
 pub(crate) fn is_expired(event: &Event, now: Timestamp) -> bool {
-    expiration(event).is_some_and(|at| at <= now)
+    event.expiration().is_some_and(|at| at <= now)
 }
 
 /// Plans a kind-5 event per NIP-09:
@@ -131,12 +109,14 @@ pub(crate) fn plan_deletion(
 /// variable limit.
 pub(crate) const IN_CHUNK: usize = 500;
 
-/// Maximum compiled statements admitted for one filter. Chunking is
+/// Maximum compiled statements admitted for one filter.
+///
+/// Chunking is
 /// multiplicative: `k` lists of 501 values compile to `2^k` statements and
 /// lists of 1001 to `3^k`; 729 statements measured 1.4 s in TypeScript and
 /// 5.1 s in Rust. 1024 admits 32×32 chunks (two lists of 16 000 values)
 /// while refusing eleven 501-value lists.
-pub(crate) const MAX_FILTER_PLANS: usize = 1024;
+pub const MAX_FILTER_PLANS: usize = 1024;
 
 fn chunk_factor<T: Eq + Hash>(values: &[T]) -> usize {
     values
@@ -225,120 +205,91 @@ pub(crate) fn non_empty_window(filter: &Filter) -> Option<TimeWindow> {
 }
 
 /// Bound on pending `(target id, deleter pubkey)` NIP-09 entries per store.
+///
 /// The fair-share victim is the account with the most entries, ties going to
 /// the account whose oldest entry is newest; that account loses its oldest
 /// entry. A flooding deleter therefore displaces itself first. Worst case,
 /// cutting another deleter down to `k` retained entries requires about
 /// `MAX / k` distinct signed deleter keys (about 100 000 signed events for a
 /// single-entry deleter).
-pub(crate) const MAX_PENDING_DELETIONS: usize = 100_000;
+pub const MAX_PENDING_DELETIONS: usize = 100_000;
 
-#[derive(Debug, Default)]
-struct PendingAccount {
-    /// `seq → target id`; the first entry is the account's oldest.
-    entries: BTreeMap<u64, EventId>,
+/// Bound on direct id and coordinate tombstones per store.
+///
+/// The value and
+/// victim rule match `MAX_PENDING_DELETIONS`; an evicted id tombstone can let
+/// that event be accepted again, while evicting another account's entries is
+/// Sybil-limited.
+pub const MAX_TOMBSTONES: usize = 100_000;
+
+#[derive(Debug)]
+struct LedgerAccount<K> {
+    /// `seq → entry key`; the first entry is the account's oldest.
+    entries: BTreeMap<u64, K>,
     oldest_seq: u64,
 }
 
-/// Bounded pending-deletion ledger keyed by `(target id, deleter pubkey)`.
-/// Duplicate inserts keep the original sequence.
+/// Bounded fair-share ledger keyed by one entry key. Duplicate inserts keep
+/// the original sequence; over-cap insertion evicts the victim account's
+/// oldest entry.
 #[derive(Debug)]
-pub(crate) struct PendingDeletions {
+pub(crate) struct FairShareLedger<K>
+where
+    K: Clone + Eq + Hash,
+{
     cap: usize,
     next_seq: u64,
-    size: usize,
-    by_id: HashMap<EventId, BTreeMap<PublicKey, u64>>,
-    accounts: HashMap<PublicKey, PendingAccount>,
+    entries: HashMap<K, (PublicKey, u64)>,
+    accounts: HashMap<PublicKey, LedgerAccount<K>>,
     /// `(count, oldest_seq, pubkey)`; the last tuple is the eviction victim.
     rank: BTreeSet<(usize, u64, PublicKey)>,
 }
 
-impl PendingDeletions {
+impl<K> FairShareLedger<K>
+where
+    K: Clone + Eq + Hash,
+{
     pub(crate) fn new(cap: usize) -> Self {
         Self {
             cap,
             next_seq: 1,
-            size: 0,
-            by_id: HashMap::new(),
+            entries: HashMap::new(),
             accounts: HashMap::new(),
             rank: BTreeSet::new(),
         }
     }
 
-    pub(crate) fn has(&self, id: &EventId, pubkey: &PublicKey) -> bool {
-        self.by_id
-            .get(id)
-            .is_some_and(|rows| rows.contains_key(pubkey))
+    pub(crate) fn has(&self, key: &K) -> bool {
+        self.entries.contains_key(key)
     }
 
-    /// Insert one entry; returns the evicted pair when the cap victimizes one.
-    pub(crate) fn insert(
-        &mut self,
-        id: EventId,
-        pubkey: PublicKey,
-    ) -> Option<(EventId, PublicKey)> {
-        if self.has(&id, &pubkey) {
+    /// Insert one entry; returns the evicted key and deleter when capped.
+    pub(crate) fn insert(&mut self, key: K, pubkey: PublicKey) -> Option<(K, PublicKey)> {
+        if self.entries.contains_key(&key) {
             return None;
         }
         let seq = self.next_seq;
         self.next_seq += 1;
-        self.put(id, pubkey, seq);
-        if self.size <= self.cap {
+        self.put(key, pubkey, seq);
+        if self.entries.len() <= self.cap {
             return None;
         }
         let (_, _, victim) = *self.rank.iter().next_back()?;
         let oldest_seq = self.accounts.get(&victim)?.entries.keys().next().copied()?;
-        let oldest_id = self
+        let oldest_key = self
             .accounts
             .get(&victim)?
             .entries
-            .get(&oldest_seq)
-            .copied()?;
-        self.remove(oldest_id, victim);
-        Some((oldest_id, victim))
+            .get(&oldest_seq)?
+            .clone();
+        self.remove_key(&oldest_key);
+        Some((oldest_key, victim))
     }
 
-    /// Remove every pending entry for one consumed target id; returns deleters sorted by key.
-    pub(crate) fn remove_id(&mut self, id: &EventId) -> Vec<PublicKey> {
-        let Some(rows) = self.by_id.get(id).cloned() else {
-            return Vec::new();
-        };
-        let pubkeys: Vec<PublicKey> = rows.into_keys().collect();
-        for pubkey in &pubkeys {
-            self.remove(*id, *pubkey);
-        }
-        pubkeys
-    }
-
-    fn put(&mut self, id: EventId, pubkey: PublicKey, seq: u64) {
-        self.by_id.entry(id).or_default().insert(pubkey, seq);
-        self.remove_rank(pubkey);
-        let account = self
-            .accounts
-            .entry(pubkey)
-            .or_insert_with(|| PendingAccount {
-                entries: BTreeMap::new(),
-                oldest_seq: seq,
-            });
-        account.entries.insert(seq, id);
-        self.size += 1;
-        self.insert_rank(pubkey);
-    }
-
-    fn remove(&mut self, id: EventId, pubkey: PublicKey) {
-        let mut empty_id = false;
-        let mut seq = None;
-        if let Some(rows) = self.by_id.get_mut(&id) {
-            seq = rows.remove(&pubkey);
-            empty_id = rows.is_empty();
-        }
-        let Some(seq) = seq else {
+    pub(crate) fn remove_key(&mut self, key: &K) {
+        let Some((pubkey, seq)) = self.entries.remove(key) else {
             return;
         };
-        if empty_id {
-            self.by_id.remove(&id);
-        }
-        self.size -= 1;
         self.remove_rank(pubkey);
         let mut remove_account = false;
         if let Some(account) = self.accounts.get_mut(&pubkey) {
@@ -353,6 +304,20 @@ impl PendingDeletions {
         } else {
             self.insert_rank(pubkey);
         }
+    }
+
+    fn put(&mut self, key: K, pubkey: PublicKey, seq: u64) {
+        self.entries.insert(key.clone(), (pubkey, seq));
+        self.remove_rank(pubkey);
+        let account = self
+            .accounts
+            .entry(pubkey)
+            .or_insert_with(|| LedgerAccount {
+                entries: BTreeMap::new(),
+                oldest_seq: seq,
+            });
+        account.entries.insert(seq, key);
+        self.insert_rank(pubkey);
     }
 
     fn insert_rank(&mut self, pubkey: PublicKey) {
@@ -370,6 +335,80 @@ impl PendingDeletions {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct PendingKey {
+    id: EventId,
+    pubkey: PublicKey,
+}
+
+/// Bounded pending-deletion ledger keyed by `(target id, deleter pubkey)`.
+#[derive(Debug)]
+pub(crate) struct PendingDeletions {
+    ledger: FairShareLedger<PendingKey>,
+    by_id: HashMap<EventId, BTreeSet<PublicKey>>,
+}
+
+impl PendingDeletions {
+    pub(crate) fn new(cap: usize) -> Self {
+        Self {
+            ledger: FairShareLedger::new(cap),
+            by_id: HashMap::new(),
+        }
+    }
+
+    pub(crate) fn has(&self, id: &EventId, pubkey: &PublicKey) -> bool {
+        self.ledger.has(&PendingKey {
+            id: *id,
+            pubkey: *pubkey,
+        })
+    }
+
+    /// Insert one entry; returns the evicted pair when the cap victimizes one.
+    pub(crate) fn insert(
+        &mut self,
+        id: EventId,
+        pubkey: PublicKey,
+    ) -> Option<(EventId, PublicKey)> {
+        let key = PendingKey { id, pubkey };
+        let evicted = self.ledger.insert(key, pubkey);
+        if self.ledger.has(&key) {
+            self.by_id.entry(id).or_default().insert(pubkey);
+        }
+        evicted.map(|(evicted_key, victim)| {
+            let remove_id = self
+                .by_id
+                .get_mut(&evicted_key.id)
+                .is_some_and(|rows| rows.remove(&evicted_key.pubkey) && rows.is_empty());
+            if remove_id {
+                self.by_id.remove(&evicted_key.id);
+            }
+            (evicted_key.id, victim)
+        })
+    }
+
+    /// Remove every pending entry for one consumed target id; returns deleters sorted by key.
+    pub(crate) fn remove_id(&mut self, id: &EventId) -> Vec<PublicKey> {
+        let Some(rows) = self.by_id.remove(id) else {
+            return Vec::new();
+        };
+        let pubkeys: Vec<PublicKey> = rows.into_iter().collect();
+        for pubkey in &pubkeys {
+            self.ledger.remove_key(&PendingKey {
+                id: *id,
+                pubkey: *pubkey,
+            });
+        }
+        pubkeys
+    }
+}
+
+/// Direct tombstone key in the shared fair-share ledger.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum TombstoneKey {
+    Id(EventId),
+    Coord(Coordinate),
+}
+
 /// In-memory NIP-09 tombstones, shared with the memory backend.
 #[derive(Debug)]
 pub(crate) struct DeletionState {
@@ -379,6 +418,8 @@ pub(crate) struct DeletionState {
     pub(crate) pending: PendingDeletions,
     /// `coordinate → max until`.
     pub(crate) coordinates: BTreeMap<Coordinate, Timestamp>,
+    /// Shared fair-share ledger for every direct id/coordinate tombstone.
+    pub(crate) tombstones: FairShareLedger<TombstoneKey>,
 }
 
 impl Default for DeletionState {
@@ -387,16 +428,73 @@ impl Default for DeletionState {
             ids: BTreeSet::new(),
             pending: PendingDeletions::new(MAX_PENDING_DELETIONS),
             coordinates: BTreeMap::new(),
+            tombstones: FairShareLedger::new(MAX_TOMBSTONES),
         }
     }
 }
 
 impl DeletionState {
+    #[cfg(test)]
+    fn with_tombstone_cap(cap: usize) -> Self {
+        Self {
+            tombstones: FairShareLedger::new(cap),
+            ..Self::default()
+        }
+    }
+
+    /// Adds one direct id tombstone; returns the capped victim, if any.
+    pub(crate) fn add_id_tombstone(
+        &mut self,
+        id: EventId,
+        deleter: PublicKey,
+    ) -> Option<(TombstoneKey, PublicKey)> {
+        self.ids.insert(id);
+        let evicted = self.tombstones.insert(TombstoneKey::Id(id), deleter);
+        if let Some((evicted_key, _)) = &evicted {
+            self.drop_tombstone_key(evicted_key);
+        }
+        evicted
+    }
+
+    pub(crate) fn add_coordinate_tombstone(
+        &mut self,
+        key: &Coordinate,
+        until: Timestamp,
+        deleter: PublicKey,
+    ) -> Option<(TombstoneKey, PublicKey)> {
+        let prev = self.coordinates.get(key).copied();
+        self.coordinates.insert(
+            key.clone(),
+            prev.map_or(until, |previous| previous.max(until)),
+        );
+        if prev.is_some() {
+            return None;
+        }
+        let evicted = self
+            .tombstones
+            .insert(TombstoneKey::Coord(key.clone()), deleter);
+        if let Some((evicted_key, _)) = &evicted {
+            self.drop_tombstone_key(evicted_key);
+        }
+        evicted
+    }
+
+    fn drop_tombstone_key(&mut self, key: &TombstoneKey) {
+        match key {
+            TombstoneKey::Id(id) => {
+                self.ids.remove(id);
+            }
+            TombstoneKey::Coord(coordinate) => {
+                self.coordinates.remove(coordinate);
+            }
+        }
+    }
+
     /// Folds a deletion plan into the state: covered ids become direct
     /// tombstones, unknown ones pending, coordinates keep the max `until`.
-    pub(crate) fn absorb(&mut self, plan: &DeletionPlan) {
+    pub(crate) fn absorb(&mut self, plan: &DeletionPlan, deleter: PublicKey) {
         for id in &plan.remove_ids {
-            self.ids.insert(*id);
+            self.add_id_tombstone(*id, deleter);
             self.pending.remove_id(id);
         }
         for (id, pubkey) in &plan.pending_ids {
@@ -405,12 +503,7 @@ impl DeletionState {
             }
         }
         for (key, until) in &plan.coordinates {
-            let prev = self
-                .coordinates
-                .get(key)
-                .copied()
-                .unwrap_or_else(|| Timestamp::from_secs(0));
-            self.coordinates.insert(key.clone(), prev.max(*until));
+            self.add_coordinate_tombstone(key, *until, key.pubkey());
         }
     }
 }
@@ -530,15 +623,16 @@ mod tests {
         clippy::cast_possible_truncation,
         clippy::missing_assert_message,
         clippy::excessive_nesting,
-        clippy::too_many_lines,
-        clippy::cognitive_complexity,
         reason = "vector assertions build synthetic filters directly"
     )]
 
-    use nk_core::{Event, EventId, Kind, PublicKey, SingleLetterTag, Timestamp};
+    use nk_core::{Coordinate, EventId, Kind, PublicKey, SingleLetterTag, Timestamp};
 
-    use super::{Filter, MAX_FILTER_PLANS, PendingDeletions, filter_plan_count};
-    use crate::{Error, EventStore, MemoryStore};
+    use std::str::FromStr;
+
+    use super::{
+        DeletionState, Filter, MAX_FILTER_PLANS, PendingDeletions, TombstoneKey, filter_plan_count,
+    };
 
     fn bytes32(i: u64) -> [u8; 32] {
         let mut bytes = [0u8; 32];
@@ -550,7 +644,7 @@ mod tests {
         format!("{i:064x}")
     }
 
-    fn vector_filter(case: &serde_json::Value) -> Filter {
+    pub(crate) fn vector_filter(case: &serde_json::Value) -> Filter {
         let mut filter = Filter::new();
         for entry in case["fields"].as_array().unwrap() {
             let field = entry["field"].as_str().unwrap();
@@ -578,48 +672,16 @@ mod tests {
     }
 
     fn vector_cases() -> Vec<serde_json::Value> {
-        serde_json::from_str::<serde_json::Value>(include_str!(
-            "../../../vectors/store/filter-plans.json"
-        ))
-        .unwrap()["cases"]
+        serde_json::from_str::<serde_json::Value>(include_str!("testdata/filter-plans.json"))
+            .unwrap()["cases"]
             .as_array()
             .unwrap()
             .clone()
     }
 
-    fn assert_refused<T>(result: &crate::Result<T>, plans: usize, label: &str) {
-        match result {
-            Err(Error::FilterTooComplex {
-                plans: got,
-                max: MAX_FILTER_PLANS,
-            }) => assert_eq!(*got, plans, "{label}"),
-            _ => panic!("{label}: expected FilterTooComplex"),
-        }
-    }
-
-    fn assert_store_refusal(store: &impl EventStore, filter: &Filter, plans: usize, label: &str) {
-        assert_refused(
-            &store.query(std::slice::from_ref(filter)),
-            plans,
-            &format!("{label} query"),
-        );
-        assert_refused(
-            &store.count(std::slice::from_ref(filter)),
-            plans,
-            &format!("{label} count"),
-        );
-        assert_refused(
-            &store.negentropy_items(filter),
-            plans,
-            &format!("{label} negentropy"),
-        );
-    }
-
     fn pending_vector_cases() -> Vec<serde_json::Value> {
-        serde_json::from_str::<serde_json::Value>(include_str!(
-            "../../../vectors/store/pending-deletions.json"
-        ))
-        .unwrap()["cases"]
+        serde_json::from_str::<serde_json::Value>(include_str!("testdata/pending-deletions.json"))
+            .unwrap()["cases"]
             .as_array()
             .unwrap()
             .clone()
@@ -631,27 +693,6 @@ mod tests {
 
     fn public_key(value: &serde_json::Value) -> PublicKey {
         PublicKey::from_hex(value.as_str().unwrap()).unwrap()
-    }
-
-    #[test]
-    fn expiration_vectors() {
-        let vector: serde_json::Value =
-            serde_json::from_str(include_str!("../../../vectors/store/expiration.json")).unwrap();
-        for case in vector["cases"].as_array().unwrap() {
-            let event_json = serde_json::json!({
-                "id": hex(1),
-                "pubkey": hex(2),
-                "created_at": 1,
-                "kind": 1,
-                "tags": case["tags"],
-                "content": "",
-                "sig": format!("{}{}", hex(3), hex(4)),
-            });
-            let event = Event::from_json(&event_json.to_string()).unwrap();
-            let got = super::expiration(&event).map(Timestamp::as_secs);
-            let want = case["expiration"].as_u64();
-            assert_eq!(got, want, "{}", case["name"]);
-        }
     }
 
     #[test]
@@ -688,7 +729,7 @@ mod tests {
             }
             let mut got: Vec<(String, String)> = Vec::new();
             for (id, rows) in &ledger.by_id {
-                for pubkey in rows.keys() {
+                for pubkey in rows {
                     got.push((id.to_hex(), pubkey.to_hex()));
                 }
             }
@@ -705,6 +746,100 @@ mod tests {
                 })
                 .collect();
             assert_eq!(got, want, "{name} final");
+        }
+    }
+
+    fn tombstone_vector_cases() -> Vec<serde_json::Value> {
+        serde_json::from_str::<serde_json::Value>(include_str!("testdata/tombstones.json")).unwrap()
+            ["cases"]
+            .as_array()
+            .unwrap()
+            .clone()
+    }
+
+    fn tombstone_key_text(key: &TombstoneKey) -> (String, String) {
+        match key {
+            TombstoneKey::Id(id) => ("id".to_owned(), id.to_hex()),
+            TombstoneKey::Coord(coordinate) => ("coord".to_owned(), coordinate.to_string()),
+        }
+    }
+
+    fn tombstone_evicted_json(evicted: Option<(TombstoneKey, PublicKey)>) -> serde_json::Value {
+        evicted.map_or(serde_json::Value::Null, |(key, deleter)| {
+            let (kind, key) = tombstone_key_text(&key);
+            serde_json::json!({"kind": kind, "key": key, "deleter": deleter.to_hex()})
+        })
+    }
+
+    #[test]
+    fn tombstone_ledger_vectors() {
+        for case in tombstone_vector_cases() {
+            let name = case["name"].as_str().unwrap();
+            let mut state =
+                DeletionState::with_tombstone_cap(case["cap"].as_u64().unwrap() as usize);
+            for op in case["ops"].as_array().unwrap() {
+                let deleter = public_key(&op["deleter"]);
+                let evicted = match op["op"].as_str().unwrap() {
+                    "id" => state.add_id_tombstone(event_id(&op["key"]), deleter),
+                    "coord" => {
+                        let coordinate = Coordinate::from_str(op["key"].as_str().unwrap()).unwrap();
+                        state.add_coordinate_tombstone(
+                            &coordinate,
+                            Timestamp::from_secs(op["until"].as_u64().unwrap()),
+                            deleter,
+                        )
+                    }
+                    other => panic!("unknown op {other}"),
+                };
+                assert_eq!(
+                    tombstone_evicted_json(evicted),
+                    op["evicted"],
+                    "{name} eviction"
+                );
+            }
+            let mut got: Vec<serde_json::Value> = state
+                .tombstones
+                .entries
+                .iter()
+                .map(|(key, (deleter, seq))| {
+                    let (kind, key) = tombstone_key_text(key);
+                    let mut row = serde_json::json!({
+                        "kind": kind,
+                        "key": key,
+                        "deleter": deleter.to_hex(),
+                        "seq": seq,
+                    });
+                    if row["kind"] == "coord" {
+                        let coordinate =
+                            Coordinate::from_str(row["key"].as_str().unwrap()).unwrap();
+                        row["until"] = serde_json::json!(state.coordinates[&coordinate].as_secs());
+                    }
+                    row
+                })
+                .collect();
+            got.sort_by_key(|row| row["seq"].as_u64().unwrap());
+            assert_eq!(
+                serde_json::Value::Array(got),
+                serde_json::Value::Array(case["final"].as_array().unwrap().clone()),
+                "{name} final"
+            );
+            for row in case["uncovered"].as_array().unwrap() {
+                match row["kind"].as_str().unwrap() {
+                    "id" => assert!(
+                        !state.ids.contains(&event_id(&row["key"])),
+                        "{name} uncovered"
+                    ),
+                    "coord" => {
+                        let coordinate =
+                            Coordinate::from_str(row["key"].as_str().unwrap()).unwrap();
+                        assert!(
+                            !state.coordinates.contains_key(&coordinate),
+                            "{name} uncovered"
+                        );
+                    }
+                    other => panic!("unknown kind {other}"),
+                }
+            }
         }
     }
 
@@ -727,25 +862,6 @@ mod tests {
                 case["refused"].as_bool().unwrap(),
                 "{name} refused",
             );
-        }
-    }
-
-    #[test]
-    fn stores_refuse_complex_vector_filters() {
-        for case in vector_cases()
-            .into_iter()
-            .filter(|case| case["refused"].as_bool().unwrap())
-        {
-            let name = case["name"].as_str().unwrap();
-            let filter = vector_filter(&case);
-            let plans = filter_plan_count(&filter);
-            let memory = MemoryStore::new();
-            assert_store_refusal(&memory, &filter, plans, &format!("memory {name}"));
-            #[cfg(feature = "sqlite")]
-            {
-                let sqlite = crate::SqliteStore::open_in_memory().unwrap();
-                assert_store_refusal(&sqlite, &filter, plans, &format!("sqlite {name}"));
-            }
         }
     }
 }

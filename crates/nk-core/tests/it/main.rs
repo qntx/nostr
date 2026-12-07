@@ -1,3 +1,7 @@
+#![allow(
+    clippy::disallowed_methods,
+    reason = "tests and benches may parse fixture JSON freely"
+)]
 //! Shared-vector conformance: every `core.*` capability from
 //! `parity.json` plus the official BIP-340 CSV, run against `nk-core`
 //! with no divergence registry, skip list, or expected-failure list.

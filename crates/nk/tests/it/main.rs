@@ -1,3 +1,7 @@
+#![allow(
+    clippy::disallowed_methods,
+    reason = "tests and benches may parse fixture JSON freely"
+)]
 //! Integration tests: `Relay` + `Subscription` against `testing::MockRelay`.
 
 #![allow(
@@ -20,7 +24,7 @@ use nk::relay::{CloseReason, FetchEnd, Relay, RelayOptions, RelayStatus, Subscri
 use std::sync::Arc;
 
 use nk::testing::MockRelay;
-use nk_core::{Event, EventBuilder, Filter, Keys, Kind, SecretKey, Timestamp};
+use nk_core::{Event, EventBuilder, Filter, Keys, Kind, SecretKey, Tag, Timestamp};
 
 pub(crate) fn keys() -> Keys {
     Keys::new(SecretKey::from_bytes([9; 32]).expect("fixed key"))
@@ -98,6 +102,7 @@ mod gossip;
 #[cfg(feature = "http")]
 mod http;
 mod lifecycle;
+mod limits;
 mod nip46;
 mod pool;
 mod relay;

@@ -62,3 +62,10 @@ JSON files share a single envelope:
 
 `vectors/core/*.json` are generated deterministically by
 `bun packages/nostr/scripts/parity/gen/all.ts` (`gen/core.ts`, `gen/nip19.ts`); never edit them by hand.
+
+`vectors/core/shared-limits.json` intentionally uses a top-level `limits`
+object rather than the usual `cases` array: it pins implementation limits by
+neutral name. TS-only implementation limits are deliberately absent — the
+conversation-key cache size and the TS pool `maxRelays` soft cap (64,
+configurable) versus nk `MAX_ROUTED_RELAYS` (256, hard) are different
+mechanisms by design, not shared protocol constants.

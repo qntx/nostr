@@ -4,6 +4,7 @@ import { MessageError, toError } from "../core/error.ts";
 import type { Event, EventTemplate } from "../core/event.ts";
 import { canonicalizeFilter, canonicalizeFilters } from "../core/filter.ts";
 import type { Filter } from "../core/filter.ts";
+import { MAX_PEER_MESSAGE_CHARS } from "../core/limits.ts";
 import {
   assertSubscriptionId,
   createSubscriptionId,
@@ -35,6 +36,18 @@ import { DEFAULT_PING_INTERVAL_MS, DEFAULT_PING_TIMEOUT_MS, PingLoop } from "./p
 import { SubscriptionRegistry } from "./subscription-registry.ts";
 import type { Closer, RelaySubscription, SubscribeOptions } from "./subscription.ts";
 import type { WebSocketConstructor, WebSocketLike } from "./websocket.ts";
+
+/** Keep the first `MAX_PEER_MESSAGE_CHARS` Unicode scalar values without splitting a surrogate pair. */
+function capPeerMessage(message: string): string {
+  let index = 0;
+  let count = 0;
+  while (index < message.length && count < MAX_PEER_MESSAGE_CHARS) {
+    const codePoint = message.codePointAt(index) ?? 0;
+    index += codePoint > 0xffff ? 2 : 1;
+    count += 1;
+  }
+  return index === message.length ? message : message.slice(0, index);
+}
 
 /**
  * Relay lifecycle states:
@@ -73,6 +86,8 @@ export type RelayOptions = {
   enablePing?: boolean | undefined;
   pingIntervalMs?: number | undefined;
   pingTimeoutMs?: number | undefined;
+  /** Distinct-event cap for one fetch. Reaching beyond it rejects and discards the collection. */
+  maxFetchEvents?: number | undefined;
   /** When set, CLOSED/OK `auth-required:` triggers AUTH then retries the REQ/EVENT/COUNT. */
   authSigner?: ((template: EventTemplate) => Promise<Event>) | undefined;
 };
@@ -123,6 +138,9 @@ type SocketHandlers = {
 export const DEFAULT_REQUEST_TIMEOUT_MS = 4400;
 export const DEFAULT_CONNECT_TIMEOUT_MS = 5000;
 
+/** Default distinct-event cap for one fetch; reaching beyond it fails the fetch. */
+export const DEFAULT_MAX_FETCH_EVENTS = 10_000;
+
 /**
  * How long a connection must stay open before the reconnect backoff resets. Without it a relay that
  * accepts and immediately closes is retried at the first backoff step forever, holding the
@@ -160,6 +178,7 @@ export class Relay {
   #verifyDead = false;
   readonly #publishTimeoutMs: number;
   readonly #connectTimeoutMs: number;
+  readonly #maxFetchEvents: number;
   readonly #enableReconnect: boolean;
   readonly #backoff: ReadonlyArray<number>;
   #serial = 0;
@@ -184,6 +203,7 @@ export class Relay {
     this.#verify = opts.verifyEvent ?? verifyEvent;
     this.#publishTimeoutMs = opts.publishTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
     this.#connectTimeoutMs = opts.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS;
+    this.#maxFetchEvents = opts.maxFetchEvents ?? DEFAULT_MAX_FETCH_EVENTS;
     this.#enableReconnect = opts.enableReconnect ?? false;
     this.#backoff = opts.reconnectBackoffMs ?? DEFAULT_BACKOFF;
     this.#enablePing = opts.enablePing ?? false;
@@ -666,7 +686,8 @@ export class Relay {
         break;
       }
       case "CLOSED": {
-        const [, subId, reason, params] = msg;
+        const [, subId, uncappedReason, params] = msg;
+        const reason = capPeerMessage(uncappedReason);
         if (this.#ping.finishDummyPing(subId)) {
           return;
         }
@@ -697,7 +718,8 @@ export class Relay {
         break;
       }
       case "OK": {
-        const [, eventId, ok, message, params] = msg;
+        const [, eventId, ok, uncappedMessage, params] = msg;
+        const message = capPeerMessage(uncappedMessage);
         const waiter = this.#ok.handleOk(
           eventId,
           ok,
@@ -735,8 +757,8 @@ export class Relay {
         dispatchNegMessage(this.#neg, msg);
         break;
       case "NOTICE": {
-        const [, notice] = msg;
-        this.#events.emit("notice", notice);
+        const [, uncappedNotice] = msg;
+        this.#events.emit("notice", capPeerMessage(uncappedNotice));
         break;
       }
       case "AUTH": {
@@ -830,6 +852,7 @@ export class Relay {
       timeoutMs: opts?.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS,
       signal: opts?.signal,
       id: opts?.id,
+      maxFetchEvents: this.#maxFetchEvents,
     });
   }
 

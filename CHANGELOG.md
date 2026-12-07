@@ -11,295 +11,215 @@ A `vX.Y.Z` tag runs `publish-npm.yml` (publishing `packages/nostr`, `packages/no
 
 ### Security
 
-- `NwcClient` never publishes a request after its `signal` aborted or `close()` ran: each request
-  owns one cancellation scope registered before its first await, every step (encryption
-  negotiation, encrypt, sign, response-subscription wait, publish) re-checks it, and cancellation
-  settles the caller synchronously (audit F4). `Nip46Signer` requests get the same scope:
-  `close()` while the client signer is encrypting or signing rejects the request and nothing is
-  published.
-- NIP-42: at most one AUTH signature is in flight per connection, challenges arriving meanwhile
-  coalesce onto one follow-up that signs the latest, and a connection gets at most
-  `MAX_AUTH_SIGNATURES_PER_CONNECTION` (8) signatures, after which challenges are ignored and
-  `authlimit` is emitted once (audit F5). The reconnect backoff resets only after a connection
-  stayed open `STABLE_CONNECTION_MS` (10 s), so an accept-then-close relay cannot hold the
-  reconnect rate (and a fresh AUTH budget) at the first backoff step.
-- `KeysSigner`/`DelegatedSigner` keep NIP-44 conversation keys in one bounded LRU
-  (`CONVERSATION_KEY_CACHE_SIZE`, 256) that zero-fills evicted and disposed keys and inserts a key
-  only after the operation succeeded; NIP-59 unwrap marks the gift-wrap layer's ephemeral peer
-  `{ cache: false }`, so one-off peers are never cached (audit F6).
-- Relay URLs learned from untrusted data — NIP-19 pointer hints, `e`/`a` tag hints, NIP-65 and
-  kind-10050 lists, bunker pointers and `switch_relays` results — pass through one admission
-  function before any socket is opened: explicit `wss://` (`ws://` only for `.onion` or with
-  `allowInsecure`), loopback/RFC 1918/link-local/ULA/`.local` hosts dropped unless
-  `allowPrivateHosts`, de-duplicated, at most 3 per pointer or event (audit F7). Previously one
-  `nevent` with 150 hints opened 150 sockets.
-- NIP-46 `auth_url` is passed to `onAuthUrl` at most once per request and only as an `https:` URL
-  without credentials; anything else is reported through `onError` (audit F8). A
-  `nostrconnect://` handshake that times out or aborts while its signer is being built closes
-  that signer, and a closed signer no longer resubscribes from an in-flight `switch_relays`
-  (audit F9).
-- NIP-05, NIP-11 and Blossom HTTP exchanges have a whole-exchange deadline (`HTTP_TIMEOUT_MS`,
-  10 s, also when the fetch adapter ignores the abort signal) and a response-size cap enforced
-  from `content-length` and while reading the body stream (`MAX_JSON_BYTES` 1 MiB,
-  `MAX_BLOB_BYTES` 16 MiB); a response with neither a body stream nor a `content-length` is
-  refused instead of buffered (audit F12).
-- NIP-05 `names`/`relays` lookups use own properties only and return only 64-hex pubkeys:
-  `queryProfile("constructor@example.com")` no longer returns `{ pubkey: Object }` (audit F11).
-- `subscribePrivateMessages` and every `onEventSeen` consumer only see EVENTs that matched the
-  REQ filters and verified; the DM receipt buffer and the fan-in, DM and outbox dedupe sets are
-  bounded (`RecentIds`, `RECENT_EVENT_IDS` 10 000) (audit F14).
-- `@qntx/nostr-wasm` wipes the whole scratch region after every secret-bearing call (sign,
-  public key, ECDH), so neither the ECDH shared secret nor the secret key or `aux` bytes stay in
-  linear memory (audit F15). The native `ecdhX` wipes its output buffer before throwing.
-- Relay ingest accepts an event only when the verifier returns exactly `true`; any other return
-  value (a Promise, `1`) disables the verifier like a throw and emits `verifiererror`. NWC
-  response/notification/info checks and NIP-59 unwrap apply the same rule (audit I2).
-- `Client.sync` down-sync requests each id batch with the sync filter intersected with the batch,
-  drops anything outside both, and downloads at most `SYNC_MAX_NEED_PER_RELAY` (10 000) ids per
-  relay per run (audit I3).
-- Blossom `upload`/`mirrorBlob` accept a descriptor only if its `sha256` matches and its `url` is
-  `https:` (or the configured server's own scheme) with the hash in its path; the server's
-  `x-reason` is no longer the error message (audit I5).
-- NIP-49 `encrypt` wipes the derived key and both directions wipe the NFKC password bytes; the
-  key security byte is validated at runtime (audit I6).
-- Once an `NwcClient` has seen an authentic wallet info event advertising `nip44_v2`, it never
-  negotiates NIP-04 for that wallet again; first contact remains exposed to a relay withholding
-  the newest info event, as the spec treats an absent `encryption` tag as NIP-04 (audit I9).
-- Error messages no longer embed input or remote text: relay URLs are shown without userinfo,
-  NIP-05 identifiers, Blossom server URLs, `ncryptsec` strings (also dropped as `cause`), NIP-46
-  connect/logout/ping results, and relay rejection details are not interpolated.
-- Every TS event store and nk-store backend now honours NIP-40 expiration: expired events are
-  refused without deletion/replacement side effects, never surface in reads, and are physically
-  purged at the start of write batches. This is the store-layer privacy enforcement needed by
-  NIP-17 disappearing messages; relay-layer delivery remains outside store scope, and deletion
-  tombstones outlive an expired deletion event.
-
-- NIP-09 pending deletion entries are now keyed by `(target id, deleter pubkey)` and bounded at
-  `MAX_PENDING_DELETIONS` (100,000) with fair-share victim selection in every TS and nk-store
-  backend. A third party's deletion of an unseen id no longer covers the target author's later
-  event, and a flooding deleter evicts its own oldest entries before small accounts. SQLite stores
-  move to schema version 4 with a persistent `pending_deletions` table; IndexedDB stores move to
-  version 7 and replay pending entries in insertion order. `MemoryIndexOptions.maxTombstones` and
-  `ReactiveEventStoreOptions.maxTombstones` now trim id and coordinate tombstones only.
-- Unpaired UTF-16 surrogates are invalid in wire JSON in both languages (rs F-13). TS accepted every shape — literal or `\uXXXX` escape, in keys or values, known or unknown members; Rust accepted them in ignored members, which serde decodes through `IgnoredAny` without decoding escapes. `parseRelayMessage`/`parseClientMessage` (TS) and every nk-core text entry point now reject the whole frame/event/filter with the invalid-JSON error; nk-core reports the new `JsonErrorKind::LoneSurrogate` with the escape's line/column.
-- nk-core secret hygiene: transient secret material is zeroized in `nips::nip19` (bech32 decode working buffer), `nips::nip47` (`NwcUri::from_str` secret hex decoding — the form-decoded intermediate no longer copies the secret), `nips::nip49` (the NFKC-normalized password is collected into a `Zeroizing<String>` preallocated at input byte length x 11, the UAX #15 maximum expansion factor, and the derived scrypt key is zeroized) and `nips::nip44` (HKDF PRK/OKM and message-key buffers); the `zeroize` feature is enabled on `chacha20` and `sha2` so the NIP-44 ChaCha20 cipher state and HMAC/HKDF digest state are wiped on drop. `hkdf` 0.13 and `scrypt` 0.12 expose no zeroize feature; the HMAC state inside `Hkdf` is wiped transitively. (rs F-05 / I-10 / I-13)
-- nk-core: hand-written redacted `Debug` for `nips::nip46::BunkerUri`, `nips::nip46::NostrConnectUri`, `nips::nip46::Request` (`connect` params) and `nips::nip47::NwcUri` — connection secrets print as `"<redacted>"` instead of the value.
-- Errors raised while decoding or parsing no longer echo input text or bytes in any language surface. Rust: `JsonError` no longer carries the `serde_json` message (which quoted input values, e.g. a decrypted NIP-59 rumor) and has no `source()`; its `Display` is `invalid JSON (<kind>) at line L, column C` over the new `JsonErrorKind` (`Syntax`/`Data`/`Eof`/`LoneSurrogate`) and position accessors. `message::Error::UnknownType`, nip19 `UnknownPrefix`/`DecodeError`, nip49 `UnexpectedPrefix`/`UnsupportedVersion`/`InvalidKeySecurity`, `url::Error::UnsupportedScheme` and filter `InvalidTagLetter` no longer embed the input. TS: `hexToBytes`, `normalizeURL`, `parseClientMessage`/`parseRelayMessage`, nip19 `decode`, nip21 `parseNostrURI`, nip98 `unpackEventFromToken`, nip51 private-tag parsing and the ECDH wrapper throw fixed messages with no `cause` from the underlying parser. (ts F2)
-- `parseContent`/`parse_content` (NIP-27) no longer scan quadratic input: trailing closers were re-counted over the whole URL run for every dropped `)`/`]` and every failed `http(s)://`/`ws(s)://` candidate resumed the scan one scalar later, so `"https://a.com/" + ")" * n` and `"http://" * n` cost O(n²) time in both languages. The tokenizer is linear now — same output on every input. (ts F1 / rs F-04)
-- `getToken`/`validateAuthEvent` (TS NIP-98) no longer accept arbitrary objects as the `payload`: anything that was not a string or `Uint8Array` — notably an `ArrayBuffer` or `Blob` — was hashed as `JSON.stringify(payload)`, so binary request bodies silently hashed as `"{}"` and a token could validate against a body it was never bound to. The payload is now `string | Uint8Array` (strings hash as UTF-8, bytes as-is) and anything else throws `TypeError`.
-- nk-core NIP-47: `PayInvoiceParams`/`MakeInvoiceParams` `metadata` was spliced into the request JSON verbatim, so a metadata string like `{},"invoice":"lnbc1evil"` injected a duplicate `invoice` key — a last-duplicate-wins parser (JS `JSON.parse`) would pay the attacker's invoice. The fields now take the new `nips::nip47::Metadata` type, which can only be built by `Metadata::parse` validating and canonicalizing a JSON object (unique member names at every depth, member order preserved, strings re-escaped, wire-profile numbers).
-- nk-core: duplicate object-key detection in the strict wire-JSON parser (`Event`, `UnsignedEvent`, `Filter`, `COUNT` and relay-message decoding) was quadratic in the number of object members — a sub-1MiB relay frame with tens of thousands of keys took seconds to reject. Detection is now linear-log (`BTreeSet`), and the duplicate-key error no longer echoes the key text.
-- Every TS event store and nk-store backend now honours NIP-40 expiration: expired events are
-  refused without deletion/replacement side effects, never surface in reads, and are physically
-  purged at the start of write batches. This is the store-layer privacy enforcement needed by
-  NIP-17 disappearing messages; relay-layer delivery remains outside store scope, and deletion
-  tombstones outlive an expired deletion event.
-
-- NIP-09 pending deletion entries are now keyed by `(target id, deleter pubkey)` and bounded at
-  `MAX_PENDING_DELETIONS` (100,000) with fair-share victim selection in every TS and nk-store
-  backend. A third party's deletion of an unseen id no longer covers the target author's later
-  event, and a flooding deleter evicts its own oldest entries before small accounts. SQLite stores
-  move to schema version 4 with a persistent `pending_deletions` table; IndexedDB stores move to
-  version 7 and replay pending entries in insertion order. `MemoryIndexOptions.maxTombstones` and
-  `ReactiveEventStoreOptions.maxTombstones` now trim id and coordinate tombstones only.
-- nk gossip now admits relay URLs learned from untrusted event data through one policy before they can
-  influence routing or publishing: plain `ws://` remains limited to opt-in or `.onion`, and loopback,
-  private, link-local, and local-resolution hosts (`localhost`, `*.localhost`, `*.local`) are refused by
-  default. This closes F-11, where a third-party `e`/`a` tag relay hint copied into a reply could make
-  `Client::publish` dial an attacker's `ws://` relay.
-- nk NIP-05 lookups refuse private-host domains before any network I/O unless
-  `HttpOptions::allow_private_hosts` is enabled.
-- nk Blossom upload/mirror descriptors must carry a parseable `https` or same-scheme URL whose path
-  contains the blob's lowercase hex hash.
-- nk relay fetches now deduplicate by event id before signature verification and are capped by
-  `RelayOptions::max_fetch_events`; a relay can no longer make one fetch retain unbounded duplicate
-  copies for its whole timeout (F-09).
-- nk relay NIP-42 authentication now bounds every signing/`OK` exchange by `request_timeout`,
-  coalesces rotating challenges into at most one signature in flight, and spends at most eight
-  signatures per connection before waiters fail with the relay's original `auth-required:` reason
-  (F-10/H-3).
-- nk relay reconnect backoff no longer resets when a relay accepts the WebSocket handshake and
-  immediately drops it; only connections stable for at least 10 seconds restart the backoff sequence,
-  matching the TS SDK (H-5).
-- nk's relay driver now yields to the runtime after each inbound text frame, so one buffered frame
-  burst cannot monopolize a current-thread runtime between frames.
-- nk relay pools now hold at most `MAX_ROUTED_RELAYS` (256) routed relays. A new routed relay evicts
-  the least-recently-active idle routed entry, a pool full of busy relays refuses to dial with
-  `relay::Error::PoolFull`, and one lazy sweeper drops routed relays after `PoolOptions::idle_timeout`
-  of inactivity so feed scrolling cannot accumulate sockets and driver tasks (I-12).
-- nk sync downloads now attempt at most 10 000 missing events per run and retain only events that
-  both belong to the requested id chunk and match the caller's sync filter; a malicious or inconsistent
-  relay can no longer smuggle unrelated events into gossip ingest and the local store, and an unbounded
-  `need` list cannot drive unbounded download work (H-1/ts I3).
-- nk stores NIP-46 connection secrets in zeroizing memory and compares secret echoes in constant
-  time, reducing exposure of bunker handshake secrets in memory and timing side channels (F-05/I-13).
-- nk honors at most one validated `https` NIP-46 `auth_url` challenge per request, without
-  credentials in the URL; invalid and repeated challenges can no longer feed applications arbitrary
-  URLs or re-arm the request deadline indefinitely.
+- (both) JSON text is parsed through one strict entry point per language. Unpaired UTF-16
+  surrogates (literal or escaped, in keys or values) invalidate the whole event, frame, filter,
+  document, RPC payload, stored tag array, or token; nk-core reports `JsonErrorKind::LoneSurrogate`.
+  Rust also applies the documented unique-key rule recursively inside ignored unknown values and
+  trailing elements, and duplicate-key detection is linear-log rather than quadratic.
+- (both) Relay URLs learned from untrusted data — NIP-19 pointer hints, `e`/`a` tag hints,
+  NIP-65/kind-10050 lists, bunker pointers, and `switch_relays` — are admitted before any socket:
+  explicit `ws`/`wss` scheme as written, plaintext `ws` only for `.onion` or explicit opt-in,
+  private/loopback/link-local/local hosts denied by default, deduplicated, and at most three hints
+  per source. One operation may route to at most 32 distinct routed relays; configured relays are
+  exempt.
+- (both) Relay `OK`/`CLOSED`/`NOTICE` reasons and NIP-46 remote-signer error strings are capped at
+  512 Unicode scalar values at the session boundary; truncation never splits a surrogate pair or
+  Rust `char`.
+- (both) NIP-42 allows at most one in-flight AUTH signature per connection, coalesces rotating
+  challenges, spends at most 8 signatures per connection before `authlimit`/failure, and resets
+  reconnect backoff only after a 10-second stable connection.
+- (both) Relay fetches deduplicate by event id and cap one fetch at 10,000 distinct events; crossing
+  the cap closes/fails the fetch and discards its collection.
+- (both) NIP-05, NIP-11, and Blossom HTTP exchanges have a 10-second whole-exchange deadline and
+  byte caps enforced while reading: 1 MiB JSON documents and 16 MiB blobs by default. Responses
+  with neither a body stream nor a truthful content length are refused in TS.
+- (both) NIP-05 private-host domains are refused before network I/O unless private hosts are
+  explicitly enabled. TS reports `HttpError.code === "private-host"`; nk reports
+  `http::Error::PrivateHost`.
+- (both) NIP-46 `auth_url` is exposed at most once per request, only as an `https:` URL without
+  credentials. Connection-secret echoes are compared in constant time and secret-bearing debug or
+  display output is redacted.
+- (both) Every event store backend enforces NIP-40 expiration: expired events are refused without
+  deletion/replacement side effects, never surface in reads, and are physically purged at write
+  batches. Fake relays also refuse expired puts and do not serve expired events.
+- (both) NIP-09 pending deletions and direct id/coordinate tombstones are bounded at 100,000 per
+  store with fair-share eviction keyed by deleter account. Pending id entries are keyed by
+  `(target id, deleter pubkey)`, coordinate re-deletion preserves sequence, and SQLite/IndexedDB
+  persist the ledger. The old FIFO `maxTombstones` knobs are removed.
+- (both) Sync downloads request only ids in the current chunk intersected with the sync filter,
+  discard out-of-scope events, download at most 10,000 missing ids per relay per run, and report
+  locally expired downloads separately.
+- (TS) `parseJson` in `@qntx/nostr/core` is the only JSON.parse entry point in package source;
+  malformed text and surrogate-containing documents are rejected as `undefined` without parser
+  input echoes. The oxlint `qntx/json-parse` rule enforces it.
+- (TS) `subscribePrivateMessages` and `onEventSeen` consumers only see verified EVENTs matching
+  their REQ filters; DM receipt buffers and fan-in/outbox dedupe sets are bounded.
+- (TS) Relay ingest accepts only an exact `true` verifier result. Other values and throws disable
+  the backend and emit `verifiererror`; NWC and NIP-59 checks use the same rule.
+- (TS) Event verifier caches are owned by each verifier instance, cannot be poisoned across
+  backends, and signing no longer pre-marks output as verified.
+- (TS) `NwcClient` and `Nip46Signer` do not publish after abort/close, cancellation settles the
+  caller synchronously, and a wallet that authentically advertised NIP-44 v2 never falls back to
+  NIP-04 for that client.
+- (TS) Blossom upload/mirror descriptors must match the blob hash and use `https:` or the
+  configured server's scheme with the hash in the path; server `x-reason` text is not the error
+  message.
+- (TS) NIP-05 `names`/`relays` lookups use own properties only and return only 64-hex pubkeys.
+- (TS) `KeysSigner`/`DelegatedSigner` keep NIP-44 conversation keys in a bounded 256-entry LRU,
+  zero-fill evicted/disposed keys, insert only after success, and do not cache one-off NIP-59
+  ephemeral peers.
+- (TS) `@qntx/nostr-wasm` wipes the whole scratch region after secret-bearing calls; the native
+  `ecdhX` wipes its output buffer before throwing.
+- (nk-core) Secret material is zeroized in NIP-19/NIP-44/NIP-47/NIP-49 paths, including HKDF,
+  message-key, cipher-state, password, and bech32 working buffers where the dependency exposes
+  wiping support.
+- (nk-core) NIP-47 invoice metadata is a validated/canonicalized `Metadata` type, preventing a raw
+  metadata string from injecting duplicate request keys into a last-duplicate-wins parser.
+- (nk-core) `parse_content` and TS `parseContent` are linear-time; adversarial URL runs no longer
+  cost quadratic time.
+- (nk) Relay pools cap routed relays at 256, evict idle entries, fail a full busy pool with
+  `PoolFull`, and yield between inbound frames so one burst cannot monopolize a current-thread
+  runtime.
+- (nk) Sync and gossip ingestion cannot be steered at private/local networks by default; nk
+  `GossipOptions` and `RemoteSignerOptions` expose explicit opt-ins.
+- (both) Error messages no longer embed input or peer-controlled text. Rust JSON and codec errors
+  use fixed categories/positions, TS parsing and codec errors use fixed messages without input
+  causes, and relay URLs are displayed without userinfo.
 
 ### Added
 
-- `admitRelayUrls`, `configuredRelayUrls`, `isPrivateRelayHost`, `AdmittedRelayUrl`,
-  `RelayAdmissionPolicy`, `DEFAULT_RELAY_ADMISSION`, `MAX_RELAY_HINTS_PER_SOURCE`; `Pool.admit`,
-  `Pool.fetchRouted`, `Pool.subscribeRouted`, `RelayDialer`, `AdmittedRoutedJob`,
-  `DEFAULT_MAX_RELAYS`, `PoolOptions.allowPrivateHosts`, `GossipOptions.admission`.
-- `authlimit` event on `Relay` and `Pool`; `MAX_AUTH_SIGNATURES_PER_CONNECTION`,
-  `STABLE_CONNECTION_MS`.
-- `NwcCancelledError`; `Nip46SignerOptions.onError`.
-- `HttpError`, `HttpErrorCode`, `HTTP_TIMEOUT_MS`, `MAX_JSON_BYTES`, `MAX_BLOB_BYTES`,
-  `MAX_SERVER_TEXT_CHARS` (from the nip05, nip11 and blossom entries); `timeoutMs` on every
-  NIP-05/NIP-11/Blossom HTTP function and `maxBytes` on the Blossom functions that read a body.
-- `Nip44DecryptOptions` (optional third parameter of `NostrSigner.nip44Decrypt`),
-  `CONVERSATION_KEY_CACHE_SIZE`.
-- `RecentIds`, `RECENT_EVENT_IDS`, `SYNC_MAX_NEED_PER_RELAY`, `SyncSummary.deferred`.
-- Testing: `createFakeNip46Signer` options `secret`, `authUrlRepeat`, `silentMethods`;
-  `FakeRelayOptions.unscopedNegentropy`; `AUTH_CREATED_AT_WINDOW_SECONDS`.
+- (TS) `admitRelayUrls`, `configuredRelayUrls`, `isPrivateRelayHost`, `AdmittedRelayUrl`,
+  `RelayAdmissionPolicy`, `DEFAULT_RELAY_ADMISSION`, `MAX_RELAY_HINTS_PER_SOURCE`,
+  `MAX_ROUTED_RELAYS_PER_OPERATION`, `Pool.admit`, `Pool.fetchRouted`, `Pool.subscribeRouted`,
+  `RelayDialer`, `AdmittedRoutedJob`, `DEFAULT_MAX_RELAYS`, `PoolOptions.allowPrivateHosts`,
+  and `GossipOptions.admission`.
+- (TS) `DEFAULT_MAX_FETCH_EVENTS`, `RelayOptions.maxFetchEvents`, `RelayTooManyEventsError`,
+  NIP-05 `allowPrivateHosts`, `ReplaceableLoadResult.skippedHints`, `NwcCancelledError`,
+  `Nip46SignerOptions.onError`, `Nip44DecryptOptions`, `CONVERSATION_KEY_CACHE_SIZE`,
+  `SYNC_MAX_NEED_PER_RELAY`, `MAX_PENDING_DELETIONS`, `MAX_TOMBSTONES`, `MAX_FILTER_PLANS`,
+  `GossipOptions`, and `CreateLoadersOptions` exports.
+- (TS) The root facade now also exports `MemoryIndex`, `MemoryIndexOptions`,
+  `MemoryEventStoreOptions`, `SqliteEventStoreOptions`, and `StorageErrorCode` from the storage
+  surface.
+- (TS) `HttpError`, `HttpErrorCode`, `HTTP_TIMEOUT_MS`, `MAX_JSON_BYTES`, `MAX_BLOB_BYTES`,
+  `MAX_SERVER_TEXT_CHARS`, `timeoutMs` HTTP options, Blossom `maxBytes`, `authlimit` on
+  `Relay`/`Pool`, `MAX_AUTH_SIGNATURES_PER_CONNECTION`, and `STABLE_CONNECTION_MS`.
+- (TS) Testing additions: `createFakeNip46Signer` options `secret`, `authUrlRepeat`,
+  `silentMethods`; `FakeRelayOptions.unscopedNegentropy`; `AUTH_CREATED_AT_WINDOW_SECONDS`.
+- (nk-core) `Tags::from_json`, `JsonErrorKind`, strict JSON position accessors, NIP-47
+  `Metadata`, constant-time URI secret comparison, and documented shared limit constants.
+- (nk-store) `MAX_PENDING_DELETIONS`, `MAX_TOMBSTONES`, `MAX_FILTER_PLANS`,
+  `Error::FilterTooComplex`, `Error::UnsupportedSchema`, `PutOutcome::Expired`, and store clock
+  constructors.
+- (nk) `MAX_ROUTED_RELAYS_PER_OPERATION`, `Routing::skipped`, `PublishRouting`,
+  `relay::Error::Skipped`, `relay::Error::TooManyEvents`, `relay::Error::PoolFull`,
+  `http::Error::PrivateHost`, `http::Error::InvalidDescriptorUrl`, `GossipOptions`/
+  `RemoteSignerOptions` admission switches, `SyncReport::expired`, and `SyncReport::deferred`.
+- (both) `eventExpiration`/`Event::expiration` implement the shared NIP-40 accessor semantics.
 
 ### Changed
 
-- **BREAKING:** an aborted or closed `NwcClient` request rejects with `NwcCancelledError` instead
-  of the bare `signal.reason` / `NwcError("client closed")`. `code` is `"not-sent"` (safe to
-  retry) or `"outcome-unknown"` (the request was handed to the relays — do not retry a payment
-  blindly); the abort reason is the `cause`. Consumer action: catch `NwcCancelledError` and branch
-  on `code`.
-- **BREAKING:** `Nip46SignerOptions.authTimeoutMs` is removed; an `auth_url` reply no longer
-  extends the deadline. Consumer action: size `timeoutMs` to cover the user's out-of-band
-  approval.
-- **BREAKING:** relay URLs from untrusted data are admitted as above. Consumer action for
-  development setups on loopback/LAN relays: set `allowInsecure: true` and `allowPrivateHosts:
-  true` on the `Client`/`Pool` (and `GossipOptions.admission` for a custom `Gossip`).
-  `publish({ gossip: true })` uses at most 3 `e`/`a` hints (was 5).
-- **BREAKING:** `PoolOptions.maxRelays` defaults to `DEFAULT_MAX_RELAYS` (64) instead of no cap;
-  the cap stays soft (only idle non-pinned relays are closed). Pass `Number.POSITIVE_INFINITY` to
-  disable.
-- **BREAKING:** `LoaderContextOptions.pool` and `OutboxFeedOptions.pool` are replaced by
-  `dialer: RelayDialer` (a `Pool` satisfies it); `Nip46Transport` needs `admit(urls, max?)` and
-  takes `AdmittedRelayUrl` relays (a `Pool` satisfies it); `Gossip` routes, `RoutedFilter.perRelay`
-  and `Pool.connectedUrls()` return `AdmittedRelayUrl`.
-- **BREAKING:** HTTP failures of NIP-05/NIP-11/Blossom helpers are `HttpError` with `code`
-  (`timeout`, `too-large`, `bad-status`, `bad-content`, `network`), `status` and capped
-  `serverText`; `BlossomError.status` is removed, `BlossomUploadError` has a fixed message and
-  `failures[].error: BlossomError | HttpError`, and `Nip11Error` covers only URL validation.
-  Consumer action: read `HttpError.status`/`serverText` instead of `BlossomError.status`/`message`.
-- **BREAKING:** the `ManualFetch` adapter contract drops `json()`; an adapter response must expose
-  a readable `body` stream or a truthful `content-length`. Consumer action: pre-buffering
-  adapters (e.g. a React Native egress wrapper) report the buffered length as `content-length`.
-  Large Blossom transfers should pass `timeoutMs` (and `maxBytes` where needed).
-- **BREAKING:** `onEventSeen` (Relay, Pool, Client) fires only for verified, filter-matching
-  EVENTs, including duplicates; duplicates are verified when an `onEventSeen` handler is set.
-- **BREAKING:** `SyncSummary` gains the required field `deferred` (need ids beyond the per-relay
-  cap, picked up by the next run).
-- **BREAKING:** `@qntx/nostr-wasm` requires wasm ABI version 5 (`nostr_wipe` export); an older
-  `nostr_wasm.wasm` is rejected at load. `NOSTR_WASM_INTEGRITY` changes accordingly.
-- **BREAKING:** `createFakeNip46Signer` rejects a `connect` whose secret differs from the new
-  `secret` option, and the fake relay rejects AUTH events outside NIP-42's ten-minute
-  `created_at` window. Consumer action: pass `secret` in tests that connect with one.
-  \=======
-- **BREAKING (nk-core):** `JsonError` is now a struct with `kind()`, `line()` and `column()` accessors over the new `JsonErrorKind` enum (`Syntax`/`Data`/`Eof`/`LoneSurrogate`); the tuple variant wrapping `serde_json::Error` is gone, so `source()` no longer yields the serde error (its message quoted input text).
-- **BREAKING (nk-core):** `message::Error::UnknownType` is a unit variant — it no longer carries the offending type string.
-- **BREAKING (nk-core):** nip19 `Error::UnknownPrefix` is a unit variant (no embedded prefix), `DecodeError::Bech32` is a unit variant with no `bech32` source error, and the `hrp` mismatch text is reported as `found: &'static str` instead of echoing the input.
-- **BREAKING (nk-core):** nip49 `Error::UnexpectedPrefix`, `Error::UnsupportedVersion` and `Error::InvalidKeySecurity` are unit variants — they no longer carry input bytes/strings.
-- **BREAKING (nk-core):** `url::Error::UnsupportedScheme` is a unit variant — it no longer carries the scheme string.
-- **BREAKING (nk-core):** filter `Error::InvalidTagLetter` is a unit variant — it no longer carries the offending letters.
-- **BREAKING (nk-core):** `nips::nip47::PayInvoiceParams::metadata` and `MakeInvoiceParams::metadata` are now `Option<Metadata>` instead of `Option<String>`; construct values with `Metadata::parse`/`FromStr` and read them with `Metadata::as_str`. `nips::nip47::Error` gained the `Metadata` variant for failures of that validation.
-- **BREAKING (nk-core):** removed `impl Display` from `nips::nip46::BunkerUri` and `nips::nip46::NostrConnectUri` — they printed the connection secret. Use the new explicit `to_uri()` for the wire encoding; output is unchanged. `nips::nip46::NostrConnectUri::secret` is now a private field with a `secret()` getter.
-- **BREAKING (both):** the NIP-01 `OK`/`CLOSED` `<params>` and NIP-67 EOSE hint handling no longer treats lone-surrogate strings "as absent" — the whole frame is rejected as invalid JSON in both languages. `JsonErrorKind` gained the `LoneSurrogate` variant.
-- **BREAKING (ts):** the NIP-98 `payload` option of `getToken`/`validateAuthEvent` is now typed `string | Uint8Array`; callers convert `ArrayBuffer`/`Blob`/objects explicitly (`new Uint8Array(await req.arrayBuffer())`, `JSON.stringify(obj)`).
-- **BREAKING (both):** `getFilterLimit` (TS) and `Filter::limit_bound` (nk-core) no longer treat an addressable kind without `#d` as one event per author: an author can publish any number of addressable events of one kind (one per `d` value), so such a filter is unbounded. The kind bound is now |authors| × (R + A × |#d|) over distinct replaceable (R) and addressable (A) kinds, applies only when `kinds` and `authors` are both present, every kind is replaceable or addressable, and `#d` is present whenever a kind is addressable; with only replaceable kinds `#d` no longer multiplies the bound.
-- **BREAKING (both):** `isRegularKind` (TS) and `Kind::is_regular` (nk-core) now return `true` for kinds 40000–65535. `classifyKind`/`Kind::class()` is the single decision point — replaceable 0, 3, 10000–19999; ephemeral 20000–29999; addressable 30000–39999; everything else is stored like a regular event — and every `is_*` predicate derives from it. Previously the predicates disagreed with the classification for kinds 40000+.
-
-> > > > > > > origin/main
-
-- **BREAKING:** TS `PutResult` gains `"expired"`. `MemoryEventStore`, `IndexedDbEventStore`,
-  `SqliteEventStore.open`, `MemoryIndex` and `ReactiveEventStore` accept a `now?: () => number`
-  store clock (defaulting to wall-clock seconds); the same clock governs expiry and stamps
-  `firstSeenAt`.
-
-- **BREAKING:** the TS store conformance harness case signature is now
-  `run(open: (options: { now: () => number }) => Promise<EventStore>)` so each case owns its
-  injected clock and backend lifetime.
-
-- **BREAKING (nk-store):** `PutOutcome` gains `Expired`; `MemoryStore` and `SqliteStore` honour NIP-40 expiration, expose `with_clock`, filter expired events from reads, and physically purge them at the start of write batches. The v4 SQLite DDL gains the nullable `events.expiration` column and partial index.
-
-- **BREAKING:** SQLite stores now refuse `user_version` values newer than schema version 4
-  before any write (`nk-store` returns `Error::UnsupportedSchema { found, supported }`; TS throws
-  `StorageError` code `"unsupported-schema"`). IndexedDB version errors map to the same TS error
-  code. Older SQLite schemas and older IndexedDB databases remain cache data and are dropped and
-  recreated empty.
-
-- **BREAKING:** `EventStore.query`, `count` and `negentropyItems` in the TS `MemoryEventStore`,
-  `IndexedDbEventStore` and `SqliteEventStore` — and `query`, `count` and `negentropy_items` in
-  nk-store's `MemoryStore` and `SqliteStore` — now refuse a filter whose IN-list chunks compile to
-  more than `MAX_FILTER_PLANS` (1024) SQL statements, before any backend operation. Such filters
-  previously executed an unbounded cartesian product of chunked statements. TS throws `StorageError`
-  with the new `readonly code: StorageErrorCode` set to `"filter-too-complex"` (`StorageErrorCode`
-  is exported from `@qntx/nostr/storage`; existing errors default to `"backend"`); nk-store returns
-  the new `Error::FilterTooComplex { plans, max }` variant.
-- **BREAKING (nk):** `Routes::write`, `Routes::read`, and `Routes::dm` now return `&[AdmittedUrl]`
-  instead of `&[RelayUrl]`; use `AdmittedUrl::as_url` or `into_url` when a relay URL is needed.
-- nk `GossipOptions::allow_private_hosts` (default `false`) controls private-host relay admission.
-- nk `RemoteSignerOptions::{allow_insecure, allow_private_hosts}` (both default `false`) apply the same
-  admission policy to untrusted NIP-46 `switch_relays` replies; caller-supplied bunker/nostrconnect URI
-  relays remain trusted.
-- **BREAKING (nk):** the per-event relay-hint cap in gossip publishing is now 3 (was 5), matching the
-  TS SDK.
-- **BREAKING (nk):** `HttpOptions::max_response_size` is renamed to `max_blob_size`; JSON documents no
-  longer use that blob cap and are instead capped at `http::MAX_DOCUMENT_SIZE` (1 MiB).
-- **BREAKING (nk):** `HttpClient::get_blob` now takes a per-call `max_size: Option<usize>` argument;
-  `None` uses `HttpOptions::max_blob_size`.
-- nk adds `http::Error::PrivateHost` and `http::Error::InvalidDescriptorUrl`.
-- **BREAKING (nk):** `FetchEnd::Limit` is a new terminal state: a fetch whose filters have an
-  intrinsic bound (`ids`, `limit`, or replaceable/addressable authors) completes as soon as that
-  bound is reached and sends `CLOSE` without waiting for `EOSE`.
-- **BREAKING (nk):** nk adds `relay::Error::TooManyEvents` and
-  `RelayOptions::max_fetch_events` (default `DEFAULT_MAX_FETCH_EVENTS`, 10 000). Crossing the cap
-  fails the fetch and discards its collected events.
-- **BREAKING (nk):** a zero filter bound such as `limit: 0` now completes a fetch immediately with
-  no events and no `REQ` instead of waiting for the relay.
-- **BREAKING (nk):** `RelayPool::new` takes `PoolOptions` instead of `RelayOptions`; `PoolOptions`
-  contains `relay` plus `idle_timeout` (default `DEFAULT_IDLE_TIMEOUT`, 300 seconds).
-- **BREAKING (nk):** `RelayPool::relay` returns `Result<Relay>` and can fail with the new
-  `relay::Error::PoolFull`; `RelayPool::add` configures a relay that is never idle-evicted.
-- **BREAKING (nk):** `ClientOptions::relay` is renamed to `ClientOptions::pool`; the client signer
-  still overwrites `pool.relay.signer`.
-- nk `SyncReport::deferred` counts sync-download ids deferred by the per-run cap, and sync downloads
-  discard events outside the requested chunk or sync filter.
-- nk's crate metadata now builds docs.rs with all features and `docsrs` feature badges; `test-util`
-  remains documented because `MockRelay`/`MockHttp` are supported downstream integration-test APIs.
-- CI now runs the nk/nk-core cargo-fuzz matrix in-repo with per-target input-size limits, committed
-  vector-derived seed corpora, artifact upload on failure, and a two-second per-input timeout;
-  `scripts/check-version.ts` keeps the standalone fuzz lockfile's internal crates in workspace
-  lockstep and `scripts/sync-versions.ts` refreshes only those internal entries.
-- CI pins reusable qntx workflows to the v2.15.0 release commit SHA with Dependabot-updated tag
-  comments; version tags now run the full Rust or Bun CI verification before crate and npm publishes,
-  and a bare-metal `thumbv7em-none-eabihf` nk-core job checks both no_std feature sets for forbidden
-  `getrandom`/`tokio` dependencies.
+- **BREAKING (TS):** `isMarkedFailed` is removed, verification caches are per verifier instance,
+  a backend verifies only by returning exactly `true`, and `finalizeEvent`/`signEvent`
+  output is not pre-marked verified ([migration](MIGRATION.md#typescript-event-verification))
+- **BREAKING (TS):** `Gossip.route` takes a filter array and returns `GossipRouting`
+  (`perRelay`, `remainder`, `skipped`); `RoutedFilter` is removed, and publish results can report
+  `{ status: "skipped" }` relays ([migration](MIGRATION.md#typescript-gossip-routing))
+- **BREAKING (TS):** relay URLs admitted by gossip/routing are branded `AdmittedRelayUrl`:
+  `PubkeyRoutes.write`/`read`/`dm`, `Gossip.outboxRelays`/`inboxRelays`/`dmRelays`,
+  `GossipRouting.perRelay` keys, `groupAuthorsByOutboxRelay` discovery/prefer inputs and returned
+  map keys, `Pool.connectedUrls()`, and `Nip46Transport.subscribe`/`publish` relay parameters
+  ([migration](MIGRATION.md#typescript-admitted-relay-urls))
+- **BREAKING (nk):** `Gossip::publish_relays` returns `PublishRouting` and `Routing` gains
+  `skipped` so callers can account for relays excluded by the operation cap
+  ([migration](MIGRATION.md#rust-gossip-routing))
+- **BREAKING (nk):** `Routes::write`, `Routes::read`, and `Routes::dm` return `&[AdmittedUrl]`;
+  `RelayPool::relay` returns `Result<Relay>` because routed-relay admission can be full
+  ([migration](MIGRATION.md#rust-relay-and-gossip-types))
+- **BREAKING (TS):** `CreateLoadersOptions.pool` and `OutboxFeedOptions.pool` are replaced by
+  `dialer: RelayDialer`; `Nip46Transport` takes admitted relays and exposes an `admit` operation
+  ([migration](MIGRATION.md#loader-context-dialer))
+- **BREAKING (both):** TS `SyncSummary` gains required `expired` and `deferred` fields, nk
+  `SyncReport` gains `expired`, TS `PutResult` gains `"expired"`, and nk-store `PutOutcome` gains
+  `Expired`; stores expose injected clocks for deterministic expiration
+  ([migration](MIGRATION.md#expiration-outcomes))
+- **BREAKING (TS):** `MemoryIndexOptions.maxTombstones` and
+  `ReactiveEventStoreOptions.maxTombstones` are removed, over-complex store filters fail with the
+  typed `filter-too-complex` error, and the store conformance harness callback receives
+  `{ now }` ([migration](MIGRATION.md#store-policy-and-test-harness))
+- **BREAKING (both):** input and peer-controlled text moved out of error messages: TS HTTP
+  failures use `HttpError.code`, nk `relay::Error::Refused` and `nip46::Error::Remote` are struct
+  variants, nk-core `JsonError` is a kind/position struct, and input-carrying codec error fields
+  are removed ([migration](MIGRATION.md#error-variants-stop-echoing-inputs))
+- **BREAKING (TS):** aborted or closed `NwcClient` requests reject with `NwcCancelledError`
+  (`"not-sent"` or `"outcome-unknown"`) instead of the bare abort reason or `NwcError`
+  ([migration](MIGRATION.md#nwc-cancellation-shape))
+- **BREAKING (TS):** `Nip46SignerOptions.authTimeoutMs` is removed; an `auth_url` reply no longer
+  extends the request deadline ([migration](MIGRATION.md#nip-46-transport-options))
+- **BREAKING (TS):** `PoolOptions.maxRelays` now defaults to `DEFAULT_MAX_RELAYS` (64) instead of
+  being uncapped; the soft cap closes only idle non-pinned relays
+  ([migration](MIGRATION.md#typescript-pool-relay-cap))
+- **BREAKING (nk):** `RelayPool::new` takes `PoolOptions` and `ClientOptions::relay` is renamed
+  `ClientOptions::pool`; routed relays are capped and idle-evicted by pool policy
+  ([migration](MIGRATION.md#rust-relay-pool-options))
+- **BREAKING (both):** HTTP adapter and error contracts changed. TS NIP-05/NIP-11/Blossom
+  failures are `HttpError`, `ManualFetch` responses no longer use `json()` and must expose a
+  stream or truthful `content-length`; nk `HttpOptions::max_response_size` is renamed
+  `max_blob_size` and `HttpClient::get_blob` takes a per-call limit
+  ([migration](MIGRATION.md#http-exchange-helpers))
+- **BREAKING (TS):** `@qntx/nostr-wasm` requires wasm ABI version 5 (`nostr_wipe`); older wasm
+  artifacts are rejected at load and `NOSTR_WASM_INTEGRITY` changed
+  ([migration](MIGRATION.md#webassembly-artifact-version))
+- **BREAKING (TS):** `createFakeNip46Signer` requires a matching `secret` when the client connects
+  with one, and fake relays enforce the NIP-42 ten-minute AUTH window
+  ([migration](MIGRATION.md#nip-46-test-doubles))
+- **BREAKING (nk-core):** NIP-47 `PayInvoiceParams::metadata` and `MakeInvoiceParams::metadata`
+  are `Option<Metadata>` instead of `Option<String>`
+  ([migration](MIGRATION.md#nwc-metadata-values))
+- **BREAKING (nk-core):** `Display` is removed from NIP-46 bunker/connect URIs because it printed
+  connection secrets; use explicit `to_uri()`, and read the connect secret with `secret()`
+  ([migration](MIGRATION.md#bunker-uri-secret-encoding))
+- **BREAKING (TS):** NIP-98 `payload` is `string | Uint8Array`; other objects are no longer
+  silently hashed as `"{}"` ([migration](MIGRATION.md#nip-98-payload-type))
+- **BREAKING (both):** replaceable/addressable filter-limit bounds are corrected: an addressable
+  kind without `#d` is unbounded, replaceable-only bounds no longer multiply by `#d`, TS returns
+  `Infinity` when unbounded, and nk-core returns `None`
+  ([migration](MIGRATION.md#filter-limit-inference))
+- **BREAKING (both):** kinds 40000–65535 are regular. `classifyKind`/`Kind::class()` is the single
+  classification decision point and every predicate derives from it
+  ([migration](MIGRATION.md#kind-classification))
+- **BREAKING (both):** SQLite and IndexedDB cache schemas are versioned: newer schemas are refused
+  with `unsupported-schema`/`Error::UnsupportedSchema`, while older cache databases are dropped
+  and recreated empty ([migration](MIGRATION.md#schema-versions))
+- **BREAKING (nk):** `FetchEnd::Limit` is terminal, zero-bound fetches complete without a REQ, and
+  fetch dedupe is bounded by `RelayOptions::max_fetch_events` with `TooManyEvents` on overflow
+  ([migration](MIGRATION.md#rust-fetch-stream-limit))
+- (nk) `GossipOptions::allow_private_hosts` and `RemoteSignerOptions::{allow_insecure,
+  allow_private_hosts}` default to `false` and control relays learned from untrusted data.
+- (nk) `SyncReport::deferred` counts ids deferred by the per-run cap; downloads outside the
+  requested chunk or sync filter are discarded.
+- (nk) docs.rs builds all features with feature badges; `test-util` remains documented as a
+  supported integration-test API.
+- (both) CI now runs the cargo-fuzz matrix in-repo, pins reusable qntx workflows by commit SHA,
+  verifies release tags before publishing, and checks the bare-metal nk-core dependency boundary.
 
 ### Fixed
 
-- The NIP-77 responder truncates an IdList that exceeds the frame limit like the reference
-  `reconcileAux` instead of dropping it and fingerprinting the empty tail, so a large divergence
-  converges instead of reconciling to nothing.
-- nk-store's `PutOutcome::Deleted` documentation now states that a valid deletion event is itself
-  stored (NIP-09 expects deletion requests to remain publishable), matching the TS `PutResult`
-  documentation. This corrects the docs only; store behaviour is unchanged.
-
-- `EventStore.query`, `count` and `negentropyItems` in the TS stores — and `query`, `count` and
-  `negentropy_items` in nk-store — now treat `limit: 0` or an empty inclusive `since`/`until`
-  window as matching nothing before index or SQL planning. nk-store's `MemoryStore` previously
-  panicked on `since > until`; TS `IndexedDbEventStore` previously threw an IndexedDB `DataError`
-  for a `since` beyond `Number.MAX_SAFE_INTEGER` with no `until`.
-
-- nk-store `MemoryStore::put` now resolves NIP-09 `a`-tag deletion targets through the
-  replaceable-address index instead of scanning every stored event once per tag, and the Rust/TS
-  SQLite deletion lookups deduplicate `a` tags in linear time. Deletion cost no longer grows with
-  the number of unrelated stored events.
-
-- nk-store `SqliteStore::negentropy_items` now merges every compiled SQL plan newest-first and
-  deduplicates before applying the filter `limit`. A filter whose IN lists compile to multiple
-  statements (for example more than 500 authors) previously kept the newest rows of the first
-  statement and could drop newer rows from later statements; it now returns the same newest rows as
-  `query`.
+- (nk) Relay drivers publish their busy state before answering `subscribe`, so an idle sweep cannot
+  evict a relay whose subscription was accepted but whose caller had not resumed.
+- (TS) `onAbort` observes an already-aborted signal asynchronously and its disposer cancels the
+  pending callback; NIP-77 reconciliation no longer waits for timeout when aborted between rounds.
+- (TS) The NIP-77 responder truncates an oversized IdList like the reference implementation instead
+  of dropping it, so large divergences converge.
+- (nk-store) `PutOutcome::Deleted` documentation now correctly says a valid deletion event itself
+  is stored; behavior is unchanged.
+- (both) `limit: 0` and empty inclusive `since`/`until` windows match nothing before planning;
+  nk-store no longer panics on `since > until` and TS IndexedDB no longer throws a backend
+  `DataError` for an out-of-range `since`.
+- (nk-store) NIP-09 `a`-tag deletion lookup uses indexes/deduplication instead of scanning every
+  event per tag.
+- (nk-store) SQLite `negentropy_items` merges all compiled plans newest-first and deduplicates
+  before applying `limit`, matching `query` for multi-statement filters.
 
 ## [0.18.0] - 2026-11-28
 

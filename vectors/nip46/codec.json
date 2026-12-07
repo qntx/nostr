@@ -619,6 +619,11 @@
         "method": "m",
         "params": []
       }
+    },
+    {
+      "name": "lone surrogate in ignored member",
+      "json": "{\"id\":\"x\",\"method\":\"m\",\"params\":[],\"ignored\":\"\\ud800\"}",
+      "err": "Nip46Error"
     }
   ],
   "response": [
@@ -757,6 +762,11 @@
         "result": "x",
         "error": null
       }
+    },
+    {
+      "name": "lone surrogate in ignored member",
+      "json": "{\"id\":\"r\",\"result\":\"x\",\"ignored\":\"\\ud800\"}",
+      "err": "Nip46Error"
     }
   ]
 }

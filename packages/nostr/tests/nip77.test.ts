@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "vite-plus/test";
 
-import { markVerified } from "../src/core/event.ts";
 import {
   Client,
   EventBuilder,
@@ -16,7 +15,7 @@ import {
   parseClientMessage,
   parseRelayMessage,
 } from "../src/index.ts";
-import type { Event, EventStore, Filter, Pool, PutResult } from "../src/index.ts";
+import type { ClientMessage, Event, EventStore, Filter, Pool, PutResult } from "../src/index.ts";
 import {
   MAX_NEG_ROUNDS,
   Negentropy,
@@ -26,6 +25,7 @@ import {
   runNegSession,
   storageFromEvents,
 } from "../src/nips/nip77.ts";
+import { createNegSession, pushNegMsg, runWiredNegSession } from "../src/relay/neg-session.ts";
 import type { WebSocketConstructor } from "../src/relay/websocket.ts";
 import { createFakeRelayNetwork } from "../src/testing/index.ts";
 import type { FakeRelayNetwork } from "../src/testing/index.ts";
@@ -38,9 +38,8 @@ function note(sk: string, content: string, createdAt: number) {
 }
 
 /**
- * A structurally valid event whose id/pubkey/sig are fabricated hex, marked verified so the fake
- * relay's store accepts it without running the signature check. Bulk sync fixtures use this instead
- * of hundreds of real signatures, which made the test exceed its timeout under suite load.
+ * A structurally valid event whose id/pubkey/sig are fabricated hex. Bulk sync fixtures use this
+ * instead of hundreds of real signatures, which made the test exceed its timeout under suite load.
  */
 function markedFakeNote(seq: number, createdAt: number): Event {
   const event: Event = {
@@ -52,7 +51,6 @@ function markedFakeNote(seq: number, createdAt: number): Event {
     content: `batch-${seq}`,
     sig: "cd".repeat(64),
   };
-  markVerified(event);
   return event;
 }
 
@@ -514,6 +512,32 @@ describe("Relay.negReconcile + Client.sync", () => {
     expect(summary.received).toStrictEqual([remote.id]);
     expect(summary.persistFailures).toStrictEqual({});
     await expect(store.get(remote.id)).resolves.toBeDefined();
+    await client.shutdown();
+  });
+
+  test("Client.sync reports a locally expired download in expired", async () => {
+    const expires = Math.floor(Date.now() / 1000) + 60;
+    const remote = EventBuilder.textNote("expired elsewhere")
+      .tags([["expiration", String(expires)]])
+      .createdAt(expires - 30)
+      .signWithKeys(Keys.fromSecretKey(SK_B));
+    net.relay("wss://neg.example").seed([remote]);
+    const store = new MemoryEventStore({ now: () => expires + 1 });
+    const client = new Client({
+      storage: store,
+      relays: ["wss://neg.example"],
+      websocketImplementation: net.websocketImplementation,
+      enableReconnect: false,
+    });
+    await client.connect();
+    const summary = await client.sync(
+      { kinds: [1] },
+      { direction: SyncDirection.Down, timeoutMs: 2000 },
+    );
+    expect(summary.remote).toStrictEqual([remote.id]);
+    expect(summary.expired).toStrictEqual([remote.id]);
+    expect(summary.received).toStrictEqual([]);
+    await expect(store.get(remote.id)).resolves.toBeUndefined();
     await client.shutdown();
   });
 
@@ -1373,5 +1397,41 @@ describe("issue #125", () => {
     expect(summary.remote).toStrictEqual([notes[2]!.id]);
     expect(summary.received).toStrictEqual([notes[2]!.id]);
     await client.shutdown();
+  });
+});
+
+describe("runWiredNegSession abort registration", () => {
+  test("a signal aborted between negentropy waits rejects the next wait", async () => {
+    const shared = Array.from({ length: 40 }, (_, i) => markedFakeNote(i + 1, i + 1));
+    const localOnly = Array.from({ length: 40 }, (_, i) => markedFakeNote(1000 + i, 100 + i));
+    const remoteOnly = Array.from({ length: 40 }, (_, i) => markedFakeNote(2000 + i, 200 + i));
+    const local = storageFromEvents([...shared, ...localOnly]);
+    const responder = new Negentropy(storageFromEvents([...shared, ...remoteOnly]));
+    const session = createNegSession();
+    const controller = new AbortController();
+    const reason = new Error("caller aborted");
+    const promise = runWiredNegSession({
+      session,
+      storage: local,
+      filter: { kinds: [1] },
+      id: "abort-rounds",
+      timeoutMs: 80,
+      signal: controller.signal,
+      url: "wss://neg-abort.example/",
+      send: (message) => {
+        const open = (negOpen: ClientMessage): void => {
+          const { 3: hex } = negOpen as ["NEG-OPEN", string, Filter, string];
+          const response = responder.reconcile(hex).nextMessage;
+          expect(response).toBeDefined();
+          queueMicrotask(() => pushNegMsg(session, response!));
+        };
+        const handlers: Partial<Record<ClientMessage[0], (msg: ClientMessage) => void>> = {
+          "NEG-OPEN": open,
+          "NEG-MSG": () => controller.abort(reason),
+        };
+        handlers[message[0]]?.(message);
+      },
+    });
+    await expect(promise).rejects.toBe(reason);
   });
 });

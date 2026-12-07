@@ -19,6 +19,15 @@ use std::time::Duration;
 use nk_core::{Event, Filter, RelayUrl};
 use tokio::sync::{mpsc, oneshot, watch};
 
+/// Maximum NIP-42 auth signatures answered on one connection.
+pub const AUTH_SIGNATURE_BUDGET: u8 = 8;
+
+/// Connection age after which a drop resets reconnect backoff.
+pub const STABLE_CONNECTION: Duration = Duration::from_secs(10);
+
+/// Maximum negentropy frame payload bytes — TS `DEFAULT_FRAME_SIZE_LIMIT`.
+pub const FRAME_SIZE_LIMIT: u64 = 60_000;
+
 /// What the driver is doing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RelayStatus {
@@ -52,6 +61,8 @@ pub enum FetchEnd {
     /// waiting for `EOSE`.
     Limit,
     /// The relay `CLOSED` the subscription early; the message is the reason.
+    /// Peer-supplied protocol data, capped by
+    /// [`nk_core::limits::MAX_PEER_MESSAGE_CHARS`] at the session boundary.
     Closed(String),
     /// The fetch deadline elapsed.
     Timeout,
@@ -63,7 +74,9 @@ pub enum FetchEnd {
 pub struct PublishOutcome {
     /// The relay's `saved` flag.
     pub accepted: bool,
-    /// The relay's machine-readable message.
+    /// The relay's machine-readable message. Peer-supplied protocol data,
+    /// capped by [`nk_core::limits::MAX_PEER_MESSAGE_CHARS`] at the session
+    /// boundary.
     pub message: String,
 }
 

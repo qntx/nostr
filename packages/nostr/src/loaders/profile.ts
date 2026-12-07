@@ -1,5 +1,6 @@
 import type { ProfileMetadata } from "../core/builder.ts";
 import type { Event } from "../core/event.ts";
+import { parseJson } from "../core/json.ts";
 import { Kind } from "../core/kind.ts";
 import { isRecord } from "../core/util.ts";
 import { npubEncode } from "../nips/nip19.ts";
@@ -54,22 +55,18 @@ const PROFILE_METADATA_KEYS: ReadonlyArray<keyof ProfileMetadata> = [
 ];
 
 function parseMetadata(content: string): ProfileMetadata {
-  try {
-    const obj: unknown = JSON.parse(content);
-    if (!isRecord(obj)) {
-      return {};
-    }
-    const out: Record<string, string> = {};
-    for (const key of PROFILE_METADATA_KEYS) {
-      const value = obj[key];
-      if (typeof value === "string") {
-        out[key] = value;
-      }
-    }
-    return out;
-  } catch {
+  const obj: unknown = parseJson(content);
+  if (!isRecord(obj)) {
     return {};
   }
+  const out: Record<string, string> = {};
+  for (const key of PROFILE_METADATA_KEYS) {
+    const value = obj[key];
+    if (typeof value === "string") {
+      out[key] = value;
+    }
+  }
+  return out;
 }
 
 export type ProfileLoader = {

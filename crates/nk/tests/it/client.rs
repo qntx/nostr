@@ -103,6 +103,57 @@ async fn publish_targets_outbox_inbox_and_defaults() {
 }
 
 #[tokio::test]
+async fn publish_caps_gossip_routed_relays_and_reports_skipped() {
+    let mock = MockRelay::start().await.expect("mock");
+    let base = mock.url().as_str().trim_end_matches('/').to_owned();
+    let relay_urls: Vec<RelayUrl> = (0..40)
+        .map(|i| RelayUrl::parse(&format!("{base}/r{i}")).expect("relay url"))
+        .collect();
+    let distinct_default = RelayUrl::parse(&format!("{base}/default")).expect("default url");
+    let mut options = ClientOptions::default();
+    // A configured relay may overlap gossip data: it is dialed as configured
+    // and never counted or reported as skipped.
+    options.relays = vec![relay_urls[32].clone(), distinct_default.clone()];
+    options.gossip.allow_insecure = true;
+    options.gossip.allow_private_hosts = true;
+    let client = Client::new(options);
+
+    let author = signing_keys(90);
+    let mut tags = Vec::new();
+    for (i, url) in relay_urls.iter().enumerate() {
+        let recip = signing_keys(91 + u8::try_from(i).expect("small index"));
+        client
+            .observe(&relay_list(&recip, T, &[(url, "read")]))
+            .await
+            .expect("observe routes");
+        tags.push(Tag::public_key(recip.public_key(), None, None));
+    }
+    let note = sign(
+        &author,
+        EventBuilder::new(Kind::new(1), "cap").tags(tags),
+        T,
+    );
+    let out = client.publish(&note).await.expect("publish");
+
+    let skipped = out
+        .iter()
+        .filter(|(_, result)| matches!(result, Err(nk::relay::Error::Skipped)))
+        .count();
+    assert_eq!(skipped, 7, "{out:?}");
+    assert!(!matches!(
+        out.get(&relay_urls[32]),
+        Some(Err(nk::relay::Error::Skipped))
+    ));
+    assert!(out.contains_key(&distinct_default));
+    assert_eq!(out.len(), 41, "{out:?}");
+    assert!(
+        out.values()
+            .all(|result| result.is_ok() || matches!(result, Err(nk::relay::Error::Skipped))),
+        "{out:?}"
+    );
+}
+
+#[tokio::test]
 async fn publish_does_not_dial_untrusted_relay_hint() {
     let mut home = MockRelay::start().await.expect("home");
     let mut stranger = MockRelay::start().await.expect("stranger");
@@ -455,6 +506,40 @@ async fn sync_down_downloads_missing() {
     assert_eq!(report.have, Vec::<EventId>::new());
     let stored = client.query(vec![Filter::new()]).await.expect("query");
     assert_eq!(ids(&stored), want);
+}
+
+#[tokio::test]
+async fn sync_down_reports_locally_expired_event() {
+    let mock = MockRelay::start().await.expect("mock");
+    let expires = Timestamp::now().as_secs() + 60;
+    let remote = sign(
+        &keys(),
+        EventBuilder::new(Kind::new(1), "expired locally")
+            .tag(Tag::custom("expiration", [expires.to_string()])),
+        Timestamp::from_secs(expires - 30),
+    );
+    assert_eq!(
+        mock.store().put(&remote).expect("seed"),
+        nk::store::PutOutcome::Accepted
+    );
+    let local_store = Arc::new(
+        nk::store::MemoryStore::new().with_clock(move || Timestamp::from_secs(expires + 1)),
+    );
+    let client = client(vec![mock.url()], |options| {
+        options.store = Arc::<nk::store::MemoryStore>::clone(&local_store);
+    });
+    let report = client
+        .sync_with(
+            &mock.url(),
+            Filter::new(),
+            nk::client::SyncOptions::default(),
+        )
+        .await
+        .expect("sync");
+    assert_eq!(report.need, vec![remote.id()]);
+    assert_eq!(report.expired, vec![remote.id()]);
+    assert_eq!(report.received, Vec::<EventId>::new());
+    assert!(local_store.get(&remote.id()).expect("get").is_none());
 }
 
 #[tokio::test]

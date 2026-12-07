@@ -5,6 +5,7 @@ import {
   Keys,
   KeysSigner,
   FilterError,
+  MAX_PEER_MESSAGE_CHARS,
   MessageError,
   Pool,
   Relay,
@@ -13,6 +14,7 @@ import {
   RelayPublishError,
   RelayStatus,
   RelayTimeoutError,
+  RelayTooManyEventsError,
   SUBSCRIPTION_ID_MAX_CHARS,
   isInsecureRelayUrl,
   verifyEvent,
@@ -298,6 +300,14 @@ afterEach(() => {
   unstubGlobalWebSocket();
 });
 
+function scalarCount(text: string): number {
+  let count = 0;
+  for (const character of text) {
+    count += Math.min(character.length, 1);
+  }
+  return count;
+}
+
 describe("Relay", () => {
   test("connect, subscribe, receive events, eose", async () => {
     const relay = new Relay("wss://relay.example.com");
@@ -366,6 +376,41 @@ describe("Relay", () => {
     ws.receive(JSON.stringify(["OK", note.id, true, ""]));
     const result = await publishP;
     expect(result.ok).toBe(true);
+    relay.close();
+  });
+
+  test("peer OK, CLOSED, and NOTICE messages are capped at scalar boundaries", async () => {
+    const relay = await Relay.connect("wss://peer-cap.example.com");
+    const keys = Keys.fromSecretKey(SK);
+    const note = EventBuilder.textNote("cap").createdAt(2).signWithKeys(keys);
+    const long = `${"é".repeat(511)}𝄞${"x".repeat(10_000 - MAX_PEER_MESSAGE_CHARS)}`;
+    expect(scalarCount(long)).toBe(10_000);
+    const expectCapped = (message: string) => {
+      expect(scalarCount(message)).toBe(MAX_PEER_MESSAGE_CHARS);
+      expect(message.endsWith("𝄞")).toBe(true);
+    };
+
+    let notice = "";
+    relay.on("notice", (message) => {
+      notice = message;
+    });
+    const ws = MockWebSocket.last();
+    ws.receive(JSON.stringify(["NOTICE", long]));
+    expectCapped(notice);
+
+    const publishP = relay.publish(note);
+    ws.receive(JSON.stringify(["OK", note.id, false, long]));
+    const published = await publishP;
+    expect(published.ok).toBe(false);
+    expectCapped(published.message);
+
+    const fetchP = relay.fetch([{ kinds: [1] }], { timeoutMs: 2000 });
+    await Promise.resolve();
+    const req = ws.sent.map((s) => JSON.parse(s)).find((m) => m[0] === "REQ") as [string, string];
+    ws.receive(JSON.stringify(["CLOSED", req[1], long]));
+    const fetched = await fetchP;
+    expect(fetched.end.type).toBe("closed");
+    expectCapped((fetched.end as { readonly reason: string }).reason);
     relay.close();
   });
 
@@ -1003,6 +1048,52 @@ describe("Relay", () => {
     const result = await fetchP;
     expect(result.end).toStrictEqual({ type: "eose" });
     expect(result.events.map((e) => e.content).toSorted()).toStrictEqual(["a", "b"]);
+    relay.close();
+  });
+
+  test("fetch rejects beyond the distinct event cap and closes the REQ", async () => {
+    const relay = await Relay.connect("wss://fetch-cap.example", { maxFetchEvents: 1 });
+    const keys = Keys.fromSecretKey(SK);
+    const a = EventBuilder.textNote("a").createdAt(1).signWithKeys(keys);
+    const b = EventBuilder.textNote("b").createdAt(2).signWithKeys(keys);
+
+    const fetchP = relay.fetch([{ kinds: [1] }], { timeoutMs: 2000 });
+    await Promise.resolve();
+    const ws = MockWebSocket.last();
+    const req = ws.sent.map((s) => JSON.parse(s)).find((m) => m[0] === "REQ") as [string, string];
+    ws.receive(JSON.stringify(["EVENT", req[1], a]));
+    ws.receive(JSON.stringify(["EVENT", req[1], b]));
+
+    const error = await captureError(fetchP);
+    expect(error).toBeInstanceOf(RelayTooManyEventsError);
+    expect(error).toMatchObject({
+      message: "relay fetch exceeded the event cap",
+    });
+    expect(
+      ws.sent
+        .map((s) => JSON.parse(s) as unknown[])
+        .filter((m) => m[0] === "CLOSE")
+        .map((m) => m[1]),
+    ).toContain(req[1]);
+    relay.close();
+  });
+
+  test("fetch resolves at exactly the distinct event cap", async () => {
+    const relay = await Relay.connect("wss://fetch-cap-exact.example", { maxFetchEvents: 2 });
+    const keys = Keys.fromSecretKey(SK);
+    const a = EventBuilder.textNote("a").createdAt(1).signWithKeys(keys);
+    const b = EventBuilder.textNote("b").createdAt(2).signWithKeys(keys);
+
+    const fetchP = relay.fetch([{ kinds: [1] }], { timeoutMs: 2000 });
+    await Promise.resolve();
+    const ws = MockWebSocket.last();
+    const req = ws.sent.map((s) => JSON.parse(s)).find((m) => m[0] === "REQ") as [string, string];
+    ws.receive(JSON.stringify(["EVENT", req[1], a]));
+    ws.receive(JSON.stringify(["EVENT", req[1], b]));
+    ws.receive(JSON.stringify(["EOSE", req[1]]));
+    const result = await fetchP;
+    expect(result.events).toHaveLength(2);
+    expect(result.end).toStrictEqual({ type: "eose" });
     relay.close();
   });
 

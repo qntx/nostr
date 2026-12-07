@@ -859,6 +859,12 @@
         }
       },
       "normalizeDropUndefined": true
+    },
+    {
+      "name": "lone-surrogate-ignored-member",
+      "method": "get_balance",
+      "json": "{\"result_type\":\"get_balance\",\"ignored\":\"\\ud800\",\"result\":{\"balance\":1},\"error\":null}",
+      "error": true
     }
   ],
   "notification": [
@@ -923,6 +929,11 @@
     {
       "name": "malformed",
       "json": "{",
+      "error": true
+    },
+    {
+      "name": "lone-surrogate-ignored-member",
+      "json": "{\"notification_type\":\"future\",\"ignored\":\"\\ud800\",\"notification\":null}",
       "error": true
     }
   ],

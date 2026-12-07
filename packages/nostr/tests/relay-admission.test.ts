@@ -17,65 +17,47 @@ import type { RelayDialer } from "../src/relay/pool.ts";
 import type { Nip46Transport } from "../src/signer/nip46.ts";
 import { MockWebSocket, MockWebSocketCtor } from "./helpers/mock-ws.ts";
 
-const PRIVATE: ReadonlyArray<[string, boolean]> = [
-  // textual names
-  ["localhost", true],
-  ["foo.localhost", true],
-  ["LOCALHOST", true],
-  ["localhost.", true],
-  ["router.local", true],
-  ["example.local.com", false],
-  ["relay.damus.io", false],
-  ["local.example", false],
-  // IPv4 literals
-  ["127.0.0.1", true],
-  ["127.5.9.9", true],
-  ["127.0.0.1.", true],
-  ["10.0.0.1", true],
-  ["10.255.255.255", true],
-  ["172.16.0.1", true],
-  ["172.31.255.255", true],
-  ["172.32.0.1", false],
-  ["172.15.0.1", false],
-  ["192.168.0.1", true],
-  ["192.168.255.255", true],
-  ["192.167.0.1", false],
-  ["169.254.1.1", true],
-  ["169.253.1.1", false],
-  ["0.0.0.0", true],
-  ["0.1.2.3", true],
-  ["8.8.8.8", false],
-  ["100.64.0.1", false], // CGNAT is routable — NOT private here
-  ["1.1.1.1", false],
-  // IPv6 literals
-  ["::", true],
-  ["::1", true],
-  ["0:0:0:0:0:0:0:1", true],
-  ["fe80::1", true],
-  ["fe80:0:0:0:0:0:0:1", true],
-  ["febf::1", true],
-  ["fec0::1", false],
-  ["fc00::1", true],
-  ["fd12:3456::1", true],
-  ["fb00::1", false],
-  ["2001:db8::1", false],
-  ["::ffff:7f00:1", true], // IPv4-mapped loopback
-  ["::ffff:a00:1", true], // IPv4-mapped 10.0.0.1
-  ["::ffff:808:808", false], // IPv4-mapped 8.8.8.8
-  ["0:0:0:0:0:ffff:7f00:1", true],
-  ["::ffff:ac10:1", true], // 172.16.0.1
-  ["::ffff:ac20:1", false], // 172.32.0.1
-  // bracketed form (as written in URLs)
-  ["[::1]", true],
-  ["[fe80::1]", true],
-  ["[2001:db8::1]", false],
-];
+const UNTRUSTED = JSON.parse(
+  readFileSync(join(import.meta.dirname, "../../../vectors/core/untrusted-relay-url.json"), "utf8"),
+) as {
+  cases: Array<{
+    url: string;
+    private: boolean;
+    admitted: Record<
+      "default" | "allowInsecure" | "allowPrivateHosts" | "allowBoth",
+      string | null
+    >;
+  }>;
+};
 
-describe("isPrivateRelayHost", () => {
-  test("table classification", () => {
-    for (const [host, want] of PRIVATE) {
-      expect(isPrivateRelayHost(host)).toBe(want);
-    }
+describe("untrusted relay url vectors", () => {
+  const policies = {
+    default: { allowInsecure: false, allowPrivateHosts: false },
+    allowInsecure: { allowInsecure: true, allowPrivateHosts: false },
+    allowPrivateHosts: { allowInsecure: false, allowPrivateHosts: true },
+    allowBoth: { allowInsecure: true, allowPrivateHosts: true },
+  } as const;
+
+  const admissionCases = UNTRUSTED.cases.flatMap((c) =>
+    Object.entries(policies).map(([name, policy]) => {
+      const key = name as keyof typeof policies;
+      return {
+        url: c.url,
+        name,
+        policy,
+        want: c.admitted[key] === null ? [] : [c.admitted[key]],
+      };
+    }),
+  );
+
+  test.each(admissionCases)("admission $url $name", (c) => {
+    expect(admitRelayUrls([c.url], c.policy, Number.POSITIVE_INFINITY)).toStrictEqual(c.want);
+  });
+
+  const privateCases = UNTRUSTED.cases.filter((c) => /^wss:\/\//i.test(c.url));
+
+  test.each(privateCases)("private classification $url", (c) => {
+    expect(isPrivateRelayHost(new URL(c.url).hostname)).toBe(c.private);
   });
 
   test("WHATWG canonicalizes numeric IPv4 forms before classification", () => {

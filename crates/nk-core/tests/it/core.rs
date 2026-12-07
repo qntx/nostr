@@ -998,3 +998,66 @@ fn escape_scan_never_indexes_past_or_inside_a_character() {
         assert!(Filter::from_json(raw).is_err(), "{raw:?}");
     }
 }
+
+#[test]
+fn json_surrogates() {
+    #[derive(Deserialize)]
+    struct Case {
+        reason: String,
+        raw: String,
+        accept: bool,
+        #[serde(default, rename = "nonCanonicalJson")]
+        non_canonical: bool,
+    }
+    #[derive(Deserialize)]
+    struct Vec_ {
+        cases: Vec<Case>,
+    }
+    let v: Vec_ = serde_json::from_str(vector!("json-surrogates.json")).unwrap();
+    for c in &v.cases {
+        let got = Event::from_json(&c.raw).is_ok();
+        if c.non_canonical {
+            assert!(!got, "{}: non-canonical JSON must reject", c.reason);
+        } else {
+            assert_eq!(got, c.accept, "{}", c.reason);
+        }
+    }
+}
+
+#[test]
+fn event_expiration_vector() {
+    #[derive(Deserialize)]
+    struct Case {
+        name: String,
+        tags: Vec<Vec<String>>,
+        expiration: Option<u64>,
+    }
+    #[derive(Deserialize)]
+    struct Vec_ {
+        cases: Vec<Case>,
+    }
+    let v: Vec_ = serde_json::from_str(vector!("expiration.json")).unwrap();
+    for c in v.cases {
+        let tags: Vec<Tag> = c
+            .tags
+            .iter()
+            .map(|items| Tag::new(items.clone()).unwrap())
+            .collect();
+        let event = serde_json::json!({
+            "id": "00".repeat(32),
+            "pubkey": "00".repeat(32),
+            "created_at": 1,
+            "kind": 1,
+            "tags": tags,
+            "content": "",
+            "sig": "00".repeat(64),
+        });
+        let event = strict_event(&event).unwrap();
+        assert_eq!(
+            event.expiration().map(Timestamp::as_secs),
+            c.expiration,
+            "{}",
+            c.name
+        );
+    }
+}

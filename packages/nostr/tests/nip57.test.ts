@@ -883,3 +883,13 @@ describe("validateZapReceipt", () => {
     });
   });
 });
+
+describe("lone surrogate JSON rejection", () => {
+  test("zap request descriptions containing an escaped lone surrogate are rejected", () => {
+    const provider = Keys.generate();
+    const { request, json } = signedZapRequest({ amount: 1_000_000 });
+    const withLoneSurrogate = `${json.slice(0, -1)},"x":"\\ud800"}`;
+    const receipt = receiptFor(provider, request, withLoneSurrogate);
+    expect(parseZapRequestFromReceipt(receipt)).toBeUndefined();
+  });
+});

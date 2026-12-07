@@ -600,10 +600,16 @@ mod tests {
     async fn busy_routed_relay_is_kept() {
         let mock = MockRelay::start().await.expect("mock");
         let pool = RelayPool::with_max_routed_for_test(options(Duration::from_secs(2)), 3);
+        // Paused time must not advance while the first real network connect
+        // is still attaching the subscription: the relay is not busy yet in
+        // that window, so the virtual-time sweeper could evict it before the
+        // subscription exists. Attach in real time, then freeze time.
+        tokio::time::resume();
         let _sub = pool
             .subscribe(&[mock.url()], vec![Filter::new()])
             .await
             .expect("sub");
+        tokio::time::pause();
         tokio::time::sleep(Duration::from_secs(20)).await;
         assert!(pool.statuses().contains_key(&mock.url()));
     }

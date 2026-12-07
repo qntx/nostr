@@ -234,16 +234,11 @@ export async function subscribePrivateMessages(
   };
   const queue = new SerialQueue();
   let closed = false;
-  let disposeAbort: (() => void) | undefined;
   const markClosed = (): void => {
     closed = true;
-    disposeAbort?.();
+    disposeAbort();
   };
-  if (opts?.signal?.aborted === true) {
-    markClosed();
-  } else {
-    disposeAbort = onAbort(opts?.signal, markClosed);
-  }
+  const disposeAbort = onAbort(opts?.signal, markClosed);
 
   let inner: Closer;
   try {

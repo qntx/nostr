@@ -1,4 +1,8 @@
 #![allow(
+    clippy::disallowed_methods,
+    reason = "tests and benches may parse fixture JSON freely"
+)]
+#![allow(
     clippy::tests_outside_test_module,
     unused_crate_dependencies,
     reason = "an integration-test binary is a test module by construction"
@@ -26,6 +30,7 @@
     clippy::str_to_string,
     clippy::map_unwrap_or,
     clippy::cognitive_complexity,
+    clippy::needless_pass_by_value,
     reason = "test assertions panic and index fixtures directly"
 )]
 
@@ -584,24 +589,35 @@ fn conformance(store: &impl EventStore, clock: &Arc<AtomicU64>) {
     store.clear().unwrap_or_else(|e| panic!("{e}"));
 
     // "negentropy limit keeps the newest rows across chunked author plans"
-    let mut author_keys: Vec<Keys> = (0..600u64)
-        .map(|i| {
-            let mut bytes = [0u8; 32];
-            bytes[24..].copy_from_slice(&(i + 1).to_be_bytes());
-            Keys::new(SecretKey::from_bytes(bytes).unwrap_or_else(|e| panic!("{e}")))
-        })
-        .collect();
-    author_keys.sort_by_key(Keys::public_key);
-    let author_events: Vec<Event> = author_keys
+    let authors: Vec<String> = (0..600u64).map(|i| format!("{:064x}", i + 1)).collect();
+    let author_events: Vec<Event> = authors
         .iter()
         .enumerate()
-        .map(|(i, keys)| note(keys, &format!("author {i}"), i as u64 + 1, vec![]))
+        .map(|(i, pubkey)| {
+            Event::from_json(&format!(
+                concat!(
+                    "{{\"id\":\"{id:064x}\",\"pubkey\":\"{pubkey}\",",
+                    "\"created_at\":{created_at},\"kind\":1,\"tags\":[],",
+                    "\"content\":\"author {i}\",\"sig\":\"{sig:0128x}\"}}"
+                ),
+                id = i as u64 + 0x1000,
+                pubkey = pubkey,
+                created_at = i as u64 + 1,
+                i = i,
+                sig = i as u64 + 1,
+            ))
+            .unwrap_or_else(|e| panic!("{e}"))
+        })
         .collect();
     store
         .put_many(&author_events)
         .unwrap_or_else(|e| panic!("{e}"));
     let chunked = Filter::new()
-        .authors(author_keys.iter().map(Keys::public_key))
+        .authors(
+            authors
+                .iter()
+                .map(|h| PublicKey::from_hex(h).unwrap_or_else(|e| panic!("{e}"))),
+        )
         .expect("filter")
         .limit(5);
     let queried = ids(&store
@@ -1368,4 +1384,232 @@ fn sqlite_expired_rows_are_physically_purged() {
         .unwrap();
     assert_eq!(count, 0);
     let _ = std::fs::remove_file(&path);
+}
+
+fn vector_filter(case: &serde_json::Value) -> Filter {
+    fn bytes32(i: u64) -> [u8; 32] {
+        let mut bytes = [0u8; 32];
+        bytes[24..].copy_from_slice(&i.to_be_bytes());
+        bytes
+    }
+    let mut filter = Filter::new();
+    for entry in case["fields"].as_array().expect("fields") {
+        let field = entry["field"].as_str().expect("field");
+        let size = entry["size"].as_u64().expect("size");
+        filter = match field {
+            "ids" => filter
+                .ids((0..size).map(|i| EventId::from_bytes(bytes32(i))))
+                .expect("ids"),
+            "authors" => filter
+                .authors((0..size).map(|i| PublicKey::from_bytes(bytes32(i))))
+                .expect("authors"),
+            "kinds" => filter
+                .kinds((0..size).map(|i| Kind::new(u16::try_from(i).expect("kind"))))
+                .expect("kinds"),
+            tag if tag.starts_with('#') && tag.len() == 2 => filter
+                .tag(
+                    SingleLetterTag::new(tag.as_bytes()[1] as char).expect("letter"),
+                    (0..size).map(|i| format!("{i:064x}")),
+                )
+                .expect("tag"),
+            _ => panic!("unknown vector field {field}"),
+        };
+    }
+    filter
+}
+
+fn assert_store_refusal(store: &impl EventStore, filter: &Filter, label: &str) {
+    for (result, operation) in [
+        (
+            store.query(std::slice::from_ref(filter)).map(|_| ()),
+            "query",
+        ),
+        (
+            store.count(std::slice::from_ref(filter)).map(|_| ()),
+            "count",
+        ),
+        (store.negentropy_items(filter).map(|_| ()), "negentropy"),
+    ] {
+        assert!(
+            matches!(result, Err(Error::FilterTooComplex { .. })),
+            "{label} {operation}"
+        );
+    }
+}
+
+#[test]
+fn stores_refuse_complex_vector_filters() {
+    let vector: serde_json::Value = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../vectors/store/filter-plans.json"
+    )))
+    .expect("vector");
+    for case in vector["cases"]
+        .as_array()
+        .expect("cases")
+        .iter()
+        .filter(|case| case["refused"].as_bool().expect("refused"))
+    {
+        let name = case["name"].as_str().expect("name");
+        let filter = vector_filter(case);
+        let memory = MemoryStore::new();
+        assert_store_refusal(&memory, &filter, &format!("memory {name}"));
+        #[cfg(feature = "sqlite")]
+        {
+            let sqlite = SqliteStore::open_in_memory().expect("sqlite");
+            assert_store_refusal(&sqlite, &filter, &format!("sqlite {name}"));
+        }
+    }
+}
+
+fn fabricated_event(
+    seq: u64,
+    kind: u16,
+    pubkey: &str,
+    created_at: u64,
+    tags: Vec<Vec<String>>,
+) -> Event {
+    let value = serde_json::json!({
+        "id": format!("{seq:064x}"),
+        "pubkey": pubkey,
+        "created_at": created_at,
+        "kind": kind,
+        "tags": tags,
+        "content": "",
+        "sig": "22".repeat(64),
+    });
+    Event::from_json(&value.to_string()).expect("fabricated event")
+}
+
+fn tombstone_fixture() -> (Event, Vec<Event>, String, String) {
+    const ATTACKERS: u64 = 10;
+    const TAGS_EACH: usize = 100_000 / ATTACKERS as usize;
+    let alice = "11".repeat(32);
+    let alice_delete = fabricated_event(
+        1,
+        5,
+        &alice,
+        1,
+        vec![vec!["a".to_owned(), format!("30023:{alice}:protected")]],
+    );
+    let mut deletions = Vec::new();
+    let mut victim_key = String::new();
+    let mut victim_pubkey = String::new();
+    for attacker in 0..ATTACKERS {
+        let pubkey = format!("{:064x}", 0x20_0000 + attacker);
+        let mut tags = Vec::new();
+        for index in 0..TAGS_EACH {
+            let identifier = format!("attacker-{attacker}-{index}");
+            if attacker == ATTACKERS - 1 && index == 0 {
+                victim_key.clone_from(&identifier);
+                victim_pubkey.clone_from(&pubkey);
+            }
+            tags.push(vec!["a".to_owned(), format!("30023:{pubkey}:{identifier}")]);
+        }
+        deletions.push(fabricated_event(
+            attacker + 2,
+            5,
+            &pubkey,
+            attacker + 2,
+            tags,
+        ));
+    }
+    (alice_delete, deletions, victim_pubkey, victim_key)
+}
+
+fn coordinate_target(seq: u64, pubkey: &str, identifier: &str) -> Event {
+    fabricated_event(
+        seq,
+        30023,
+        pubkey,
+        1,
+        vec![vec!["d".to_owned(), identifier.to_owned()]],
+    )
+}
+
+fn assert_tombstone_real_cap(store: &impl EventStore) {
+    let (alice_delete, deletions, victim_pubkey, victim_key) = tombstone_fixture();
+    assert_eq!(store.put(&alice_delete).expect("put"), PutOutcome::Deleted);
+    for deletion in &deletions {
+        assert_eq!(store.put(deletion).expect("put"), PutOutcome::Deleted);
+    }
+    let alice = "11".repeat(32);
+    assert_eq!(
+        store
+            .put(&coordinate_target(10_000, &alice, "protected"))
+            .expect("put"),
+        PutOutcome::Duplicate
+    );
+    assert_eq!(
+        store
+            .put(&coordinate_target(10_001, &victim_pubkey, &victim_key))
+            .expect("put"),
+        PutOutcome::Accepted
+    );
+}
+
+#[test]
+fn tombstone_cap_protects_small_accounts_memory() {
+    assert_tombstone_real_cap(&MemoryStore::new());
+}
+
+#[cfg(feature = "sqlite")]
+#[test]
+fn tombstone_cap_protects_small_accounts_sqlite() {
+    let path =
+        std::env::temp_dir().join(format!("nk-store-tombstone-cap-{}.db", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let store = SqliteStore::open(&path).expect("sqlite");
+    assert_tombstone_real_cap(&store);
+    drop(store);
+    let conn = rusqlite::Connection::open(&path).expect("open cap database");
+    let total: i64 = conn
+        .query_row("SELECT total FROM tombstone_total", [], |row| row.get(0))
+        .expect("tombstone total");
+    assert_eq!(usize::try_from(total).expect("total"), 100_000);
+    let _ = std::fs::remove_file(&path);
+}
+
+#[cfg(feature = "sqlite")]
+#[test]
+fn sqlite_schema_matches_shared_fixture() {
+    let path = std::env::temp_dir().join(format!(
+        "nk-store-schema-{}-{}.db",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos()
+    ));
+    {
+        let _store = SqliteStore::open(&path).expect("open store");
+    }
+    let actual = rusqlite::Connection::open(&path).expect("open actual");
+    let expected = rusqlite::Connection::open_in_memory().expect("open expected");
+    expected
+        .execute_batch(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../vectors/store/sqlite-schema.sql"
+        )))
+        .expect("fixture schema");
+    let rows = |conn: &rusqlite::Connection| {
+        conn.prepare("SELECT type, name, sql FROM sqlite_master ORDER BY type, name")
+            .expect("prepare")
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                ))
+            })
+            .expect("query")
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .expect("rows")
+    };
+    assert_eq!(rows(&actual), rows(&expected));
+    let version: i64 = actual
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .expect("user_version");
+    assert_eq!(version, 4);
+    drop(std::fs::remove_file(path));
 }

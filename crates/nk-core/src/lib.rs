@@ -6,6 +6,13 @@
 #![forbid(unsafe_code)]
 #![no_std]
 #![cfg_attr(docsrs, feature(doc_cfg))]
+#![cfg_attr(
+    test,
+    allow(
+        clippy::disallowed_methods,
+        reason = "unit tests may parse fixture JSON freely"
+    )
+)]
 
 extern crate alloc;
 

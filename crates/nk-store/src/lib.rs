@@ -1,6 +1,13 @@
 #![forbid(unsafe_code)]
 #![doc = include_str!("../README.md")]
 #![cfg_attr(docsrs, feature(doc_cfg))]
+#![cfg_attr(
+    test,
+    allow(
+        clippy::disallowed_methods,
+        reason = "unit tests may parse fixture JSON freely"
+    )
+)]
 
 mod error;
 mod memory;
@@ -12,6 +19,7 @@ mod sqlite;
 pub use error::{BackendError, Error, Result};
 
 pub use memory::MemoryStore;
+pub use policy::{MAX_FILTER_PLANS, MAX_PENDING_DELETIONS, MAX_TOMBSTONES};
 
 // Dev-dependencies used only by benches and integration tests; without the
 // `sqlite` feature the lib test target does not use `serde_json` either.
@@ -22,6 +30,7 @@ use serde_json as _;
 #[cfg(test)]
 use sha2 as _;
 #[cfg(feature = "sqlite")]
+#[cfg_attr(docsrs, doc(cfg(feature = "sqlite")))]
 pub use sqlite::SqliteStore;
 
 const _: () = {

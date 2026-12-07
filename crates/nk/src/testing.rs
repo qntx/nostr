@@ -67,9 +67,15 @@ struct Shared {
 /// `EVENT` → store + `OK`, then live delivery to this conn's `REQ`s.
 async fn on_event(ws: &mut yawc::HttpWebSocket, shared: &Shared, event: &Event) {
     let (saved, note) = match shared.store.put(event) {
+        Ok(
+            PutOutcome::Accepted
+            | PutOutcome::Replaced
+            | PutOutcome::Ephemeral
+            | PutOutcome::Deleted,
+        ) => (true, ""),
         Ok(PutOutcome::Duplicate) => (false, "duplicate:"),
-        Ok(PutOutcome::Rejected) => (false, "rejected:"),
-        Ok(_) => (true, ""),
+        Ok(PutOutcome::Rejected) => (false, "invalid:"),
+        Ok(PutOutcome::Expired) => (false, "invalid: event expired"),
         Err(_) => (false, "error:"),
     };
     let ok = format!(r#"["OK","{}",{},"{}"]"#, event.id().to_hex(), saved, note);

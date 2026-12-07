@@ -6,9 +6,10 @@
 import { NostrError } from "../core/error.ts";
 import type { Mutable } from "../core/util.ts";
 import { isHex32, isRecord, lowerAscii, trimAscii } from "../core/util.ts";
-import { httpRequest, requireGlobalFetch } from "./http.ts";
+import { HttpError, httpRequest, requireGlobalFetch } from "./http.ts";
 import type { ManualFetch } from "./http.ts";
 import type { ProfilePointer } from "./nip19.ts";
+import { isPrivateRelayHost } from "./relay-admission.ts";
 
 export { HTTP_TIMEOUT_MS, HttpError, MAX_JSON_BYTES, MAX_SERVER_TEXT_CHARS } from "./http.ts";
 export type { HttpErrorCode } from "./http.ts";
@@ -47,6 +48,14 @@ export type Nip05Document = {
 };
 
 export type Nip05Fetch = ManualFetch;
+
+/** Options for NIP-05 network lookups. Private domains are refused before any fetch unless opted in. */
+export type Nip05QueryOptions = {
+  readonly fetch?: Nip05Fetch;
+  readonly signal?: AbortSignal;
+  readonly timeoutMs?: number | undefined;
+  readonly allowPrivateHosts?: boolean | undefined;
+};
 
 export class Nip05Error extends NostrError {
   override name = "Nip05Error";
@@ -201,13 +210,17 @@ export function lookupFromDocument(
  */
 export async function queryNip05Document(
   identifier: string,
-  opts?: { fetch?: Nip05Fetch; signal?: AbortSignal; timeoutMs?: number | undefined },
+  opts?: Nip05QueryOptions,
 ): Promise<{ address: Nip05Address; doc: Nip05Document } | undefined> {
   let address: Nip05Address;
   try {
     address = parseNip05(identifier);
   } catch {
     return undefined;
+  }
+
+  if (opts?.allowPrivateHosts !== true && isPrivateRelayHost(address.domain)) {
+    throw new HttpError("private-host");
   }
 
   const url = wellKnownUrl(address);
@@ -242,7 +255,7 @@ export async function queryNip05Document(
  */
 export async function queryProfile(
   identifier: string,
-  opts?: { fetch?: Nip05Fetch; signal?: AbortSignal; timeoutMs?: number | undefined },
+  opts?: Nip05QueryOptions,
 ): Promise<ProfilePointer | undefined> {
   const fetched = await queryNip05Document(identifier, opts);
   if (fetched === undefined) {
@@ -255,7 +268,7 @@ export async function queryProfile(
 export async function verifyNip05(
   pubkey: string,
   identifier: string,
-  opts?: { fetch?: Nip05Fetch; signal?: AbortSignal; timeoutMs?: number | undefined },
+  opts?: Nip05QueryOptions,
 ): Promise<boolean> {
   if (!isHex32(pubkey.toLowerCase())) {
     return false;

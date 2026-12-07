@@ -45,7 +45,6 @@ tokio-util   = { workspace = true }
 tracing      = { workspace = true }
 thiserror    = { workspace = true }
 url          = { workspace = true }
-subtle       = { workspace = true }
 zeroize      = { workspace = true }
 
 nk-store = { workspace = true }

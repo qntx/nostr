@@ -3,6 +3,7 @@ import { join } from "node:path";
 
 import { describe, expect, test } from "vite-plus/test";
 
+import { parseJson } from "../../src/core/json.ts";
 import { Nip11Error, parseRelayInformation, relayInfoHttpUrl } from "../../src/nips/nip11.ts";
 import type { RelayInformation } from "../../src/nips/nip11.ts";
 
@@ -18,16 +19,24 @@ const codec = JSON.parse(
 const documentOk = codec.document.filter((c) => !("err" in c.out));
 const documentErr = codec.document.filter((c) => "err" in c.out);
 
+function parseDocumentText(text: string): RelayInformation {
+  const parsed = parseJson(text);
+  if (parsed === undefined) {
+    throw new Nip11Error("invalid JSON document");
+  }
+  return parseRelayInformation(parsed);
+}
+
 describe("vectors/nip11/codec.json", () => {
   test.each(codec.url)("relayInfoHttpUrl: $name", (c) => {
     expect(relayInfoHttpUrl(c.input)).toBe(c.out);
   });
 
   test.each(documentOk)("parseRelayInformation: $name", (c) => {
-    expect(parseRelayInformation(JSON.parse(c.json))).toStrictEqual(c.out);
+    expect(parseDocumentText(c.json)).toStrictEqual(c.out);
   });
 
   test.each(documentErr)("parseRelayInformation invalid: $name", (c) => {
-    expect(() => parseRelayInformation(JSON.parse(c.json))).toThrow(Nip11Error);
+    expect(() => parseDocumentText(c.json)).toThrow(Nip11Error);
   });
 });

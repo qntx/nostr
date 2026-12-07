@@ -70,7 +70,7 @@ fn decode_event_row(
     let pubkey = PublicKey::from_hex(pubkey).map_err(|_| Error::Corrupt("events.pubkey"))?;
     let kind = u16::try_from(kind).map_err(|_| Error::Corrupt("events.kind"))?;
     let sig = Signature::from_hex(sig).map_err(|_| Error::Corrupt("events.sig"))?;
-    let tags: Tags = serde_json::from_str(tags).map_err(|_| Error::Corrupt("events.tags"))?;
+    let tags = Tags::from_json(tags).map_err(|_| Error::Corrupt("events.tags"))?;
     Ok(Event::new(
         id,
         pubkey,
@@ -279,6 +279,51 @@ pub(crate) fn admit_pending_deletion(
         .execute([seq])
         .map_err(backend)?;
     Ok(Some((oldest_id, victim)))
+}
+
+/// Admit one direct tombstone row and apply the fair-share cap. Returns the evicted row.
+pub(crate) fn admit_tombstone(
+    tx: &Transaction<'_>,
+    kind: &str,
+    key: &str,
+    deleter: &str,
+    cap: usize,
+) -> Result<Option<(String, String, String)>> {
+    let inserted = tx
+        .prepare_cached("INSERT OR IGNORE INTO tombstones (kind, key, deleter) VALUES (?, ?, ?)")
+        .map_err(backend)?
+        .execute(rusqlite::params![kind, key, deleter])
+        .map_err(backend)?;
+    if inserted == 0 {
+        return Ok(None);
+    }
+    let total: i64 = tx
+        .prepare_cached("SELECT total FROM tombstone_total")
+        .map_err(backend)?
+        .query_row([], |row| row.get(0))
+        .map_err(backend)?;
+    if usize::try_from(total).unwrap_or(usize::MAX) <= cap {
+        return Ok(None);
+    }
+    let victim: String = tx
+        .prepare_cached(
+            "SELECT deleter FROM tombstone_deleters ORDER BY count DESC, oldest_seq DESC LIMIT 1",
+        )
+        .map_err(backend)?
+        .query_row([], |row| row.get(0))
+        .map_err(backend)?;
+    let (old_kind, old_key, seq): (String, String, i64) = tx
+        .prepare_cached(
+            "SELECT kind, key, seq FROM tombstones WHERE deleter = ? ORDER BY seq LIMIT 1",
+        )
+        .map_err(backend)?
+        .query_row([&victim], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .map_err(backend)?;
+    tx.prepare_cached("DELETE FROM tombstones WHERE seq = ?")
+        .map_err(backend)?
+        .execute([seq])
+        .map_err(backend)?;
+    Ok(Some((old_kind, old_key, victim)))
 }
 
 /// A persistent [`EventStore`]. One `Mutex<Connection>`; `put_many` is a
@@ -496,7 +541,7 @@ impl SqliteStore {
         match decision {
             policy::PutDecision::Skip(_) => Ok(()),
             policy::PutDecision::Tombstone(_) => {
-                Self::put_tombstone(tx, "id", &event.id().to_hex())?;
+                Self::put_tombstone(tx, "id", &event.id().to_hex(), &event.pubkey().to_hex())?;
                 Self::consume_pending(tx, &event.id().to_hex())
             }
             policy::PutDecision::Delete { plan } => {
@@ -510,7 +555,7 @@ impl SqliteStore {
                     coords.get(key).map(|e| (e.created_at(), e.id()))
                 });
                 Self::consume_pending(tx, &event.id().to_hex())?;
-                Self::persist_plan(tx, &plan, &coord_ids)?;
+                Self::persist_plan(tx, &plan, &coord_ids, &event.pubkey().to_hex())?;
                 for id in plan.remove_ids.iter().chain(coord_ids.iter()) {
                     Self::delete_event(tx, &id.to_hex())?;
                 }
@@ -567,9 +612,10 @@ impl SqliteStore {
         tx: &Transaction<'_>,
         plan: &DeletionPlan,
         coord_ids: &[EventId],
+        deleter: &str,
     ) -> Result<()> {
         for id in plan.remove_ids.iter().chain(coord_ids.iter()) {
-            Self::put_tombstone(tx, "id", &id.to_hex())?;
+            Self::put_tombstone(tx, "id", &id.to_hex(), deleter)?;
             Self::consume_pending(tx, &id.to_hex())?;
         }
         for (id, pubkey) in &plan.pending_ids {
@@ -588,15 +634,21 @@ impl SqliteStore {
             }
         }
         for (key, until) in &plan.coordinates {
+            admit_tombstone(
+                tx,
+                "coord",
+                &key.to_string(),
+                &key.pubkey().to_hex(),
+                policy::MAX_TOMBSTONES,
+            )?;
             tx.prepare_cached(
-                "INSERT INTO tombstones (kind, key, until) VALUES ('coord', ?, ?) \
-                 ON CONFLICT(kind, key) \
-                 DO UPDATE SET until = MAX(tombstones.until, excluded.until)",
+                "UPDATE tombstones SET until = MAX(COALESCE(until, 0), ?) \
+                 WHERE kind = 'coord' AND key = ?",
             )
             .map_err(backend)?
             .execute(params_from_iter([
-                Value::from(key.to_string()),
                 Value::from(ts_to_i64(*until)),
+                Value::from(key.to_string()),
             ]))
             .map_err(backend)?;
         }
@@ -611,11 +663,8 @@ impl SqliteStore {
         Ok(())
     }
 
-    fn put_tombstone(tx: &Transaction<'_>, kind: &str, key: &str) -> Result<()> {
-        tx.prepare_cached("INSERT OR REPLACE INTO tombstones (kind, key) VALUES (?, ?)")
-            .map_err(backend)?
-            .execute(rusqlite::params![kind, key])
-            .map_err(backend)?;
+    fn put_tombstone(tx: &Transaction<'_>, kind: &str, key: &str, deleter: &str) -> Result<()> {
+        admit_tombstone(tx, kind, key, deleter, policy::MAX_TOMBSTONES)?;
         Ok(())
     }
 
@@ -639,7 +688,7 @@ impl SqliteStore {
             Value::from(event.sig().to_hex()),
             policy::coordinate_of(event).map_or(Value::Null, |c| Value::from(c.to_string())),
             Value::from(ts_to_i64(now)),
-            policy::expiration(event).map_or(Value::Null, |at| Value::from(ts_to_i64(at))),
+            event.expiration().map_or(Value::Null, |at| Value::from(ts_to_i64(at))),
         ]))
         .map_err(backend)?;
         for tag in event.tags() {
@@ -935,7 +984,12 @@ impl EventStore for SqliteStore {
         let mut removed = 0usize;
         for id in ids {
             removed += Self::delete_event(&tx, &id.to_hex())?;
-            Self::put_tombstone(&tx, "id", &id.to_hex())?;
+            Self::put_tombstone(
+                &tx,
+                "id",
+                &id.to_hex(),
+                &PublicKey::from_bytes([0; 32]).to_hex(),
+            )?;
             Self::consume_pending(&tx, &id.to_hex())?;
         }
         tx.commit().map_err(backend)?;
@@ -971,10 +1025,8 @@ mod tests {
 
     #[test]
     fn sqlite_pending_deletion_admission_vectors() {
-        let vector: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../../vectors/store/pending-deletions.json"
-        ))
-        .unwrap();
+        let vector: serde_json::Value =
+            serde_json::from_str(include_str!("../testdata/pending-deletions.json")).unwrap();
         for case in vector["cases"].as_array().unwrap() {
             let name = case["name"].as_str().unwrap();
             let conn = Connection::open_in_memory().unwrap();
@@ -1049,6 +1101,77 @@ mod tests {
                 })
                 .collect();
             assert_eq!(got, want, "{name} final");
+        }
+    }
+
+    #[test]
+    fn sqlite_tombstone_admission_vectors() {
+        let vector: serde_json::Value =
+            serde_json::from_str(include_str!("../testdata/tombstones.json")).unwrap();
+        for case in vector["cases"].as_array().unwrap() {
+            let name = case["name"].as_str().unwrap();
+            let conn = Connection::open_in_memory().unwrap();
+            conn.execute_batch(SCHEMA_SQL).unwrap();
+            for op in case["ops"].as_array().unwrap() {
+                let kind = if op["op"] == "id" { "id" } else { "coord" };
+                let got = {
+                    let tx = conn.unchecked_transaction().unwrap();
+                    let got = super::admit_tombstone(
+                        &tx,
+                        kind,
+                        op["key"].as_str().unwrap(),
+                        op["deleter"].as_str().unwrap(),
+                        case["cap"].as_u64().unwrap() as usize,
+                    )
+                    .unwrap();
+                    if kind == "coord" {
+                        tx.execute(
+                            "UPDATE tombstones SET until = MAX(COALESCE(until, 0), ?) \
+                             WHERE kind = 'coord' AND key = ?",
+                            rusqlite::params![
+                                i64::try_from(op["until"].as_u64().unwrap()).unwrap(),
+                                op["key"].as_str().unwrap()
+                            ],
+                        )
+                        .unwrap();
+                    }
+                    tx.commit().unwrap();
+                    got
+                };
+                let got = got.map(|(evicted_kind, key, deleter)| {
+                    serde_json::json!({"kind": evicted_kind, "key": key, "deleter": deleter})
+                });
+                assert_eq!(
+                    got.unwrap_or(serde_json::Value::Null),
+                    op["evicted"],
+                    "{name} eviction"
+                );
+            }
+            let mut stmt = conn
+                .prepare("SELECT kind, key, deleter, seq, until FROM tombstones ORDER BY seq")
+                .unwrap();
+            let got: Vec<serde_json::Value> = stmt
+                .query_map([], |row| {
+                    let kind: String = row.get(0)?;
+                    let mut value = serde_json::json!({
+                        "kind": kind,
+                        "key": row.get::<_, String>(1)?,
+                        "deleter": row.get::<_, String>(2)?,
+                        "seq": row.get::<_, i64>(3)?,
+                    });
+                    if kind == "coord" {
+                        value["until"] = serde_json::json!(row.get::<_, i64>(4)?);
+                    }
+                    Ok(value)
+                })
+                .unwrap()
+                .map(Result::unwrap)
+                .collect();
+            assert_eq!(
+                serde_json::Value::Array(got),
+                serde_json::Value::Array(case["final"].as_array().unwrap().clone()),
+                "{name} final"
+            );
         }
     }
 }

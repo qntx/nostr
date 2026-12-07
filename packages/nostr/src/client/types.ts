@@ -41,6 +41,8 @@ export type SyncSummary = {
   readonly remote: ReadonlyArray<string>;
   readonly sent: ReadonlyArray<string>;
   readonly received: ReadonlyArray<string>;
+  /** Downloaded events refused by the local store because they were expired at its clock. */
+  readonly expired: ReadonlyArray<string>;
   /**
    * Need ids beyond the per-relay download cap ({@link SYNC_MAX_NEED_PER_RELAY}): not fetched this
    * run, picked up by the next one.

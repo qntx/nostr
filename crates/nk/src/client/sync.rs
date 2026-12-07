@@ -12,11 +12,13 @@ use nk_store::PutOutcome;
 use super::{Client, Error, Result};
 use crate::relay::PublishOutcome;
 
+/// Maximum events downloaded from one relay in one sync.
+///
 /// One sync run downloads at most 10 000 events: 100 sequential
 /// 100-id fetches, each ending early at its `ids` bound. A relay
 /// claiming an unbounded need list cannot drive unbounded work; the
 /// next run picks up the rest.
-const MAX_SYNC_DOWNLOAD: usize = 10_000;
+pub const MAX_SYNC_DOWNLOAD: usize = 10_000;
 
 /// Which way `sync_with` moves events.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -60,6 +62,8 @@ pub struct SyncReport {
     pub sent: Vec<EventId>,
     /// Events written to (or reported for) the local store.
     pub received: Vec<EventId>,
+    /// Downloaded events refused by the local store because they were expired at its clock.
+    pub expired: Vec<EventId>,
     /// Uploads that failed — `OK(false)` messages or transport errors.
     pub send_failures: BTreeMap<EventId, String>,
     /// Need ids not attempted in this run because the download cap was
@@ -75,6 +79,19 @@ fn retain_download(event: &Event, sync_filter: &Filter, requested: &BTreeSet<Eve
         tracing::debug!("dropping out-of-sync event {}", event.id().to_hex());
     }
     keep
+}
+
+fn record_download_outcome(
+    received: &mut Vec<EventId>,
+    expired: &mut Vec<EventId>,
+    event: &Event,
+    outcome: PutOutcome,
+) {
+    if outcome == PutOutcome::Expired {
+        expired.push(event.id());
+    } else if outcome != PutOutcome::Rejected && outcome != PutOutcome::Duplicate {
+        received.push(event.id());
+    }
 }
 
 impl Client {
@@ -262,13 +279,9 @@ impl Client {
             .await
             .map_err(|_| Error::Closed)?
             .map_err(Error::Store)?;
-            report.received.extend(
-                events
-                    .iter()
-                    .zip(outcomes)
-                    .filter(|(_, o)| *o != PutOutcome::Rejected)
-                    .map(|(e, _)| e.id()),
-            );
+            for (event, outcome) in events.iter().zip(outcomes) {
+                record_download_outcome(&mut report.received, &mut report.expired, event, outcome);
+            }
         }
         Ok(())
     }

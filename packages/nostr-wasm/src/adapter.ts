@@ -29,23 +29,16 @@ export function runPoisoned<T>(poison: { error?: Error }, fn: () => T): T {
 
 /**
  * Build the WASM event verifier on {@link createEventVerifier}. A `WebAssembly.RuntimeError` from
- * the module means the instance aborted — it poisons every later call with the same
- * `WasmPoisonedError`; any other backend error verifies `false` (the event is marked failed).
+ * the module means the instance aborted: the verifier returns `false` while {@link runPoisoned}
+ * keeps the sticky `WasmPoisonedError` in `poison.error` for every other wasm call. Any backend
+ * error is a failed verification.
  */
 export function createWasmEventVerifier(
   verifySerialized: NostrBackend["verifySerialized"],
   poison: { error?: Error },
 ): EventVerifier {
-  const raw: NostrBackend["verifySerialized"] = (serializedUtf8, id, pubkey, sig) => {
-    try {
-      return runPoisoned(poison, () => verifySerialized(serializedUtf8, id, pubkey, sig));
-    } catch (error) {
-      if (error instanceof WasmPoisonedError) {
-        throw error;
-      }
-      return false;
-    }
-  };
+  const raw: NostrBackend["verifySerialized"] = (serializedUtf8, id, pubkey, sig) =>
+    runPoisoned(poison, () => verifySerialized(serializedUtf8, id, pubkey, sig));
   const backend: NostrBackend = {
     verifySerialized: raw,
     // createEventVerifier only calls verifySerialized; the rest of the shape is

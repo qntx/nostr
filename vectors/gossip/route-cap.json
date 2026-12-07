@@ -1,0 +1,1560 @@
+{
+  "schema": 1,
+  "capability": "gossip.route-cap",
+  "source": {
+    "kind": "generated",
+    "generator": "@qntx/nostr",
+    "version": "0.9.0"
+  },
+  "routeSets": {
+    "basic": [
+      {
+        "pubkey": "1697ffa6fd9de627c077e3d2fe541084ce13300b0bec1146f95ae57f0d0bd6a5",
+        "write": [
+          "wss://shared.example/"
+        ],
+        "read": [
+          "wss://in-a.example/"
+        ]
+      },
+      {
+        "pubkey": "1be68a5a028f2601d0e80d468c344ba331d611b96c358b6032e8b4da0547fc11",
+        "write": [
+          "wss://other.example/"
+        ],
+        "read": [
+          "wss://in-shared.example/"
+        ]
+      },
+      {
+        "pubkey": "2b4ea0a797a443d293ef5cff444f4979f06acfebd7e86d277475656138385b6c",
+        "write": [
+          "wss://shared.example/"
+        ],
+        "read": [
+          "wss://in-shared.example/"
+        ]
+      }
+    ],
+    "cap": [
+      {
+        "pubkey": "1697ffa6fd9de627c077e3d2fe541084ce13300b0bec1146f95ae57f0d0bd6a5",
+        "write": [
+          "wss://r0a.example/",
+          "wss://r0b.example/"
+        ],
+        "read": []
+      },
+      {
+        "pubkey": "1be68a5a028f2601d0e80d468c344ba331d611b96c358b6032e8b4da0547fc11",
+        "write": [
+          "wss://r1a.example/",
+          "wss://r1b.example/"
+        ],
+        "read": []
+      },
+      {
+        "pubkey": "2b4ea0a797a443d293ef5cff444f4979f06acfebd7e86d277475656138385b6c",
+        "write": [
+          "wss://r2a.example/",
+          "wss://r2b.example/"
+        ],
+        "read": []
+      },
+      {
+        "pubkey": "2f01e5e15cca351daff3843fb70f3c2f0a1bdd05e5af888a67784ef3e10a2a01",
+        "write": [
+          "wss://r3a.example/",
+          "wss://r3b.example/"
+        ],
+        "read": []
+      },
+      {
+        "pubkey": "2f8bde4d1a07209355b4a7250a5c5128e88b84bddc619ab7cba8d569b240efe4",
+        "write": [
+          "wss://r4a.example/",
+          "wss://r4b.example/"
+        ],
+        "read": []
+      },
+      {
+        "pubkey": "2fa2104d6b38d11b0230010559879124e42ab8dfeff5ff29dc9cdadd4ecacc3f",
+        "write": [
+          "wss://r5a.example/",
+          "wss://r5b.example/"
+        ],
+        "read": []
+      },
+      {
+        "pubkey": "352bbf4a4cdd12564f93fa332ce333301d9ad40271f8107181340aef25be59d5",
+        "write": [
+          "wss://r6a.example/",
+          "wss://r6b.example/"
+        ],
+        "read": []
+      },
+      {
+        "pubkey": "421f5fc9a21065445c96fdb91c0c1e2f2431741c72713b4b99ddcb316f31e9fc",
+        "write": [
+          "wss://r7a.example/",
+          "wss://r7b.example/"
+        ],
+        "read": []
+      },
+      {
+        "pubkey": "499fdf9e895e719cfd64e67f07d38e3226aa7b63678949e6e49b241a60e823e4",
+        "write": [
+          "wss://r8a.example/",
+          "wss://r8b.example/"
+        ],
+        "read": []
+      },
+      {
+        "pubkey": "4ce119c96e2fa357200b559b2f7dd5a5f02d5290aff74b03f3e471b273211c97",
+        "write": [
+          "wss://r9a.example/",
+          "wss://r9b.example/"
+        ],
+        "read": []
+      },
+      {
+        "pubkey": "55eb67d7b7238a70a7fa6f64d5dc3c826b31536da6eb344dc39a66f904f97968",
+        "write": [
+          "wss://r10a.example/",
+          "wss://r10b.example/"
+        ],
+        "read": []
+      },
+      {
+        "pubkey": "5601570cb47f238d2b0286db4a990fa0f3ba28d1a319f5e7cf55c2a2444da7cc",
+        "write": [
+          "wss://r11a.example/",
+          "wss://r11b.example/"
+        ],
+        "read": []
+      },
+      {
+        "pubkey": "5cbdf0646e5db4eaa398f365f2ea7a0e3d419b7e0330e39ce92bddedcac4f9bc",
+        "write": [
+          "wss://r12a.example/",
+          "wss://r12b.example/"
+        ],
+        "read": []
+      },
+      {
+        "pubkey": "605bdb019981718b986d0f07e834cb0d9deb8360ffb7f61df982345ef27a7479",
+        "write": [
+          "wss://r13a.example/",
+          "wss://r13b.example/"
+        ],
+        "read": []
+      },
+      {
+        "pubkey": "62d14dab4150bf497402fdc45a215e10dcb01c354959b10cfe31c7e9d87ff33d",
+        "write": [
+          "wss://r14a.example/",
+          "wss://r14b.example/"
+        ],
+        "read": []
+      },
+      {
+        "pubkey": "6687cdb5b650d558f40cbdefc8e40997c03fe1b2abb840885e5cad81710c4c8a",
+        "write": [
+          "wss://r15a.example/",
+          "wss://r15b.example/"
+        ],
+        "read": []
+      },
+      {
+        "pubkey": "6a245bf6dc698504c89a20cfded60853152b695336c28063b61c65cbd269e6b4",
+        "write": [
+          "wss://r16a.example/",
+          "wss://r16b.example/"
+        ],
+        "read": []
+      },
+      {
+        "pubkey": "6d2b085e9e382ed10b69fc311a03f8641ccfff21574de0927513a49d9a688a00",
+        "write": [
+          "wss://r17a.example/",
+          "wss://r17b.example/"
+        ],
+        "read": []
+      },
+      {
+        "pubkey": "774ae7f858a9411e5ef4246b70c65aac5649980be5c17891bbec17895da008cb",
+        "write": [
+          "wss://r18a.example/",
+          "wss://r18b.example/"
+        ],
+        "read": []
+      },
+      {
+        "pubkey": "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+        "write": [
+          "wss://r19a.example/",
+          "wss://r19b.example/"
+        ],
+        "read": []
+      },
+      {
+        "pubkey": "7a9375ad6167ad54aa74c6348cc54d344cc5dc9487d847049d5eabb0fa03c8fb",
+        "write": [
+          "wss://r20a.example/",
+          "wss://r20b.example/"
+        ],
+        "read": []
+      },
+      {
+        "pubkey": "80c60ad0040f27dade5b4b06c408e56b2c50e9f56b9b8b425e555c2f86308b6f",
+        "write": [
+          "wss://r21a.example/",
+          "wss://r21b.example/"
+        ],
+        "read": []
+      },
+      {
+        "pubkey": "91de2f6bb67b11139f0e21203041bf080eacf59a33d99cd9f1929141bb0b4d0b",
+        "write": [
+          "wss://r22a.example/",
+          "wss://r22b.example/"
+        ],
+        "read": []
+      },
+      {
+        "pubkey": "9248279b09b4d68dab21a9b066edda83263c3d84e09572e269ca0cd7f5453714",
+        "write": [
+          "wss://r23a.example/",
+          "wss://r23b.example/"
+        ],
+        "read": []
+      },
+      {
+        "pubkey": "a0434d9e47f3c86235477c7b1ae6ae5d3442d49b1943c2b752a68e2a47e247c7",
+        "write": [
+          "wss://r24a.example/",
+          "wss://r24b.example/"
+        ],
+        "read": []
+      },
+      {
+        "pubkey": "acd484e2f0c7f65309ad178a9f559abde09796974c57e714c35f110dfc27ccbe",
+        "write": [
+          "wss://r25a.example/",
+          "wss://r25b.example/"
+        ],
+        "read": []
+      },
+      {
+        "pubkey": "b699a30e6e184cdfa88ac16c7d80bffd38e2e1fc705821ea69cd5fdf1691fff7",
+        "write": [
+          "wss://r26a.example/",
+          "wss://r26b.example/"
+        ],
+        "read": []
+      },
+      {
+        "pubkey": "c44d12c7065d812e8acf28d7cbb19f9011ecd9e9fdf281b0e6a3b5e87d22e7db",
+        "write": [
+          "wss://r27a.example/",
+          "wss://r27b.example/"
+        ],
+        "read": []
+      },
+      {
+        "pubkey": "c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5",
+        "write": [
+          "wss://r28a.example/",
+          "wss://r28b.example/"
+        ],
+        "read": []
+      },
+      {
+        "pubkey": "d01115d548e7561b15c38f004d734633687cf4419620095bc5b0f47070afe85a",
+        "write": [
+          "wss://r29a.example/",
+          "wss://r29b.example/"
+        ],
+        "read": []
+      },
+      {
+        "pubkey": "d30199d74fb5a22d47b6e054e2f378cedacffcb89904a61d75d0dbd407143e65",
+        "write": [
+          "wss://r30a.example/",
+          "wss://r30b.example/"
+        ],
+        "read": []
+      },
+      {
+        "pubkey": "d7924d4f7d43ea965a465ae3095ff41131e5946f3c85f79e44adbcf8e27e080e",
+        "write": [
+          "wss://r31a.example/",
+          "wss://r31b.example/"
+        ],
+        "read": []
+      },
+      {
+        "pubkey": "daed4f2be3a8bf278e70132fb0beb7522f570e144bf615c07e996d443dee8729",
+        "write": [
+          "wss://r32a.example/",
+          "wss://r32b.example/"
+        ],
+        "read": []
+      },
+      {
+        "pubkey": "defdea4cdb677750a420fee807eacf21eb9898ae79b9768766e4faa04a2d4a34",
+        "write": [
+          "wss://r33a.example/",
+          "wss://r33b.example/"
+        ],
+        "read": []
+      },
+      {
+        "pubkey": "e0392cfa338aaf2f0b56c563e3e5e67a5d5fefe3388f85d90c899da20f0198f9",
+        "write": [
+          "wss://r34a.example/",
+          "wss://r34b.example/"
+        ],
+        "read": []
+      },
+      {
+        "pubkey": "e493dbf1c10d80f3581e4904930b1404cc6c13900ee0758474fa94abe8c4cd13",
+        "write": [
+          "wss://r35a.example/",
+          "wss://r35b.example/"
+        ],
+        "read": []
+      },
+      {
+        "pubkey": "e60fce93b59e9ec53011aabc21c23e97b2a31369b87a5ae9c44ee89e2a6dec0a",
+        "write": [
+          "wss://r36a.example/",
+          "wss://r36b.example/"
+        ],
+        "read": []
+      },
+      {
+        "pubkey": "f28773c2d975288bc7d1d205c3748651b075fbc6610e58cddeeddf8f19405aa8",
+        "write": [
+          "wss://r37a.example/",
+          "wss://r37b.example/"
+        ],
+        "read": []
+      },
+      {
+        "pubkey": "f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9",
+        "write": [
+          "wss://r38a.example/",
+          "wss://r38b.example/"
+        ],
+        "read": []
+      },
+      {
+        "pubkey": "fe72c435413d33d48ac09c9161ba8b09683215439d62b7940502bda8b202e6ce",
+        "write": [
+          "wss://r39a.example/",
+          "wss://r39b.example/"
+        ],
+        "read": []
+      }
+    ],
+    "multiCap": [
+      {
+        "pubkey": "0000000000000000000000000000000000000000000000000000000000000001",
+        "write": [
+          "wss://m0a.example/",
+          "wss://m0b.example/"
+        ],
+        "read": []
+      },
+      {
+        "pubkey": "0000000000000000000000000000000000000000000000000000000000000002",
+        "write": [
+          "wss://m1a.example/",
+          "wss://m1b.example/"
+        ],
+        "read": []
+      },
+      {
+        "pubkey": "0000000000000000000000000000000000000000000000000000000000000003",
+        "write": [
+          "wss://m2a.example/",
+          "wss://m2b.example/"
+        ],
+        "read": []
+      },
+      {
+        "pubkey": "0000000000000000000000000000000000000000000000000000000000000004",
+        "write": [
+          "wss://m3a.example/",
+          "wss://m3b.example/"
+        ],
+        "read": []
+      },
+      {
+        "pubkey": "0000000000000000000000000000000000000000000000000000000000000005",
+        "write": [
+          "wss://m4a.example/",
+          "wss://m4b.example/"
+        ],
+        "read": []
+      },
+      {
+        "pubkey": "0000000000000000000000000000000000000000000000000000000000000006",
+        "write": [
+          "wss://m5a.example/",
+          "wss://m5b.example/"
+        ],
+        "read": []
+      },
+      {
+        "pubkey": "0000000000000000000000000000000000000000000000000000000000000007",
+        "write": [
+          "wss://m6a.example/",
+          "wss://m6b.example/"
+        ],
+        "read": []
+      },
+      {
+        "pubkey": "0000000000000000000000000000000000000000000000000000000000000008",
+        "write": [
+          "wss://m7a.example/",
+          "wss://m7b.example/"
+        ],
+        "read": []
+      },
+      {
+        "pubkey": "0000000000000000000000000000000000000000000000000000000000000009",
+        "write": [
+          "wss://m8a.example/",
+          "wss://m8b.example/"
+        ],
+        "read": []
+      },
+      {
+        "pubkey": "000000000000000000000000000000000000000000000000000000000000000a",
+        "write": [
+          "wss://m9a.example/",
+          "wss://m9b.example/"
+        ],
+        "read": []
+      },
+      {
+        "pubkey": "000000000000000000000000000000000000000000000000000000000000000b",
+        "write": [
+          "wss://m10a.example/",
+          "wss://m10b.example/"
+        ],
+        "read": []
+      },
+      {
+        "pubkey": "000000000000000000000000000000000000000000000000000000000000000c",
+        "write": [
+          "wss://m11a.example/",
+          "wss://m11b.example/"
+        ],
+        "read": []
+      },
+      {
+        "pubkey": "000000000000000000000000000000000000000000000000000000000000000d",
+        "write": [
+          "wss://m12a.example/",
+          "wss://m12b.example/"
+        ],
+        "read": []
+      },
+      {
+        "pubkey": "000000000000000000000000000000000000000000000000000000000000000e",
+        "write": [
+          "wss://m13a.example/",
+          "wss://m13b.example/"
+        ],
+        "read": []
+      },
+      {
+        "pubkey": "000000000000000000000000000000000000000000000000000000000000000f",
+        "write": [
+          "wss://m14a.example/",
+          "wss://m14b.example/"
+        ],
+        "read": []
+      },
+      {
+        "pubkey": "0000000000000000000000000000000000000000000000000000000000000010",
+        "write": [
+          "wss://m15a.example/",
+          "wss://m15b.example/"
+        ],
+        "read": []
+      },
+      {
+        "pubkey": "0000000000000000000000000000000000000000000000000000000000000011",
+        "write": [
+          "wss://m16a.example/",
+          "wss://m16b.example/"
+        ],
+        "read": []
+      },
+      {
+        "pubkey": "0000000000000000000000000000000000000000000000000000000000000012",
+        "write": [
+          "wss://m17a.example/",
+          "wss://m17b.example/"
+        ],
+        "read": []
+      },
+      {
+        "pubkey": "0000000000000000000000000000000000000000000000000000000000000013",
+        "write": [
+          "wss://m18a.example/",
+          "wss://m18b.example/"
+        ],
+        "read": []
+      },
+      {
+        "pubkey": "0000000000000000000000000000000000000000000000000000000000000014",
+        "write": [
+          "wss://m19a.example/",
+          "wss://m19b.example/"
+        ],
+        "read": []
+      }
+    ]
+  },
+  "cases": [
+    {
+      "name": "authors sharing a write relay merge into one narrowed filter",
+      "routes": "basic",
+      "filters": [
+        {
+          "kinds": [
+            1
+          ],
+          "authors": [
+            "1697ffa6fd9de627c077e3d2fe541084ce13300b0bec1146f95ae57f0d0bd6a5",
+            "2b4ea0a797a443d293ef5cff444f4979f06acfebd7e86d277475656138385b6c"
+          ]
+        }
+      ],
+      "perRelay": {
+        "wss://shared.example/": [
+          {
+            "authors": [
+              "1697ffa6fd9de627c077e3d2fe541084ce13300b0bec1146f95ae57f0d0bd6a5",
+              "2b4ea0a797a443d293ef5cff444f4979f06acfebd7e86d277475656138385b6c"
+            ],
+            "kinds": [
+              1
+            ]
+          }
+        ]
+      },
+      "remainder": [],
+      "skipped": []
+    },
+    {
+      "name": "unrouted authors narrow the remainder",
+      "routes": "basic",
+      "filters": [
+        {
+          "kinds": [
+            1
+          ],
+          "authors": [
+            "1697ffa6fd9de627c077e3d2fe541084ce13300b0bec1146f95ae57f0d0bd6a5",
+            "2f01e5e15cca351daff3843fb70f3c2f0a1bdd05e5af888a67784ef3e10a2a01"
+          ]
+        }
+      ],
+      "perRelay": {
+        "wss://shared.example/": [
+          {
+            "authors": [
+              "1697ffa6fd9de627c077e3d2fe541084ce13300b0bec1146f95ae57f0d0bd6a5"
+            ],
+            "kinds": [
+              1
+            ]
+          }
+        ]
+      },
+      "remainder": [
+        {
+          "authors": [
+            "2f01e5e15cca351daff3843fb70f3c2f0a1bdd05e5af888a67784ef3e10a2a01"
+          ],
+          "kinds": [
+            1
+          ]
+        }
+      ],
+      "skipped": []
+    },
+    {
+      "name": "p tags sharing an inbox relay merge into one narrowed filter",
+      "routes": "basic",
+      "filters": [
+        {
+          "kinds": [
+            1
+          ],
+          "#p": [
+            "1be68a5a028f2601d0e80d468c344ba331d611b96c358b6032e8b4da0547fc11",
+            "2b4ea0a797a443d293ef5cff444f4979f06acfebd7e86d277475656138385b6c"
+          ]
+        }
+      ],
+      "perRelay": {
+        "wss://in-shared.example/": [
+          {
+            "#p": [
+              "1be68a5a028f2601d0e80d468c344ba331d611b96c358b6032e8b4da0547fc11",
+              "2b4ea0a797a443d293ef5cff444f4979f06acfebd7e86d277475656138385b6c"
+            ],
+            "kinds": [
+              1
+            ]
+          }
+        ]
+      },
+      "remainder": [],
+      "skipped": []
+    },
+    {
+      "name": "authors and p tags broadcast the whole filter to union routes",
+      "routes": "basic",
+      "filters": [
+        {
+          "kinds": [
+            1
+          ],
+          "authors": [
+            "1697ffa6fd9de627c077e3d2fe541084ce13300b0bec1146f95ae57f0d0bd6a5"
+          ],
+          "#p": [
+            "1be68a5a028f2601d0e80d468c344ba331d611b96c358b6032e8b4da0547fc11"
+          ]
+        }
+      ],
+      "perRelay": {
+        "wss://in-a.example/": [
+          {
+            "#p": [
+              "1be68a5a028f2601d0e80d468c344ba331d611b96c358b6032e8b4da0547fc11"
+            ],
+            "authors": [
+              "1697ffa6fd9de627c077e3d2fe541084ce13300b0bec1146f95ae57f0d0bd6a5"
+            ],
+            "kinds": [
+              1
+            ]
+          }
+        ],
+        "wss://in-shared.example/": [
+          {
+            "#p": [
+              "1be68a5a028f2601d0e80d468c344ba331d611b96c358b6032e8b4da0547fc11"
+            ],
+            "authors": [
+              "1697ffa6fd9de627c077e3d2fe541084ce13300b0bec1146f95ae57f0d0bd6a5"
+            ],
+            "kinds": [
+              1
+            ]
+          }
+        ],
+        "wss://other.example/": [
+          {
+            "#p": [
+              "1be68a5a028f2601d0e80d468c344ba331d611b96c358b6032e8b4da0547fc11"
+            ],
+            "authors": [
+              "1697ffa6fd9de627c077e3d2fe541084ce13300b0bec1146f95ae57f0d0bd6a5"
+            ],
+            "kinds": [
+              1
+            ]
+          }
+        ],
+        "wss://shared.example/": [
+          {
+            "#p": [
+              "1be68a5a028f2601d0e80d468c344ba331d611b96c358b6032e8b4da0547fc11"
+            ],
+            "authors": [
+              "1697ffa6fd9de627c077e3d2fe541084ce13300b0bec1146f95ae57f0d0bd6a5"
+            ],
+            "kinds": [
+              1
+            ]
+          }
+        ]
+      },
+      "remainder": [],
+      "skipped": []
+    },
+    {
+      "name": "distinct routed relays are capped per operation",
+      "routes": "cap",
+      "filters": [
+        {
+          "kinds": [
+            1
+          ],
+          "authors": [
+            "1697ffa6fd9de627c077e3d2fe541084ce13300b0bec1146f95ae57f0d0bd6a5",
+            "1be68a5a028f2601d0e80d468c344ba331d611b96c358b6032e8b4da0547fc11",
+            "2b4ea0a797a443d293ef5cff444f4979f06acfebd7e86d277475656138385b6c",
+            "2f01e5e15cca351daff3843fb70f3c2f0a1bdd05e5af888a67784ef3e10a2a01",
+            "2f8bde4d1a07209355b4a7250a5c5128e88b84bddc619ab7cba8d569b240efe4",
+            "2fa2104d6b38d11b0230010559879124e42ab8dfeff5ff29dc9cdadd4ecacc3f",
+            "352bbf4a4cdd12564f93fa332ce333301d9ad40271f8107181340aef25be59d5",
+            "421f5fc9a21065445c96fdb91c0c1e2f2431741c72713b4b99ddcb316f31e9fc",
+            "499fdf9e895e719cfd64e67f07d38e3226aa7b63678949e6e49b241a60e823e4",
+            "4ce119c96e2fa357200b559b2f7dd5a5f02d5290aff74b03f3e471b273211c97",
+            "55eb67d7b7238a70a7fa6f64d5dc3c826b31536da6eb344dc39a66f904f97968",
+            "5601570cb47f238d2b0286db4a990fa0f3ba28d1a319f5e7cf55c2a2444da7cc",
+            "5cbdf0646e5db4eaa398f365f2ea7a0e3d419b7e0330e39ce92bddedcac4f9bc",
+            "605bdb019981718b986d0f07e834cb0d9deb8360ffb7f61df982345ef27a7479",
+            "62d14dab4150bf497402fdc45a215e10dcb01c354959b10cfe31c7e9d87ff33d",
+            "6687cdb5b650d558f40cbdefc8e40997c03fe1b2abb840885e5cad81710c4c8a",
+            "6a245bf6dc698504c89a20cfded60853152b695336c28063b61c65cbd269e6b4",
+            "6d2b085e9e382ed10b69fc311a03f8641ccfff21574de0927513a49d9a688a00",
+            "774ae7f858a9411e5ef4246b70c65aac5649980be5c17891bbec17895da008cb",
+            "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+            "7a9375ad6167ad54aa74c6348cc54d344cc5dc9487d847049d5eabb0fa03c8fb",
+            "80c60ad0040f27dade5b4b06c408e56b2c50e9f56b9b8b425e555c2f86308b6f",
+            "91de2f6bb67b11139f0e21203041bf080eacf59a33d99cd9f1929141bb0b4d0b",
+            "9248279b09b4d68dab21a9b066edda83263c3d84e09572e269ca0cd7f5453714",
+            "a0434d9e47f3c86235477c7b1ae6ae5d3442d49b1943c2b752a68e2a47e247c7",
+            "acd484e2f0c7f65309ad178a9f559abde09796974c57e714c35f110dfc27ccbe",
+            "b699a30e6e184cdfa88ac16c7d80bffd38e2e1fc705821ea69cd5fdf1691fff7",
+            "c44d12c7065d812e8acf28d7cbb19f9011ecd9e9fdf281b0e6a3b5e87d22e7db",
+            "c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5",
+            "d01115d548e7561b15c38f004d734633687cf4419620095bc5b0f47070afe85a",
+            "d30199d74fb5a22d47b6e054e2f378cedacffcb89904a61d75d0dbd407143e65",
+            "d7924d4f7d43ea965a465ae3095ff41131e5946f3c85f79e44adbcf8e27e080e",
+            "daed4f2be3a8bf278e70132fb0beb7522f570e144bf615c07e996d443dee8729",
+            "defdea4cdb677750a420fee807eacf21eb9898ae79b9768766e4faa04a2d4a34",
+            "e0392cfa338aaf2f0b56c563e3e5e67a5d5fefe3388f85d90c899da20f0198f9",
+            "e493dbf1c10d80f3581e4904930b1404cc6c13900ee0758474fa94abe8c4cd13",
+            "e60fce93b59e9ec53011aabc21c23e97b2a31369b87a5ae9c44ee89e2a6dec0a",
+            "f28773c2d975288bc7d1d205c3748651b075fbc6610e58cddeeddf8f19405aa8",
+            "f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9",
+            "fe72c435413d33d48ac09c9161ba8b09683215439d62b7940502bda8b202e6ce"
+          ]
+        }
+      ],
+      "perRelay": {
+        "wss://r0a.example/": [
+          {
+            "authors": [
+              "1697ffa6fd9de627c077e3d2fe541084ce13300b0bec1146f95ae57f0d0bd6a5"
+            ],
+            "kinds": [
+              1
+            ]
+          }
+        ],
+        "wss://r0b.example/": [
+          {
+            "authors": [
+              "1697ffa6fd9de627c077e3d2fe541084ce13300b0bec1146f95ae57f0d0bd6a5"
+            ],
+            "kinds": [
+              1
+            ]
+          }
+        ],
+        "wss://r10a.example/": [
+          {
+            "authors": [
+              "55eb67d7b7238a70a7fa6f64d5dc3c826b31536da6eb344dc39a66f904f97968"
+            ],
+            "kinds": [
+              1
+            ]
+          }
+        ],
+        "wss://r10b.example/": [
+          {
+            "authors": [
+              "55eb67d7b7238a70a7fa6f64d5dc3c826b31536da6eb344dc39a66f904f97968"
+            ],
+            "kinds": [
+              1
+            ]
+          }
+        ],
+        "wss://r11a.example/": [
+          {
+            "authors": [
+              "5601570cb47f238d2b0286db4a990fa0f3ba28d1a319f5e7cf55c2a2444da7cc"
+            ],
+            "kinds": [
+              1
+            ]
+          }
+        ],
+        "wss://r11b.example/": [
+          {
+            "authors": [
+              "5601570cb47f238d2b0286db4a990fa0f3ba28d1a319f5e7cf55c2a2444da7cc"
+            ],
+            "kinds": [
+              1
+            ]
+          }
+        ],
+        "wss://r12a.example/": [
+          {
+            "authors": [
+              "5cbdf0646e5db4eaa398f365f2ea7a0e3d419b7e0330e39ce92bddedcac4f9bc"
+            ],
+            "kinds": [
+              1
+            ]
+          }
+        ],
+        "wss://r12b.example/": [
+          {
+            "authors": [
+              "5cbdf0646e5db4eaa398f365f2ea7a0e3d419b7e0330e39ce92bddedcac4f9bc"
+            ],
+            "kinds": [
+              1
+            ]
+          }
+        ],
+        "wss://r13a.example/": [
+          {
+            "authors": [
+              "605bdb019981718b986d0f07e834cb0d9deb8360ffb7f61df982345ef27a7479"
+            ],
+            "kinds": [
+              1
+            ]
+          }
+        ],
+        "wss://r13b.example/": [
+          {
+            "authors": [
+              "605bdb019981718b986d0f07e834cb0d9deb8360ffb7f61df982345ef27a7479"
+            ],
+            "kinds": [
+              1
+            ]
+          }
+        ],
+        "wss://r14a.example/": [
+          {
+            "authors": [
+              "62d14dab4150bf497402fdc45a215e10dcb01c354959b10cfe31c7e9d87ff33d"
+            ],
+            "kinds": [
+              1
+            ]
+          }
+        ],
+        "wss://r14b.example/": [
+          {
+            "authors": [
+              "62d14dab4150bf497402fdc45a215e10dcb01c354959b10cfe31c7e9d87ff33d"
+            ],
+            "kinds": [
+              1
+            ]
+          }
+        ],
+        "wss://r15a.example/": [
+          {
+            "authors": [
+              "6687cdb5b650d558f40cbdefc8e40997c03fe1b2abb840885e5cad81710c4c8a"
+            ],
+            "kinds": [
+              1
+            ]
+          }
+        ],
+        "wss://r15b.example/": [
+          {
+            "authors": [
+              "6687cdb5b650d558f40cbdefc8e40997c03fe1b2abb840885e5cad81710c4c8a"
+            ],
+            "kinds": [
+              1
+            ]
+          }
+        ],
+        "wss://r1a.example/": [
+          {
+            "authors": [
+              "1be68a5a028f2601d0e80d468c344ba331d611b96c358b6032e8b4da0547fc11"
+            ],
+            "kinds": [
+              1
+            ]
+          }
+        ],
+        "wss://r1b.example/": [
+          {
+            "authors": [
+              "1be68a5a028f2601d0e80d468c344ba331d611b96c358b6032e8b4da0547fc11"
+            ],
+            "kinds": [
+              1
+            ]
+          }
+        ],
+        "wss://r2a.example/": [
+          {
+            "authors": [
+              "2b4ea0a797a443d293ef5cff444f4979f06acfebd7e86d277475656138385b6c"
+            ],
+            "kinds": [
+              1
+            ]
+          }
+        ],
+        "wss://r2b.example/": [
+          {
+            "authors": [
+              "2b4ea0a797a443d293ef5cff444f4979f06acfebd7e86d277475656138385b6c"
+            ],
+            "kinds": [
+              1
+            ]
+          }
+        ],
+        "wss://r3a.example/": [
+          {
+            "authors": [
+              "2f01e5e15cca351daff3843fb70f3c2f0a1bdd05e5af888a67784ef3e10a2a01"
+            ],
+            "kinds": [
+              1
+            ]
+          }
+        ],
+        "wss://r3b.example/": [
+          {
+            "authors": [
+              "2f01e5e15cca351daff3843fb70f3c2f0a1bdd05e5af888a67784ef3e10a2a01"
+            ],
+            "kinds": [
+              1
+            ]
+          }
+        ],
+        "wss://r4a.example/": [
+          {
+            "authors": [
+              "2f8bde4d1a07209355b4a7250a5c5128e88b84bddc619ab7cba8d569b240efe4"
+            ],
+            "kinds": [
+              1
+            ]
+          }
+        ],
+        "wss://r4b.example/": [
+          {
+            "authors": [
+              "2f8bde4d1a07209355b4a7250a5c5128e88b84bddc619ab7cba8d569b240efe4"
+            ],
+            "kinds": [
+              1
+            ]
+          }
+        ],
+        "wss://r5a.example/": [
+          {
+            "authors": [
+              "2fa2104d6b38d11b0230010559879124e42ab8dfeff5ff29dc9cdadd4ecacc3f"
+            ],
+            "kinds": [
+              1
+            ]
+          }
+        ],
+        "wss://r5b.example/": [
+          {
+            "authors": [
+              "2fa2104d6b38d11b0230010559879124e42ab8dfeff5ff29dc9cdadd4ecacc3f"
+            ],
+            "kinds": [
+              1
+            ]
+          }
+        ],
+        "wss://r6a.example/": [
+          {
+            "authors": [
+              "352bbf4a4cdd12564f93fa332ce333301d9ad40271f8107181340aef25be59d5"
+            ],
+            "kinds": [
+              1
+            ]
+          }
+        ],
+        "wss://r6b.example/": [
+          {
+            "authors": [
+              "352bbf4a4cdd12564f93fa332ce333301d9ad40271f8107181340aef25be59d5"
+            ],
+            "kinds": [
+              1
+            ]
+          }
+        ],
+        "wss://r7a.example/": [
+          {
+            "authors": [
+              "421f5fc9a21065445c96fdb91c0c1e2f2431741c72713b4b99ddcb316f31e9fc"
+            ],
+            "kinds": [
+              1
+            ]
+          }
+        ],
+        "wss://r7b.example/": [
+          {
+            "authors": [
+              "421f5fc9a21065445c96fdb91c0c1e2f2431741c72713b4b99ddcb316f31e9fc"
+            ],
+            "kinds": [
+              1
+            ]
+          }
+        ],
+        "wss://r8a.example/": [
+          {
+            "authors": [
+              "499fdf9e895e719cfd64e67f07d38e3226aa7b63678949e6e49b241a60e823e4"
+            ],
+            "kinds": [
+              1
+            ]
+          }
+        ],
+        "wss://r8b.example/": [
+          {
+            "authors": [
+              "499fdf9e895e719cfd64e67f07d38e3226aa7b63678949e6e49b241a60e823e4"
+            ],
+            "kinds": [
+              1
+            ]
+          }
+        ],
+        "wss://r9a.example/": [
+          {
+            "authors": [
+              "4ce119c96e2fa357200b559b2f7dd5a5f02d5290aff74b03f3e471b273211c97"
+            ],
+            "kinds": [
+              1
+            ]
+          }
+        ],
+        "wss://r9b.example/": [
+          {
+            "authors": [
+              "4ce119c96e2fa357200b559b2f7dd5a5f02d5290aff74b03f3e471b273211c97"
+            ],
+            "kinds": [
+              1
+            ]
+          }
+        ]
+      },
+      "remainder": [
+        {
+          "authors": [
+            "6a245bf6dc698504c89a20cfded60853152b695336c28063b61c65cbd269e6b4",
+            "6d2b085e9e382ed10b69fc311a03f8641ccfff21574de0927513a49d9a688a00",
+            "774ae7f858a9411e5ef4246b70c65aac5649980be5c17891bbec17895da008cb",
+            "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+            "7a9375ad6167ad54aa74c6348cc54d344cc5dc9487d847049d5eabb0fa03c8fb",
+            "80c60ad0040f27dade5b4b06c408e56b2c50e9f56b9b8b425e555c2f86308b6f",
+            "91de2f6bb67b11139f0e21203041bf080eacf59a33d99cd9f1929141bb0b4d0b",
+            "9248279b09b4d68dab21a9b066edda83263c3d84e09572e269ca0cd7f5453714",
+            "a0434d9e47f3c86235477c7b1ae6ae5d3442d49b1943c2b752a68e2a47e247c7",
+            "acd484e2f0c7f65309ad178a9f559abde09796974c57e714c35f110dfc27ccbe",
+            "b699a30e6e184cdfa88ac16c7d80bffd38e2e1fc705821ea69cd5fdf1691fff7",
+            "c44d12c7065d812e8acf28d7cbb19f9011ecd9e9fdf281b0e6a3b5e87d22e7db",
+            "c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5",
+            "d01115d548e7561b15c38f004d734633687cf4419620095bc5b0f47070afe85a",
+            "d30199d74fb5a22d47b6e054e2f378cedacffcb89904a61d75d0dbd407143e65",
+            "d7924d4f7d43ea965a465ae3095ff41131e5946f3c85f79e44adbcf8e27e080e",
+            "daed4f2be3a8bf278e70132fb0beb7522f570e144bf615c07e996d443dee8729",
+            "defdea4cdb677750a420fee807eacf21eb9898ae79b9768766e4faa04a2d4a34",
+            "e0392cfa338aaf2f0b56c563e3e5e67a5d5fefe3388f85d90c899da20f0198f9",
+            "e493dbf1c10d80f3581e4904930b1404cc6c13900ee0758474fa94abe8c4cd13",
+            "e60fce93b59e9ec53011aabc21c23e97b2a31369b87a5ae9c44ee89e2a6dec0a",
+            "f28773c2d975288bc7d1d205c3748651b075fbc6610e58cddeeddf8f19405aa8",
+            "f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9",
+            "fe72c435413d33d48ac09c9161ba8b09683215439d62b7940502bda8b202e6ce"
+          ],
+          "kinds": [
+            1
+          ]
+        }
+      ],
+      "skipped": [
+        "wss://r16a.example/",
+        "wss://r16b.example/",
+        "wss://r17a.example/",
+        "wss://r17b.example/",
+        "wss://r18a.example/",
+        "wss://r18b.example/",
+        "wss://r19a.example/",
+        "wss://r19b.example/",
+        "wss://r20a.example/",
+        "wss://r20b.example/",
+        "wss://r21a.example/",
+        "wss://r21b.example/",
+        "wss://r22a.example/",
+        "wss://r22b.example/",
+        "wss://r23a.example/",
+        "wss://r23b.example/",
+        "wss://r24a.example/",
+        "wss://r24b.example/",
+        "wss://r25a.example/",
+        "wss://r25b.example/",
+        "wss://r26a.example/",
+        "wss://r26b.example/",
+        "wss://r27a.example/",
+        "wss://r27b.example/",
+        "wss://r28a.example/",
+        "wss://r28b.example/",
+        "wss://r29a.example/",
+        "wss://r29b.example/",
+        "wss://r30a.example/",
+        "wss://r30b.example/",
+        "wss://r31a.example/",
+        "wss://r31b.example/",
+        "wss://r32a.example/",
+        "wss://r32b.example/",
+        "wss://r33a.example/",
+        "wss://r33b.example/",
+        "wss://r34a.example/",
+        "wss://r34b.example/",
+        "wss://r35a.example/",
+        "wss://r35b.example/",
+        "wss://r36a.example/",
+        "wss://r36b.example/",
+        "wss://r37a.example/",
+        "wss://r37b.example/",
+        "wss://r38a.example/",
+        "wss://r38b.example/",
+        "wss://r39a.example/",
+        "wss://r39b.example/"
+      ]
+    },
+    {
+      "name": "the cap is shared across filters and chosen relays remain usable",
+      "routes": "multiCap",
+      "filters": [
+        {
+          "authors": [
+            "0000000000000000000000000000000000000000000000000000000000000001",
+            "0000000000000000000000000000000000000000000000000000000000000002",
+            "0000000000000000000000000000000000000000000000000000000000000003",
+            "0000000000000000000000000000000000000000000000000000000000000004",
+            "0000000000000000000000000000000000000000000000000000000000000005",
+            "0000000000000000000000000000000000000000000000000000000000000006",
+            "0000000000000000000000000000000000000000000000000000000000000007",
+            "0000000000000000000000000000000000000000000000000000000000000008",
+            "0000000000000000000000000000000000000000000000000000000000000009",
+            "000000000000000000000000000000000000000000000000000000000000000a",
+            "000000000000000000000000000000000000000000000000000000000000000b",
+            "000000000000000000000000000000000000000000000000000000000000000c",
+            "000000000000000000000000000000000000000000000000000000000000000d",
+            "000000000000000000000000000000000000000000000000000000000000000e",
+            "000000000000000000000000000000000000000000000000000000000000000f",
+            "0000000000000000000000000000000000000000000000000000000000000010",
+            "0000000000000000000000000000000000000000000000000000000000000011"
+          ],
+          "kinds": [
+            1
+          ]
+        },
+        {
+          "authors": [
+            "0000000000000000000000000000000000000000000000000000000000000001",
+            "0000000000000000000000000000000000000000000000000000000000000012",
+            "0000000000000000000000000000000000000000000000000000000000000013"
+          ],
+          "kinds": [
+            1
+          ]
+        }
+      ],
+      "perRelay": {
+        "wss://m0a.example/": [
+          {
+            "authors": [
+              "0000000000000000000000000000000000000000000000000000000000000001"
+            ],
+            "kinds": [
+              1
+            ]
+          },
+          {
+            "authors": [
+              "0000000000000000000000000000000000000000000000000000000000000001"
+            ],
+            "kinds": [
+              1
+            ]
+          }
+        ],
+        "wss://m0b.example/": [
+          {
+            "authors": [
+              "0000000000000000000000000000000000000000000000000000000000000001"
+            ],
+            "kinds": [
+              1
+            ]
+          },
+          {
+            "authors": [
+              "0000000000000000000000000000000000000000000000000000000000000001"
+            ],
+            "kinds": [
+              1
+            ]
+          }
+        ],
+        "wss://m1a.example/": [
+          {
+            "authors": [
+              "0000000000000000000000000000000000000000000000000000000000000002"
+            ],
+            "kinds": [
+              1
+            ]
+          }
+        ],
+        "wss://m1b.example/": [
+          {
+            "authors": [
+              "0000000000000000000000000000000000000000000000000000000000000002"
+            ],
+            "kinds": [
+              1
+            ]
+          }
+        ],
+        "wss://m2a.example/": [
+          {
+            "authors": [
+              "0000000000000000000000000000000000000000000000000000000000000003"
+            ],
+            "kinds": [
+              1
+            ]
+          }
+        ],
+        "wss://m2b.example/": [
+          {
+            "authors": [
+              "0000000000000000000000000000000000000000000000000000000000000003"
+            ],
+            "kinds": [
+              1
+            ]
+          }
+        ],
+        "wss://m3a.example/": [
+          {
+            "authors": [
+              "0000000000000000000000000000000000000000000000000000000000000004"
+            ],
+            "kinds": [
+              1
+            ]
+          }
+        ],
+        "wss://m3b.example/": [
+          {
+            "authors": [
+              "0000000000000000000000000000000000000000000000000000000000000004"
+            ],
+            "kinds": [
+              1
+            ]
+          }
+        ],
+        "wss://m4a.example/": [
+          {
+            "authors": [
+              "0000000000000000000000000000000000000000000000000000000000000005"
+            ],
+            "kinds": [
+              1
+            ]
+          }
+        ],
+        "wss://m4b.example/": [
+          {
+            "authors": [
+              "0000000000000000000000000000000000000000000000000000000000000005"
+            ],
+            "kinds": [
+              1
+            ]
+          }
+        ],
+        "wss://m5a.example/": [
+          {
+            "authors": [
+              "0000000000000000000000000000000000000000000000000000000000000006"
+            ],
+            "kinds": [
+              1
+            ]
+          }
+        ],
+        "wss://m5b.example/": [
+          {
+            "authors": [
+              "0000000000000000000000000000000000000000000000000000000000000006"
+            ],
+            "kinds": [
+              1
+            ]
+          }
+        ],
+        "wss://m6a.example/": [
+          {
+            "authors": [
+              "0000000000000000000000000000000000000000000000000000000000000007"
+            ],
+            "kinds": [
+              1
+            ]
+          }
+        ],
+        "wss://m6b.example/": [
+          {
+            "authors": [
+              "0000000000000000000000000000000000000000000000000000000000000007"
+            ],
+            "kinds": [
+              1
+            ]
+          }
+        ],
+        "wss://m7a.example/": [
+          {
+            "authors": [
+              "0000000000000000000000000000000000000000000000000000000000000008"
+            ],
+            "kinds": [
+              1
+            ]
+          }
+        ],
+        "wss://m7b.example/": [
+          {
+            "authors": [
+              "0000000000000000000000000000000000000000000000000000000000000008"
+            ],
+            "kinds": [
+              1
+            ]
+          }
+        ],
+        "wss://m8a.example/": [
+          {
+            "authors": [
+              "0000000000000000000000000000000000000000000000000000000000000009"
+            ],
+            "kinds": [
+              1
+            ]
+          }
+        ],
+        "wss://m8b.example/": [
+          {
+            "authors": [
+              "0000000000000000000000000000000000000000000000000000000000000009"
+            ],
+            "kinds": [
+              1
+            ]
+          }
+        ],
+        "wss://m9a.example/": [
+          {
+            "authors": [
+              "000000000000000000000000000000000000000000000000000000000000000a"
+            ],
+            "kinds": [
+              1
+            ]
+          }
+        ],
+        "wss://m9b.example/": [
+          {
+            "authors": [
+              "000000000000000000000000000000000000000000000000000000000000000a"
+            ],
+            "kinds": [
+              1
+            ]
+          }
+        ],
+        "wss://m10a.example/": [
+          {
+            "authors": [
+              "000000000000000000000000000000000000000000000000000000000000000b"
+            ],
+            "kinds": [
+              1
+            ]
+          }
+        ],
+        "wss://m10b.example/": [
+          {
+            "authors": [
+              "000000000000000000000000000000000000000000000000000000000000000b"
+            ],
+            "kinds": [
+              1
+            ]
+          }
+        ],
+        "wss://m11a.example/": [
+          {
+            "authors": [
+              "000000000000000000000000000000000000000000000000000000000000000c"
+            ],
+            "kinds": [
+              1
+            ]
+          }
+        ],
+        "wss://m11b.example/": [
+          {
+            "authors": [
+              "000000000000000000000000000000000000000000000000000000000000000c"
+            ],
+            "kinds": [
+              1
+            ]
+          }
+        ],
+        "wss://m12a.example/": [
+          {
+            "authors": [
+              "000000000000000000000000000000000000000000000000000000000000000d"
+            ],
+            "kinds": [
+              1
+            ]
+          }
+        ],
+        "wss://m12b.example/": [
+          {
+            "authors": [
+              "000000000000000000000000000000000000000000000000000000000000000d"
+            ],
+            "kinds": [
+              1
+            ]
+          }
+        ],
+        "wss://m13a.example/": [
+          {
+            "authors": [
+              "000000000000000000000000000000000000000000000000000000000000000e"
+            ],
+            "kinds": [
+              1
+            ]
+          }
+        ],
+        "wss://m13b.example/": [
+          {
+            "authors": [
+              "000000000000000000000000000000000000000000000000000000000000000e"
+            ],
+            "kinds": [
+              1
+            ]
+          }
+        ],
+        "wss://m14a.example/": [
+          {
+            "authors": [
+              "000000000000000000000000000000000000000000000000000000000000000f"
+            ],
+            "kinds": [
+              1
+            ]
+          }
+        ],
+        "wss://m14b.example/": [
+          {
+            "authors": [
+              "000000000000000000000000000000000000000000000000000000000000000f"
+            ],
+            "kinds": [
+              1
+            ]
+          }
+        ],
+        "wss://m15a.example/": [
+          {
+            "authors": [
+              "0000000000000000000000000000000000000000000000000000000000000010"
+            ],
+            "kinds": [
+              1
+            ]
+          }
+        ],
+        "wss://m15b.example/": [
+          {
+            "authors": [
+              "0000000000000000000000000000000000000000000000000000000000000010"
+            ],
+            "kinds": [
+              1
+            ]
+          }
+        ]
+      },
+      "remainder": [
+        {
+          "authors": [
+            "0000000000000000000000000000000000000000000000000000000000000011"
+          ],
+          "kinds": [
+            1
+          ]
+        },
+        {
+          "authors": [
+            "0000000000000000000000000000000000000000000000000000000000000012",
+            "0000000000000000000000000000000000000000000000000000000000000013"
+          ],
+          "kinds": [
+            1
+          ]
+        }
+      ],
+      "skipped": [
+        "wss://m16a.example/",
+        "wss://m16b.example/",
+        "wss://m17a.example/",
+        "wss://m17b.example/",
+        "wss://m18a.example/",
+        "wss://m18b.example/"
+      ]
+    }
+  ]
+}

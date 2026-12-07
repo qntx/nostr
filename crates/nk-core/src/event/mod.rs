@@ -24,7 +24,7 @@ use serde::de::{MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha2::{Digest, Sha256};
 
-use crate::json::{self, JsonError, WireHex, WireInt, WireTags};
+use crate::json::{self, WireHex, WireInt, WireTags};
 use crate::key::{PublicKey, Signature};
 use crate::limits::MAX_SAFE_INTEGER;
 use crate::time::Timestamp;
@@ -165,6 +165,34 @@ impl Event {
         }
     }
 
+    /// Parses the first NIP-40 `expiration` tag that has a value.
+    ///
+    /// The value must be one or more ASCII digits and at most 2^53-1;
+    /// leading zeros are allowed. A malformed or out-of-range first value
+    /// means no expiration, even when a later tag is valid. Expiry is
+    /// inclusive: an event is expired when this timestamp is `<= now`.
+    /// See [NIP-40](https://github.com/nostr-protocol/nips/blob/master/40.md).
+    #[must_use]
+    pub fn expiration(&self) -> Option<Timestamp> {
+        for tag in self.tags() {
+            if tag.name() != "expiration" {
+                continue;
+            }
+            let Some(value) = tag.value() else {
+                continue;
+            };
+            if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+                return None;
+            }
+            return value
+                .parse::<u64>()
+                .ok()
+                .filter(|value| *value <= MAX_SAFE_INTEGER)
+                .map(Timestamp::from_secs);
+        }
+        None
+    }
+
     /// Whether this is the signed form of `unsigned`: `kind`, `content`,
     /// `created_at`, `tags`, and `pubkey` all equal.
     #[must_use]
@@ -283,11 +311,10 @@ impl Event {
     ///
     /// # Errors
     ///
-    /// [`JsonError`] on any malformed input, reported by category and
+    /// [`json::JsonError`] on any malformed input, reported by category and
     /// position — never with input text.
     pub fn from_json(json: &str) -> json::Result<Self> {
-        json::check_surrogates(json)?;
-        serde_json::from_str(json).map_err(JsonError::from)
+        json::from_str(json)
     }
 
     /// NIP-01 newest-first order: `created_at` descending, `id` ascending
@@ -378,7 +405,7 @@ impl<'de> Deserialize<'de> for Event {
                         "content" => content = Some(map.next_value::<String>()?),
                         "sig" => sig = Some(map.next_value::<WireHex<64, true>>()?.0),
                         _ => {
-                            map.next_value::<serde::de::IgnoredAny>()?;
+                            map.next_value::<json::StrictIgnoredAny>()?;
                         }
                     }
                 }
@@ -616,6 +643,9 @@ mod tests {
         );
         assert!(serde_json::from_str::<Event>(&dup).is_err());
         assert!(serde_json::from_str::<Event>(&base(",\"extra\":1,\"extra\":2")).is_err());
+        assert!(
+            serde_json::from_str::<Event>(&base(",\"extra\":[{\"dup\":1,\"dup\":2}]")).is_err()
+        );
         // Non-canonical integer spellings are rejected.
         for (field, spelling) in [("created_at", "1e3"), ("created_at", "-0"), ("kind", "1.0")] {
             let raw = base("").replace(

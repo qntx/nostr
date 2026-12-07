@@ -3,6 +3,7 @@ import type { Event } from "../core/event.ts";
 import { compareEventsDesc, validateSignedEvent } from "../core/event.ts";
 import { matchFilter } from "../core/filter.ts";
 import type { Filter } from "../core/filter.ts";
+import { parseJson } from "../core/json.ts";
 import { Kind } from "../core/kind.ts";
 import { bytesToHex, isRecord, normalizeURL, nowSeconds } from "../core/util.ts";
 import { verifyEvent } from "../core/verifier.ts";
@@ -311,10 +312,8 @@ export class FakeRelayCore implements FakeRelay {
 
   async #handle(session: FakeRelaySession, raw: string): Promise<void> {
     await this.#pending;
-    let msg: unknown;
-    try {
-      msg = JSON.parse(raw);
-    } catch {
+    const msg: unknown = parseJson(raw);
+    if (msg === undefined) {
       this.#send(session, ["NOTICE", "error: invalid message"]);
       return;
     }
@@ -364,6 +363,10 @@ export class FakeRelayCore implements FakeRelay {
         }
         if (result === "invalid") {
           this.#send(session, ["OK", event.id, false, "invalid: malformed event"]);
+          return;
+        }
+        if (result === "expired") {
+          this.#send(session, ["OK", event.id, false, "invalid: event expired"]);
           return;
         }
         if (result === "duplicate") {

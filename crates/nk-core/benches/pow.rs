@@ -1,3 +1,7 @@
+#![allow(
+    clippy::disallowed_methods,
+    reason = "tests and benches may parse fixture JSON freely"
+)]
 //! NIP-13 mining benchmark: [`PowMiner`]'s paused-hash-state loop against a
 //! naive baseline that reserializes the canonical JSON on every attempt.
 //!

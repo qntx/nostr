@@ -2,7 +2,13 @@ import { schnorr } from "@noble/curves/secp256k1.js";
 import { hexToBytes } from "@noble/hashes/utils.js";
 import { expect, test, describe } from "vite-plus/test";
 
-import { containsLoneSurrogate, hasLoneSurrogate, normalizeRelayUrls } from "../src/core/util.ts";
+import { onAbort } from "../src/core/abort.ts";
+import {
+  constantTimeEqual,
+  containsLoneSurrogate,
+  hasLoneSurrogate,
+  normalizeRelayUrls,
+} from "../src/core/util.ts";
 import {
   Kind,
   Keys,
@@ -46,6 +52,7 @@ import {
   verifyEvent,
 } from "../src/index.ts";
 import type { ClientMessage, Event, Filter, RelayMessage } from "../src/index.ts";
+import { expectNoSecretLeak } from "./helpers/error-leak.ts";
 
 const SK_HEX = "d217c1ff2f8a65c3e3a1740db3b9f58b8c848bb45e26d00ed4714e4a0f4ceecf";
 
@@ -864,6 +871,22 @@ describe("containsLoneSurrogate", () => {
   });
 });
 
+describe("constantTimeEqual", () => {
+  test("compares UTF-8 bytes exactly", () => {
+    expect(constantTimeEqual("hunter2", "hunter2")).toBe(true);
+    expect(constantTimeEqual("hunter2", "hunter3")).toBe(false);
+    expect(constantTimeEqual("sé𝄞", "sé𝄞")).toBe(true);
+    expect(constantTimeEqual("sé𝄞", "sé𝄟")).toBe(false);
+  });
+
+  test("rejects different lengths and handles empty strings", () => {
+    expect(constantTimeEqual("secret", "secretx")).toBe(false);
+    expect(constantTimeEqual("secretx", "secret")).toBe(false);
+    expect(constantTimeEqual("", "")).toBe(true);
+    expect(constantTimeEqual("", "x")).toBe(false);
+  });
+});
+
 describe("hasLoneSurrogate", () => {
   test("detects a trailing high surrogate", () => {
     expect(hasLoneSurrogate("ok\uD800")).toBe(true);
@@ -881,17 +904,6 @@ describe("hasLoneSurrogate", () => {
 
 // F2 regression: core parse errors never echo input.
 describe("core errors never echo input", () => {
-  function expectNoLeak(error: unknown, secrets: string[]): void {
-    const err = error as Error & { cause?: unknown };
-    const serialized = JSON.stringify(error, Object.getOwnPropertyNames(error));
-    for (const secret of secrets) {
-      expect(err.message).not.toContain(secret);
-      expect(String(error)).not.toContain(secret);
-      expect(String(err.cause)).not.toContain(secret);
-      expect(serialized).not.toContain(secret);
-    }
-  }
-
   test("relay URL with marker scheme and invalid URL", () => {
     for (const input of ["secretmarker123x://relay.example", "wss://secretmarker123 example"]) {
       let error: unknown;
@@ -901,7 +913,26 @@ describe("core errors never echo input", () => {
         error = error_;
       }
       expect(error).toBeInstanceOf(Error);
-      expectNoLeak(error, ["secretmarker123"]);
+      expectNoSecretLeak(error, ["secretmarker123"]);
+    }
+  });
+
+  test("credential-bearing relay and connection strings do not leak secrets", () => {
+    expect.hasAssertions();
+    const secret = "hunter2secret";
+    const inputs = [
+      `wss://user:${secret}@host invalid`,
+      "nsec1mistyped secret",
+      `bunker://abc?secret=${secret}`,
+    ];
+    for (const input of inputs) {
+      let error: unknown;
+      try {
+        normalizeURL(input);
+      } catch (error_) {
+        error = error_;
+      }
+      expectNoSecretLeak(error, [secret, input]);
     }
   });
 
@@ -914,7 +945,7 @@ describe("core errors never echo input", () => {
         error = error_;
       }
       expect(error).toBeInstanceOf(Error);
-      expectNoLeak(error, ["SECRETMARKER123", "SECRETTYPE"]);
+      expectNoSecretLeak(error, ["SECRETMARKER123", "SECRETTYPE"]);
     }
   });
 });
@@ -1004,5 +1035,57 @@ describe("lone surrogate JSON rejection (F-13)", () => {
     expect(
       hasLoneSurrogateJson(String.raw`["NOTICE","\\ud800"]`, ["NOTICE", String.raw`\ud800`]),
     ).toBe(false);
+  });
+});
+
+describe("onAbort", () => {
+  test("an already-aborted signal fires the listener once in a microtask", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    let calls = 0;
+    onAbort(controller.signal, () => {
+      calls += 1;
+    });
+    expect(calls).toBe(0);
+    await Promise.resolve();
+    expect(calls).toBe(1);
+    await Promise.resolve();
+    expect(calls).toBe(1);
+  });
+
+  test("disposing an already-aborted registration before the microtask prevents the listener", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    let calls = 0;
+    const dispose = onAbort(controller.signal, () => {
+      calls += 1;
+    });
+    dispose();
+    await Promise.resolve();
+    expect(calls).toBe(0);
+  });
+
+  test("a later abort fires synchronously once and a later disposer is a no-op", () => {
+    const controller = new AbortController();
+    let calls = 0;
+    const dispose = onAbort(controller.signal, () => {
+      calls += 1;
+    });
+    controller.abort();
+    expect(calls).toBe(1);
+    dispose();
+    dispose();
+    expect(calls).toBe(1);
+  });
+
+  test("disposing before a later abort removes the listener", () => {
+    const controller = new AbortController();
+    let calls = 0;
+    const dispose = onAbort(controller.signal, () => {
+      calls += 1;
+    });
+    dispose();
+    controller.abort();
+    expect(calls).toBe(0);
   });
 });

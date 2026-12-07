@@ -4,10 +4,11 @@ import { throwIfAborted } from "../core/abort.ts";
 import type { Event, EventTemplate, UnsignedEvent } from "../core/event.ts";
 import { signedMatchesUnsigned, validateSignedEvent } from "../core/event.ts";
 import type { Filter } from "../core/filter.ts";
+import { parseJson } from "../core/json.ts";
 import { Kind } from "../core/kind.ts";
 import { invokeSafely } from "../core/report.ts";
 import { Tag } from "../core/tag.ts";
-import { bytesToHex, isHex32, nowSeconds } from "../core/util.ts";
+import { bytesToHex, constantTimeEqual, isHex32, nowSeconds } from "../core/util.ts";
 import { verifyEvent } from "../core/verifier.ts";
 import type { Nip44DecryptOptions } from "../nips/nip44.ts";
 import {
@@ -50,7 +51,7 @@ export type Nip46Transport = {
     event: Event,
   ) => Promise<
     ReadonlyArray<{
-      readonly status: "ok" | "rejected" | "failed";
+      readonly status: "ok" | "rejected" | "failed" | "skipped";
       readonly message?: string;
       readonly error?: Error;
     }>
@@ -425,7 +426,7 @@ export class Nip46Signer implements NostrSigner {
                 }
                 const payload = await clientSigner.nip44Decrypt(event.pubkey, event.content);
                 const response = decodeNip46Response(payload);
-                if (response.result !== params.secret) {
+                if (!constantTimeEqual(response.result ?? "", params.secret)) {
                   return;
                 }
                 // A duplicate connect response must not spin up a second signer.
@@ -567,7 +568,7 @@ export class Nip46Signer implements NostrSigner {
       return;
     }
     const { secret } = this.#pointer;
-    if (secret !== undefined && secret !== "" && result === secret) {
+    if (secret !== undefined && secret !== "" && constantTimeEqual(result, secret)) {
       return;
     }
     throw new Nip46Error("connect result is not ack or the connection secret");
@@ -582,11 +583,8 @@ export class Nip46Signer implements NostrSigner {
     if (resp === "null") {
       return undefined;
     }
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(resp);
-    } catch {
-      // no cause: runtimes may embed a plaintext excerpt in the SyntaxError (same N11 rule)
+    const parsed: unknown = parseJson(resp);
+    if (parsed === undefined) {
       throw new Nip46Error("invalid switch_relays JSON");
     }
     if (
@@ -645,11 +643,8 @@ export class Nip46Signer implements NostrSigner {
       created_at: unsigned.created_at,
     };
     const resp = await this.#sendRequest("sign_event", [JSON.stringify(template)]);
-    let signed: unknown;
-    try {
-      signed = JSON.parse(resp);
-    } catch {
-      // no cause: runtimes may embed a plaintext excerpt in the SyntaxError (same N11 rule)
+    const signed: unknown = parseJson(resp);
+    if (signed === undefined) {
       throw new Nip46Error("bunker returned invalid sign_event JSON");
     }
     if (!validateSignedEvent(signed) || !verifyEvent(signed)) {

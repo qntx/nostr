@@ -6,25 +6,26 @@ import type { AdmittedRoutedJob, PoolSubscribeOptions, RelayDialer } from "../re
 import type { Closer } from "../relay/subscription.ts";
 import { ClientError } from "./types.ts";
 
-/** Remainder is one job on defaults; throw before any REQ when defaults are empty. */
+/** Every remainder filter is a default-relay job; throw before any REQ when defaults are empty. */
 export function jobsForFilters(
   gossip: Gossip,
   filters: ReadonlyArray<Filter>,
   defaultRelays: () => ReadonlyArray<AdmittedRelayUrl>,
 ): AdmittedRoutedJob[] {
-  const routed = filters.map((f) => gossip.route(f));
-  const needsDefaults = routed.some((r) => r.remainder !== undefined);
-  const defaults = needsDefaults ? defaultRelays() : undefined;
+  const routed = gossip.route(filters);
   const jobs: AdmittedRoutedJob[] = [];
-  for (const r of routed) {
-    for (const [url, sub] of r.perRelay) {
+  for (const [url, subs] of routed.perRelay) {
+    for (const sub of subs) {
       jobs.push({ urls: [url], filters: [sub] });
     }
-    if (r.remainder !== undefined) {
-      if (defaults === undefined) {
-        throw new ClientError("unrouted remainder without default relays");
-      }
-      jobs.push({ urls: defaults, filters: [r.remainder] });
+  }
+  if (routed.remainder.length > 0) {
+    const defaults = defaultRelays();
+    if (defaults.length === 0) {
+      throw new ClientError("unrouted remainder without default relays");
+    }
+    for (const remainder of routed.remainder) {
+      jobs.push({ urls: defaults, filters: [remainder] });
     }
   }
   return jobs;

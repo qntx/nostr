@@ -149,7 +149,10 @@ pub(crate) fn filter_item<'de, A: SeqAccess<'de>>(
 /// defined arity are ignored (`serde_json` errors if a seq visitor leaves
 /// elements unread).
 pub(crate) fn drain<'de, A: SeqAccess<'de>>(seq: &mut A) -> Result<(), A::Error> {
-    while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+    while seq
+        .next_element::<crate::json::StrictIgnoredAny>()?
+        .is_some()
+    {}
     Ok(())
 }
 
@@ -163,7 +166,7 @@ fn optional_value<'de, A: SeqAccess<'de>, T: DeserializeOwned>(
 ) -> Result<Option<T>, A::Error> {
     Ok(seq
         .next_element::<Box<serde_json::value::RawValue>>()?
-        .and_then(|raw| serde_json::from_str::<T>(raw.get()).ok()))
+        .and_then(|raw| crate::json::from_checked_raw::<T>(&raw)))
 }
 
 /// Reads an optional `<params>` element (NIP-01 OK/CLOSED): `Some` when the

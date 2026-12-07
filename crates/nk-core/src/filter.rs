@@ -12,13 +12,13 @@ use alloc::vec::Vec;
 
 use core::fmt;
 
-use serde::de::{IgnoredAny, MapAccess, Visitor};
+use serde::de::{MapAccess, Visitor};
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::event::{Event, EventId, Kind, canonical};
 use crate::hex;
-use crate::json::{self, JsonError, WireHexList, WireInt, WireU16List};
+use crate::json::{self, WireHexList, WireInt, WireU16List};
 use crate::key::PublicKey;
 use crate::limits::MAX_SAFE_INTEGER;
 use crate::time::Timestamp;
@@ -467,11 +467,10 @@ impl Filter {
     ///
     /// # Errors
     ///
-    /// [`JsonError`] on any malformed input, reported by category and
+    /// [`json::JsonError`] on any malformed input, reported by category and
     /// position — never with input text.
     pub fn from_json(json: &str) -> json::Result<Self> {
-        json::check_surrogates(json)?;
-        serde_json::from_str(json).map_err(JsonError::from)
+        json::from_str(json)
     }
 }
 
@@ -699,7 +698,7 @@ impl<'de> Deserialize<'de> for Filter {
                                     }
                                 }
                             } else {
-                                map.next_value::<IgnoredAny>()?;
+                                map.next_value::<json::StrictIgnoredAny>()?;
                             }
                         }
                     }

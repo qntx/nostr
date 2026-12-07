@@ -3,7 +3,7 @@ import { describe, expect, test } from "vite-plus/test";
 import { EventBuilder, Keys } from "@qntx/nostr";
 import { CryptoError, NostrError } from "@qntx/nostr/core";
 
-import { WasmPoisonedError, createWasmEventVerifier } from "../src/adapter.ts";
+import { WasmPoisonedError, createWasmEventVerifier, runPoisoned } from "../src/adapter.ts";
 import { createNostrWasmLoader, fetchWasmUrl, isWasmBytes } from "../src/instance.ts";
 import { loadNostrWasm as loadNostrWasmBrowser } from "../src/load.browser.ts";
 
@@ -97,7 +97,7 @@ describe("wasm HTTP load", () => {
 });
 
 describe("WasmPoisonedError", () => {
-  test("wasm verifier RuntimeError poisons as WasmPoisonedError", () => {
+  test("wasm verifier RuntimeError verifies false and poisons other calls", () => {
     const poison: { error?: Error } = {};
     let calls = 0;
     const fn = createWasmEventVerifier(() => {
@@ -108,15 +108,15 @@ describe("WasmPoisonedError", () => {
       .createdAt(1617932115)
       .signWithKeys(Keys.fromSecretKey(SK));
     const event = { ...signed };
-    const err = syncThrow(() => fn(event));
-    expect(err).toBeInstanceOf(WasmPoisonedError);
-    expect(err).toBeInstanceOf(NostrError);
-    expect(poison.error).toBe(err);
+    expect(fn(event)).toBe(false);
+    expect(poison.error).toBeInstanceOf(WasmPoisonedError);
+    expect(poison.error).toBeInstanceOf(NostrError);
     expect(poison.error?.name).toBe("WasmPoisonedError");
-    expect((err as WasmPoisonedError).cause).toBeInstanceOf(WebAssembly.RuntimeError);
+    expect((poison.error as WasmPoisonedError).cause).toBeInstanceOf(WebAssembly.RuntimeError);
     expect(calls).toBe(1);
-    const sticky = syncThrow(() => fn({ ...event }));
-    expect(sticky).toBe(poison.error);
+    expect(fn({ ...event })).toBe(false);
     expect(calls).toBe(1);
+    const otherCall = syncThrow(() => runPoisoned(poison, () => 1));
+    expect(otherCall).toBe(poison.error);
   });
 });

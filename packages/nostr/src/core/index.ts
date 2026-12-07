@@ -1,5 +1,6 @@
 export {
   EVENT_ID_BYTES,
+  MAX_PEER_MESSAGE_CHARS,
   PUBLIC_KEY_BYTES,
   SECRET_KEY_BYTES,
   SIGNATURE_BYTES,
@@ -45,6 +46,7 @@ export {
 export {
   Tag,
   eventAddress,
+  eventExpiration,
   firstTagValue,
   formatEventAddress,
   getDTag,
@@ -70,10 +72,6 @@ export {
   type UnsignedEvent,
 } from "./event.ts";
 
-// Read-only verification cache introspection; the write side stays module-internal —
-// marking externally would bypass signature verification.
-export { isMarkedFailed } from "./event.ts";
-
 export {
   Keys,
   SecretKey,
@@ -87,6 +85,8 @@ export {
   type NostrBackend,
   nobleBackend,
 } from "./key.ts";
+
+export { parseJson } from "./json.ts";
 
 export { createEventVerifier, verifyEvent, type EventVerifier } from "./verifier.ts";
 

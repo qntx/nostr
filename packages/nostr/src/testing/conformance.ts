@@ -451,12 +451,20 @@ export const eventStoreConformanceCases: ReadonlyArray<EventStoreConformanceCase
     async run(open) {
       const now = nowSeconds();
       const store = await open({ now: () => now });
-      const authorsKeys = Array.from({ length: 600 }, (_, i) =>
-        Keys.fromSecretKey((i + 1).toString(16).padStart(64, "0")),
-      ).sort((a, b) => a.publicKey.localeCompare(b.publicKey));
-      const events = authorsKeys.map((keys, i) => note(keys, `author ${i}`, i + 1));
+      const authors = Array.from({ length: 600 }, (_, i) =>
+        (i + 1).toString(16).padStart(64, "0"),
+      ).sort();
+      const events = authors.map((pubkey, i): Event => ({
+        id: (i + 0x1000).toString(16).padStart(64, "0"),
+        pubkey,
+        created_at: i + 1,
+        kind: 1,
+        tags: [],
+        content: `author ${i}`,
+        sig: (i + 1).toString(16).padStart(128, "0"),
+      }));
       await store.putMany(events);
-      const filter = { authors: authorsKeys.map((keys) => keys.publicKey), limit: 5 };
+      const filter = { authors, limit: 5 };
       const queried = ids(await store.query([filter]));
       eq(
         queried,

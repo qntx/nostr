@@ -69,7 +69,7 @@ impl Body {
     fn index_insert(&mut self, event: Event, now: Timestamp) {
         let id = event.id();
         self.first_seen.insert(id, now);
-        if let Some(at) = policy::expiration(&event) {
+        if let Some(at) = event.expiration() {
             self.expirations.insert((at, id));
             self.expiration_by_id.insert(id, at);
         }
@@ -339,14 +339,14 @@ impl MemoryStore {
         match policy::decide_put(&event, &MemLookup { body }, now) {
             policy::PutDecision::Skip(outcome) => outcome,
             policy::PutDecision::Tombstone(outcome) => {
-                body.deletion.ids.insert(event.id());
+                body.deletion.add_id_tombstone(event.id(), event.pubkey());
                 body.deletion.pending.remove_id(&event.id());
                 outcome
             }
             policy::PutDecision::Delete { plan } => {
                 body.deletion.pending.remove_id(&event.id());
                 let removed_ids = plan.remove_ids.clone();
-                body.deletion.absorb(&plan);
+                body.deletion.absorb(&plan, event.pubkey());
                 for id in removed_ids {
                     body.index_remove(&id);
                 }
@@ -359,7 +359,7 @@ impl MemoryStore {
                         .map(|e| (e.created_at(), e.id()))
                 });
                 for id in doomed {
-                    body.deletion.ids.insert(id);
+                    body.deletion.add_id_tombstone(id, event.pubkey());
                     body.deletion.pending.remove_id(&id);
                     body.index_remove(&id);
                 }
@@ -475,8 +475,9 @@ impl EventStore for MemoryStore {
         let mut body = read(self.body.write());
         body.purge_expired(now);
         let mut removed = 0;
+        let local_deleter = PublicKey::from_bytes([0; 32]);
         for id in ids {
-            body.deletion.ids.insert(*id);
+            body.deletion.add_id_tombstone(*id, local_deleter);
             body.deletion.pending.remove_id(id);
             if body.index_remove(id) {
                 removed += 1;

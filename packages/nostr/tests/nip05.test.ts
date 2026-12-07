@@ -14,6 +14,7 @@ import {
   queryNip05Document,
 } from "../src/nips/nip05.ts";
 import type { Nip05Fetch } from "../src/nips/nip05.ts";
+import { expectNoSecretLeak } from "./helpers/error-leak.ts";
 
 const hasKey = (obj: object | undefined, key: string): boolean => key in (obj ?? {});
 
@@ -197,6 +198,59 @@ describe("nip05 query", () => {
     };
   }
 
+  test("buffered adapter without a stream resolves with truthful content-length", async () => {
+    const bytes = new TextEncoder().encode(JSON.stringify({ names: { alice: PK } }));
+    const fetchImpl: Nip05Fetch = async () => {
+      await Promise.resolve();
+      return {
+        ok: true,
+        status: 200,
+        headers: {
+          get: (name: string) =>
+            name.toLowerCase() === "content-length" ? String(bytes.length) : null,
+        },
+        arrayBuffer: async () => {
+          await Promise.resolve();
+          const buffer = new ArrayBuffer(bytes.length);
+          new Uint8Array(buffer).set(bytes);
+          return buffer;
+        },
+      };
+    };
+
+    const found = await queryNip05Document("alice@example.com", { fetch: fetchImpl });
+    expect(found?.doc.names["alice"]).toBe(PK);
+  });
+
+  test("private domains fail before any fetch unless explicitly allowed", async () => {
+    let calls = 0;
+    const fetchImpl: Nip05Fetch = async () => {
+      calls += 1;
+      await Promise.resolve();
+      return jsonResponse(200, { names: { alice: PK } });
+    };
+    await expect(queryNip05Document("alice@127.0.0.1", { fetch: fetchImpl })).rejects.toMatchObject(
+      {
+        name: "HttpError",
+        code: "private-host",
+      },
+    );
+    await expect(queryProfile("alice@printer.local", { fetch: fetchImpl })).rejects.toMatchObject({
+      code: "private-host",
+    });
+    await expect(verifyNip05(PK, "alice@127.0.0.1", { fetch: fetchImpl })).rejects.toMatchObject({
+      code: "private-host",
+    });
+    expect(calls).toBe(0);
+
+    const allowed = await queryNip05Document("alice@127.0.0.1", {
+      fetch: fetchImpl,
+      allowPrivateHosts: true,
+    });
+    expect(allowed?.doc.names["alice"]).toBe(PK);
+    expect(calls).toBe(1);
+  });
+
   test("queryProfile resolves names and relays", async () => {
     const fetchImpl = mockFetch({
       "https://fiatjaf.com/.well-known/nostr.json?name=_": {
@@ -377,5 +431,32 @@ describe("nip05 query hardening", () => {
     await expect(
       queryNip05Document("bob@example.com", { fetch: fetchImpl }),
     ).resolves.toBeUndefined();
+  });
+});
+
+describe("lone surrogate JSON rejection", () => {
+  test("documents containing an escaped lone surrogate are rejected", async () => {
+    const body = { names: { bob: PK }, "\uD800": true };
+    const fetchImpl: Nip05Fetch = async () => {
+      await Promise.resolve();
+      return Response.json(body);
+    };
+    await expect(
+      queryNip05Document("bob@example.com", { fetch: fetchImpl }),
+    ).resolves.toBeUndefined();
+  });
+});
+
+describe("error secret hygiene", () => {
+  test("document shape errors never echo document text", () => {
+    expect.hasAssertions();
+    const secret = "document-hunter2secret";
+    let error: unknown;
+    try {
+      parseNip05Document({ names: secret });
+    } catch (error_) {
+      error = error_;
+    }
+    expectNoSecretLeak(error, [secret]);
   });
 });

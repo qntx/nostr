@@ -1,0 +1,60 @@
+{
+  "schema": 1,
+  "capability": "nip49.ncryptsec",
+  "source": {
+    "kind": "generated",
+    "generator": "@qntx/nostr",
+    "version": "0.14.0",
+    "cross_check": null
+  },
+  "cases": [
+    {
+      "input": "ncryptsec1qgzv73a9ktnwmgyvv24x2xtr6grup2v6an96xgs64z3pmh5etg2k4yryachtlu3tpqwqphhm0pjnq9zmftr0qf4p5lmah4rlz02ucjkawr2s9quau67p3jq3d7yp3kreghs0wdcqpf6pkc8jcgsqrn5l",
+      "password": "",
+      "maxLogN": 4,
+      "secret": "f7f2f77f98890885462764afb15b68eb5f69979c8046ecb08cad7c4ae6b221ab"
+    },
+    {
+      "input": "ncryptsec1qgr0pu0j7060tahhlrul47lulhl075z32ff4g42k2av9jkjmt3w4uhmqv93xxer9vensqs90anlz4s2tc2qfjgkxekeedn84f42k5wm4fr2un42yn57h7e8svjeh8y6cggvvnnq9ufyr8vyz8g9czmv2",
+      "password": "nostr",
+      "maxLogN": 6,
+      "secret": "67dea2ed018072d675f5415ecfaed7d2597555e202d85b3d65ea4e58d2d92ffa"
+    },
+    {
+      "input": "ncryptsec1qgzv73a9ktnwmgyvv24x2xtr6grup2v6an96xgs64z3pmh5etg2k4yryachtlu3tpqwqphhm0pjnq9zmftr0qf4p5lmah4rlz02ucjkawr2s9quau67p3jq3d7yp3kreghs0wdcqpf6pkc8jcgsqrn5l",
+      "password": "",
+      "maxLogN": 3,
+      "error": "Nip49Error"
+    },
+    {
+      "input": "ncryptsec1qgr0pu0j7060tahhlrul47lulhl075z32ff4g42k2av9jkjmt3w4uhmqv93xxer9vensqs90anlz4s2tc2qfjgkxekeedn84f42k5wm4fr2un42yn57h7e8svjeh8y6cggvvnnq9ufyr8vyz8g9czmv2",
+      "password": "nostr",
+      "maxLogN": 5,
+      "error": "Nip49Error"
+    },
+    {
+      "input": "ncryptsec1qgzv73a9ktnwmgyvv24x2xtr6grup2v6an96xgs64z3pmh5etg2k4yryachtlu3tpqwqphhm0pjnq9zmftr0qf4p5lmah4rlz02ucjkawr2s9quau67p3jq3d7yp3kreghs0wdcqpf6pkc8jcgsqrn5l",
+      "password": "",
+      "maxLogN": 0,
+      "error": "Nip49Error"
+    },
+    {
+      "input": "ncryptsec1qgzv73a9ktnwmgyvv24x2xtr6grup2v6an96xgs64z3pmh5etg2k4yryachtlu3tpqwqphhm0pjnq9zmftr0qf4p5lmah4rlz02ucjkawr2s9quau67p3jq3d7yp3kreghs0wdcqpf6pkc8jcgsqrn5l",
+      "password": "",
+      "maxLogN": 23,
+      "error": "Nip49Error"
+    },
+    {
+      "input": "ncryptsec1qgzv73a9ktnwmgyvv24x2xtr6grup2v6an96xgs64z3pmh5etg2k4yryachtlu3tpqwqphhm0pjnq9zmftr0qf4p5lmah4rlz02ucjkawr2s9quau67p3jq3d7yp3kreghs0wdcqpf6pkc8jcgsqrn5l",
+      "password": "",
+      "maxLogN": 1.5,
+      "error": "Nip49Error"
+    },
+    {
+      "input": "ncryptsec1qgzv73a9ktnwmgyvv24x2xtr6grup2v6an96xgs64z3pmh5etg2k4yryachtlu3tpqwq8hhm0pjnq9zmftr0qf4p5lmah4rlz02ucjkawr2s9quau67p3jq3d7yp3kreghs0wdcqpf6pkc8jcgp7zlnm",
+      "password": "",
+      "maxLogN": 4,
+      "error": "Nip49Error"
+    }
+  ]
+}

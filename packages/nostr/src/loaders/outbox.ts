@@ -8,7 +8,7 @@ import { invokeSafely } from "../core/report.ts";
 import type { Mutable } from "../core/util.ts";
 import { nowSeconds } from "../core/util.ts";
 import type { Gossip } from "../gossip/gossip.ts";
-import { configuredRelayUrls } from "../nips/relay-admission.ts";
+import { MAX_ROUTED_RELAYS_PER_OPERATION, configuredRelayUrls } from "../nips/relay-admission.ts";
 import type { AdmittedRelayUrl } from "../nips/relay-admission.ts";
 import type { RelayDialer } from "../relay/pool.ts";
 import { RecentIds } from "../relay/recent-ids.ts";
@@ -75,12 +75,41 @@ export function groupAuthorsByOutboxRelay(
   maxRelaysPerAuthor = 3,
   prefer: ReadonlyArray<AdmittedRelayUrl> = [],
 ): Map<AdmittedRelayUrl, string[]> {
-  const leftover = new Set(
-    (gossip.route({ authors: authors.map((a) => a.toLowerCase()) }).remainder?.authors ?? []).map(
-      (a) => a.toLowerCase(),
-    ),
-  );
+  // Cap only the untrusted routed relays this batch can actually dial. Discovery relays are
+  // caller-configured: they neither consume cap slots nor become skipped when routing overlaps.
+  const configured = new Set<string>(discoveryRelays);
   const preferSet = new Set<string>(prefer);
+  const chosen = new Set<AdmittedRelayUrl>();
+  const leftover = new Set<string>();
+  const routedByAuthor = new Map<string, AdmittedRelayUrl[]>();
+  for (const author of authors) {
+    const pk = author.toLowerCase();
+    const preferred: AdmittedRelayUrl[] = [];
+    const rest: AdmittedRelayUrl[] = [];
+    for (const url of gossip.outboxRelays(pk)) {
+      if (preferSet.has(url)) {
+        preferred.push(url);
+      } else {
+        rest.push(url);
+      }
+    }
+    const usable: AdmittedRelayUrl[] = [];
+    let routed = false;
+    for (const url of [...preferred, ...rest].slice(0, maxRelaysPerAuthor)) {
+      if (configured.has(url) || chosen.has(url)) {
+        usable.push(url);
+        routed = true;
+      } else if (chosen.size < MAX_ROUTED_RELAYS_PER_OPERATION) {
+        chosen.add(url);
+        usable.push(url);
+        routed = true;
+      }
+    }
+    if (!routed) {
+      leftover.add(pk);
+    }
+    routedByAuthor.set(pk, usable);
+  }
   const discovery = discoveryRelays;
   const map = new Map<AdmittedRelayUrl, string[]>();
 
@@ -88,7 +117,7 @@ export function groupAuthorsByOutboxRelay(
     const pk = author.toLowerCase();
     const urls: ReadonlyArray<AdmittedRelayUrl> = leftover.has(pk)
       ? discovery
-      : gossip.outboxRelays(pk);
+      : (routedByAuthor.get(pk) ?? []);
     const preferred: AdmittedRelayUrl[] = [];
     const rest: AdmittedRelayUrl[] = [];
     for (const url of urls) {

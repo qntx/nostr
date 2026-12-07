@@ -3,11 +3,16 @@ import type { Event } from "../core/event.ts";
 import { compareEventsDesc, itemCompare, sortEvents } from "../core/event.ts";
 import type { Filter } from "../core/filter.ts";
 import { canonicalizeFilter, filterTagConditions, matchFilter } from "../core/filter.ts";
-import { eventAddress, formatEventAddress, parseEventAddressInput } from "../core/tag.ts";
+import {
+  eventAddress,
+  eventExpiration,
+  formatEventAddress,
+  parseEventAddressInput,
+} from "../core/tag.ts";
 import { nowSeconds } from "../core/util.ts";
 import { DeletionState } from "./deletion.ts";
 import { IndexedHeap } from "./indexed-heap.ts";
-import { applyPutMemory, decidePut, eventExpiration, outboxBoundKey } from "./put.ts";
+import { applyPutMemory, decidePut, outboxBoundKey } from "./put.ts";
 import type { PutLookup } from "./put.ts";
 import { matchesNothing } from "./query.ts";
 import { SortedEvents } from "./sorted-events.ts";
@@ -21,13 +26,6 @@ import type { NegentropyItem, OutboxBound, PutResult } from "./types.ts";
 const SINGLE_ASCII_LETTER = /^[a-zA-Z]$/;
 
 export type MemoryIndexOptions = {
-  /**
-   * FIFO cap applied independently to direct id tombstones and coordinate tombstones. Pending
-   * deletions are instead governed by the shared fair-share ledger bound. Default unbounded.
-   * Trade-off: once an entry is trimmed, a re-arriving old deleted event or replaceable version can
-   * be accepted again.
-   */
-  maxTombstones?: number | undefined;
   /**
    * FIFO cap on replaceable/addressable winner watermarks recorded by {@link evict}. A watermark
    * keeps only `{ id, created_at }` per address so stale versions stay rejected after the winner's
@@ -72,13 +70,11 @@ export class MemoryIndex {
   readonly #expirations = new Map<string, number>();
   readonly #expiryHeap = new IndexedHeap<string, number>((a, b) => b - a);
   readonly #now: () => number;
-  readonly #maxTombstones: number | undefined;
   readonly #maxWatermarks: number;
   readonly #onInsert: ((event: Event) => void) | undefined;
   readonly #onRemove: ((event: Event) => void) | undefined;
 
   constructor(opts?: MemoryIndexOptions) {
-    this.#maxTombstones = opts?.maxTombstones;
     this.#maxWatermarks = opts?.maxWatermarks ?? 0;
     this.#now = opts?.now ?? nowSeconds;
     this.#onInsert = opts?.onInsert;
@@ -137,7 +133,6 @@ export class MemoryIndex {
       },
       decision,
     );
-    this.#trimTombstones();
     return result;
   }
 
@@ -262,10 +257,9 @@ export class MemoryIndex {
       if (this.#indexRemove(id)) {
         n += 1;
       }
-      this.#deletion.ids.add(id);
+      this.#deletion.addIdTombstone(id, "0".repeat(64));
       this.#deletion.consumePending(id);
     }
-    this.#trimTombstones();
     return n;
   }
 
@@ -597,17 +591,6 @@ export class MemoryIndex {
     }
     this.#watermarkIds.delete(id);
     this.#watermarks.delete(addr);
-  }
-
-  #trimTombstones(): void {
-    const cap = this.#maxTombstones;
-    if (cap === undefined) {
-      return;
-    }
-    trimOldest(this.#deletion.ids, cap, (id) => {
-      this.#deletion.consumePending(id);
-    });
-    trimOldest(this.#deletion.coordinates, cap);
   }
 }
 

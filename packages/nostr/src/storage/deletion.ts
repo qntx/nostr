@@ -13,6 +13,15 @@ import { IndexedHeap } from "./indexed-heap.ts";
  */
 export const MAX_PENDING_DELETIONS = 100_000;
 
+/**
+ * Bound on direct id and coordinate tombstones per store. The value matches
+ * `MAX_PENDING_DELETIONS`: tombstones are small but attacker-controlled, and the same fair-share
+ * victim rule makes a flooding deleter displace itself before honest deleters. An evicted id
+ * tombstone can let that event be accepted again; displacing another account's entry is
+ * Sybil-limited.
+ */
+export const MAX_TOMBSTONES = 100_000;
+
 export type PendingDeletionEntry = {
   readonly id: string;
   readonly pubkey: string;
@@ -31,43 +40,54 @@ function rankCompare(
   return a.count - b.count || a.oldestSeq - b.oldestSeq;
 }
 
+export type LedgerEntry = {
+  readonly key: string;
+  readonly pubkey: string;
+  readonly seq: number;
+};
+
+type LedgerEvicted = {
+  readonly key: string;
+  readonly pubkey: string;
+};
+
 /**
- * Bounded pending-deletion ledger keyed by `(target id, deleter pubkey)`. Duplicate inserts keep
- * the original sequence. The cap is internal plumbing so vector tests can exercise a small bound.
+ * Bounded fair-share ledger keyed by one opaque entry key. Duplicate inserts keep the original
+ * sequence. The cap victim is the account with the most entries, ties going to the account whose
+ * oldest entry is newest; that account loses its oldest entry.
  */
-export class PendingDeletions {
+export class FairShareLedger {
   readonly #cap: number;
-  readonly #byId = new Map<string, Map<string, number>>();
+  readonly #entries = new Map<string, { pubkey: string; seq: number }>();
   readonly #accounts = new Map<string, Account>();
   readonly #rank = new IndexedHeap<string, { count: number; oldestSeq: number }>(rankCompare);
   #nextSeq = 1;
-  #size = 0;
 
   constructor(cap: number) {
     this.#cap = cap;
   }
 
   get size(): number {
-    return this.#size;
+    return this.#entries.size;
   }
 
-  has(id: string, pubkey: string): boolean {
-    return this.#byId.get(id)?.has(pubkey) === true;
+  has(key: string): boolean {
+    return this.#entries.has(key);
   }
 
-  seqOf(id: string, pubkey: string): number | undefined {
-    return this.#byId.get(id)?.get(pubkey);
+  entry(key: string): LedgerEntry | undefined {
+    const row = this.#entries.get(key);
+    return row === undefined ? undefined : { key, ...row };
   }
 
-  /** Insert one entry; returns the evicted entry when the cap victimizes one. */
-  insert(id: string, pubkey: string): PendingDeletionEntry | undefined {
-    if (this.has(id, pubkey)) {
+  insert(key: string, pubkey: string): LedgerEvicted | undefined {
+    if (this.#entries.has(key)) {
       return undefined;
     }
     const seq = this.#nextSeq;
     this.#nextSeq += 1;
-    this.#put(id, pubkey, seq);
-    if (this.#size <= this.#cap) {
+    this.#put(key, pubkey, seq);
+    if (this.#entries.size <= this.#cap) {
       return undefined;
     }
     const victim = this.#rank.peek();
@@ -79,88 +99,65 @@ export class PendingDeletions {
     if (oldest === undefined) {
       return undefined;
     }
-    this.#remove(oldest, victim);
-    return { id: oldest, pubkey: victim };
+    this.#remove(oldest);
+    return { key: oldest, pubkey: victim };
   }
 
-  /** Restore a persisted row in seq order without eviction. */
-  restore(id: string, pubkey: string, seq: number): void {
-    if (this.has(id, pubkey)) {
+  restore(key: string, pubkey: string, seq: number): void {
+    if (this.#entries.has(key)) {
       return;
     }
-    this.#put(id, pubkey, seq);
+    this.#put(key, pubkey, seq);
     this.#nextSeq = Math.max(this.#nextSeq, seq + 1);
   }
 
-  /** Remove every pending entry for one arrived/consumed target id; returns deleter pubkeys sorted. */
-  removeId(id: string): string[] {
-    const rows = this.#byId.get(id);
-    if (rows === undefined) {
-      return [];
-    }
-    const pubkeys = [...rows.keys()].sort();
-    for (const pubkey of pubkeys) {
-      this.#remove(id, pubkey);
-    }
-    return pubkeys;
+  removeKey(key: string): void {
+    this.#remove(key);
   }
 
-  entries(): Array<PendingDeletionEntry & { seq: number }> {
-    const out: Array<PendingDeletionEntry & { seq: number }> = [];
-    for (const [id, rows] of this.#byId) {
-      for (const [pubkey, seq] of rows) {
-        out.push({ id, pubkey, seq });
-      }
+  entries(): LedgerEntry[] {
+    const out: LedgerEntry[] = [];
+    for (const [key, row] of this.#entries) {
+      out.push({ key, pubkey: row.pubkey, seq: row.seq });
     }
-    out.sort((a, b) => a.id.localeCompare(b.id) || a.pubkey.localeCompare(b.pubkey));
-    return out;
+    return out.sort((a, b) => a.seq - b.seq);
   }
 
   clear(): void {
-    this.#byId.clear();
+    this.#entries.clear();
     this.#accounts.clear();
     this.#rank.clear();
-    this.#size = 0;
   }
 
-  #put(id: string, pubkey: string, seq: number): void {
-    let rows = this.#byId.get(id);
-    if (rows === undefined) {
-      rows = new Map();
-      this.#byId.set(id, rows);
-    }
-    rows.set(pubkey, seq);
+  #put(key: string, pubkey: string, seq: number): void {
+    this.#entries.set(key, { pubkey, seq });
     let account = this.#accounts.get(pubkey);
     if (account === undefined) {
       account = { entries: new Map(), oldestSeq: seq };
       this.#accounts.set(pubkey, account);
     }
-    account.entries.set(id, seq);
-    this.#size += 1;
+    account.entries.set(key, seq);
     this.#updateRank(pubkey);
   }
 
-  #remove(id: string, pubkey: string): void {
-    const rows = this.#byId.get(id);
-    if (rows?.delete(pubkey) !== true) {
+  #remove(key: string): void {
+    const row = this.#entries.get(key);
+    if (row === undefined) {
       return;
     }
-    if (rows.size === 0) {
-      this.#byId.delete(id);
-    }
-    const account = this.#accounts.get(pubkey);
+    this.#entries.delete(key);
+    const account = this.#accounts.get(row.pubkey);
     if (account === undefined) {
       return;
     }
-    account.entries.delete(id);
-    this.#size -= 1;
+    account.entries.delete(key);
     if (account.entries.size === 0) {
-      this.#accounts.delete(pubkey);
-      this.#rank.delete(pubkey);
+      this.#accounts.delete(row.pubkey);
+      this.#rank.delete(row.pubkey);
       return;
     }
     account.oldestSeq = account.entries.values().next().value ?? account.oldestSeq;
-    this.#updateRank(pubkey);
+    this.#updateRank(row.pubkey);
   }
 
   #updateRank(pubkey: string): void {
@@ -169,6 +166,100 @@ export class PendingDeletions {
       return;
     }
     this.#rank.set(pubkey, { count: account.entries.size, oldestSeq: account.oldestSeq });
+  }
+}
+
+function pendingKey(id: string, pubkey: string): string {
+  return `${id}:${pubkey}`;
+}
+
+function parsePendingKey(key: string): PendingDeletionEntry {
+  return { id: key.slice(0, 64), pubkey: key.slice(65) };
+}
+
+/** Bounded pending-deletion ledger keyed by `(target id, deleter pubkey)`. */
+export class PendingDeletions {
+  readonly #ledger: FairShareLedger;
+  readonly #byId = new Map<string, Set<string>>();
+
+  constructor(cap: number) {
+    this.#ledger = new FairShareLedger(cap);
+  }
+
+  get size(): number {
+    return this.#ledger.size;
+  }
+
+  has(id: string, pubkey: string): boolean {
+    return this.#ledger.has(pendingKey(id, pubkey));
+  }
+
+  seqOf(id: string, pubkey: string): number | undefined {
+    return this.#ledger.entry(pendingKey(id, pubkey))?.seq;
+  }
+
+  insert(id: string, pubkey: string): PendingDeletionEntry | undefined {
+    const key = pendingKey(id, pubkey);
+    const evicted = this.#ledger.insert(key, pubkey);
+    if (this.#ledger.has(key)) {
+      let keys = this.#byId.get(id);
+      if (keys === undefined) {
+        keys = new Set();
+        this.#byId.set(id, keys);
+      }
+      keys.add(key);
+    }
+    if (evicted !== undefined) {
+      const parsed = parsePendingKey(evicted.key);
+      this.#untrack(parsed.id, evicted.key);
+      return parsed;
+    }
+    return undefined;
+  }
+
+  restore(id: string, pubkey: string, seq: number): void {
+    const key = pendingKey(id, pubkey);
+    this.#ledger.restore(key, pubkey, seq);
+    let keys = this.#byId.get(id);
+    if (keys === undefined) {
+      keys = new Set();
+      this.#byId.set(id, keys);
+    }
+    keys.add(key);
+  }
+
+  removeId(id: string): string[] {
+    const keys = [...(this.#byId.get(id) ?? [])];
+    const pubkeys: string[] = [];
+    for (const key of keys) {
+      const parsed = parsePendingKey(key);
+      pubkeys.push(parsed.pubkey);
+      this.#ledger.removeKey(key);
+    }
+    this.#byId.delete(id);
+    return pubkeys.sort();
+  }
+
+  entries(): Array<PendingDeletionEntry & { seq: number }> {
+    const out: Array<PendingDeletionEntry & { seq: number }> = [];
+    for (const row of this.#ledger.entries()) {
+      const parsed = parsePendingKey(row.key);
+      out.push({ id: parsed.id, pubkey: parsed.pubkey, seq: row.seq });
+    }
+    return out.sort((a, b) => a.id.localeCompare(b.id) || a.pubkey.localeCompare(b.pubkey));
+  }
+
+  clear(): void {
+    this.#ledger.clear();
+    this.#byId.clear();
+  }
+
+  #untrack(id: string, key: string): void {
+    const keys = this.#byId.get(id);
+    keys?.delete(key);
+    if (keys?.size === 0) {
+      this.#byId.delete(id);
+    }
   }
 }
 
@@ -244,12 +335,19 @@ export type PendingInsert = PendingDeletionEntry & {
   readonly evicted: PendingDeletionEntry | undefined;
 };
 
+export type TombstoneRef = {
+  readonly type: "id" | "coord";
+  readonly key: string;
+  readonly pubkey: string;
+};
+
 export type AbsorbEffects = {
   readonly inserted: ReadonlyArray<PendingInsert>;
   readonly consumed: ReadonlyArray<{
     readonly id: string;
     readonly pubkeys: ReadonlyArray<string>;
   }>;
+  readonly tombstoneEvicted: ReadonlyArray<TombstoneRef>;
 };
 
 /** In-memory NIP-09 tombstones shared by MemoryEventStore and IndexedDbEventStore. */
@@ -257,11 +355,17 @@ export class DeletionState {
   readonly ids: Set<string> = new Set<string>();
   readonly pending: PendingDeletions = new PendingDeletions(MAX_PENDING_DELETIONS);
   readonly coordinates: Map<string, number> = new Map<string, number>();
+  readonly tombstones: FairShareLedger;
+
+  constructor(tombstoneCap: number = MAX_TOMBSTONES) {
+    this.tombstones = new FairShareLedger(tombstoneCap);
+  }
 
   clear(): void {
     this.ids.clear();
     this.pending.clear();
     this.coordinates.clear();
+    this.tombstones.clear();
   }
 
   covers(event: Pick<Event, "id" | "pubkey" | "kind" | "created_at" | "tags">): boolean {
@@ -287,11 +391,61 @@ export class DeletionState {
     return this.pending.removeId(id);
   }
 
-  absorb(plan: DeletionPlan): AbsorbEffects {
+  tombstoneKey(type: "id" | "coord", key: string): string {
+    return `${type}:${key}`;
+  }
+
+  tombstoneEntry(type: "id" | "coord", key: string): LedgerEntry | undefined {
+    return this.tombstones.entry(this.tombstoneKey(type, key));
+  }
+
+  addIdTombstone(id: string, deleter: string): TombstoneRef | undefined {
+    this.ids.add(id);
+    const evicted = this.tombstones.insert(this.tombstoneKey("id", id), deleter);
+    return evicted === undefined ? undefined : this.#dropEvicted(evicted.key, evicted.pubkey);
+  }
+
+  addCoordinateTombstone(key: string, until: number, deleter: string): TombstoneRef | undefined {
+    const prev = this.coordinates.get(key);
+    this.coordinates.set(key, Math.max(prev ?? Number.NEGATIVE_INFINITY, until));
+    if (prev !== undefined) {
+      return undefined;
+    }
+    const evicted = this.tombstones.insert(this.tombstoneKey("coord", key), deleter);
+    return evicted === undefined ? undefined : this.#dropEvicted(evicted.key, evicted.pubkey);
+  }
+
+  restoreTombstone(type: "id" | "coord", key: string, deleter: string, seq: number): void {
+    if (type === "id") {
+      this.ids.add(key);
+    } else {
+      this.coordinates.set(key, this.coordinates.get(key) ?? 0);
+    }
+    this.tombstones.restore(this.tombstoneKey(type, key), deleter, seq);
+  }
+
+  #dropEvicted(key: string, pubkey: string): TombstoneRef {
+    if (key.startsWith("id:")) {
+      const id = key.slice(3);
+      this.ids.delete(id);
+      return { type: "id", key: id, pubkey };
+    }
+    const coordinate = key.slice(6);
+    this.coordinates.delete(coordinate);
+    return { type: "coord", key: coordinate, pubkey };
+  }
+
+  absorb(plan: DeletionPlan, deleter: string): AbsorbEffects {
     const inserted: PendingInsert[] = [];
     const consumed: Array<{ id: string; pubkeys: ReadonlyArray<string> }> = [];
+    const tombstoneEvicted: TombstoneRef[] = [];
+    const evicted = (row: TombstoneRef | undefined): void => {
+      if (row !== undefined) {
+        tombstoneEvicted.push(row);
+      }
+    };
     for (const id of plan.removeIds) {
-      this.ids.add(id);
+      evicted(this.addIdTombstone(id, deleter));
       const pubkeys = this.pending.removeId(id);
       if (pubkeys.length > 0) {
         consumed.push({ id, pubkeys });
@@ -301,20 +455,18 @@ export class DeletionState {
       if (this.ids.has(p.id) || this.pending.has(p.id, p.pubkey)) {
         continue;
       }
-      const evicted = this.pending.insert(p.id, p.pubkey);
+      const pendingEvicted = this.pending.insert(p.id, p.pubkey);
       const seq = this.pending.seqOf(p.id, p.pubkey);
       if (seq !== undefined) {
-        inserted.push({ ...p, seq, evicted });
+        inserted.push({ ...p, seq, evicted: pendingEvicted });
       }
     }
     for (const c of plan.coordinates) {
-      const prev = this.coordinates.get(c.key) ?? Number.NEGATIVE_INFINITY;
-      // Re-absorbing a coordinate moves it to the newest end so FIFO
-      // tombstone caps evict the oldest marker, not the freshest.
-      this.coordinates.delete(c.key);
-      this.coordinates.set(c.key, Math.max(prev, c.until));
+      evicted(
+        this.addCoordinateTombstone(c.key, c.until, parseEventAddress(c.key)?.pubkey ?? deleter),
+      );
     }
-    return { inserted, consumed };
+    return { inserted, consumed, tombstoneEvicted };
   }
 }
 

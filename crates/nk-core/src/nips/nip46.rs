@@ -85,6 +85,18 @@ fn query_get_all<'a>(pairs: &[(Cow<'a, str>, Cow<'a, str>)], name: &str) -> Vec<
         .collect()
 }
 
+/// Compares secret bytes with a data-independent fold over `a`. On a length
+/// mismatch `a` is compared against itself, so the work depends only on the
+/// candidate length rather than leaking which prefix matched first.
+fn fixed_time_eq(a: &[u8], b: &[u8]) -> bool {
+    let other = if a.len() == b.len() { b } else { a };
+    let mut acc = 0u8;
+    for (x, y) in a.iter().zip(other) {
+        acc |= x ^ y;
+    }
+    a.len() == b.len() && acc == 0
+}
+
 /// A `bunker://` pointer — the remote signer's public key, its relays, and an
 /// optional secret.
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -137,6 +149,15 @@ impl fmt::Debug for BunkerUri {
 }
 
 impl BunkerUri {
+    /// Whether `candidate` equals the URI secret. The comparison is constant-time
+    /// in the candidate length; an absent or empty stored secret never matches.
+    #[must_use]
+    pub fn secret_matches(&self, candidate: &str) -> bool {
+        self.secret.as_deref().is_some_and(|secret| {
+            !secret.is_empty() && fixed_time_eq(candidate.as_bytes(), secret.as_bytes())
+        })
+    }
+
     /// `bunker://<lowercase pubkey>` plus the `relay` pairs in order and a
     /// non-empty `secret`, application/x-www-form-urlencoded.
     #[must_use]
@@ -240,6 +261,13 @@ impl NostrConnectUri {
     #[must_use]
     pub fn relays(&self) -> &[String] {
         &self.relays
+    }
+
+    /// Whether `candidate` equals the handshake secret. The comparison is
+    /// constant-time in the candidate length; an empty candidate never matches.
+    #[must_use]
+    pub fn secret_matches(&self, candidate: &str) -> bool {
+        !candidate.is_empty() && fixed_time_eq(candidate.as_bytes(), self.secret.as_bytes())
     }
 
     /// The handshake secret — guaranteed non-empty.
@@ -556,7 +584,7 @@ impl Request {
     ///
     /// [`Error::InvalidJson`] on malformed JSON or a wrong wire shape.
     pub fn from_json(json: &str) -> Result<Self, Error> {
-        serde_json::from_str(json).map_err(|e| Error::InvalidJson { source: e.into() })
+        crate::json::from_str(json).map_err(|source| Error::InvalidJson { source })
     }
 
     /// `{"id":…,"method":…,"params":…}` in field order.
@@ -575,7 +603,7 @@ impl Request {
 /// on malformed JSON or a non-array/non-string payload.
 pub fn parse_switch_relays(result: &str) -> Result<Option<Vec<String>>, Error> {
     let parsed: Option<Vec<String>> =
-        serde_json::from_str(result).map_err(|e| Error::InvalidJson { source: e.into() })?;
+        crate::json::from_str(result).map_err(|source| Error::InvalidJson { source })?;
     match parsed {
         None => Ok(None),
         Some(urls) if urls.is_empty() => Err(Error::MissingRelays),
@@ -605,7 +633,7 @@ impl Response {
     ///
     /// [`Error::InvalidJson`] on malformed JSON or a wrong wire shape.
     pub fn from_json(json: &str) -> Result<Self, Error> {
-        serde_json::from_str(json).map_err(|e| Error::InvalidJson { source: e.into() })
+        crate::json::from_str(json).map_err(|source| Error::InvalidJson { source })
     }
 
     /// `{"id":…,"result":…,"error":…}` in field order — absent options are
@@ -848,6 +876,39 @@ relay=wss%3A%2F%2Frelay.damus.io&secret=hunter2&perms=nip44_encrypt%2Csign_event
             assert!(matches!(err, Error::InvalidJson { .. }), "{input}");
             assert!(err.source().is_some(), "{input}");
         }
+    }
+
+    #[test]
+    fn switch_relays_rejects_lone_surrogate_json() {
+        assert!(matches!(
+            parse_switch_relays(r#"["wss://a.example","\ud800"]"#),
+            Err(Error::InvalidJson { .. })
+        ));
+    }
+
+    #[test]
+    fn secret_matches_is_exact_and_rejects_empty() {
+        let mut bunker = BunkerUri {
+            remote_signer: pubkey(),
+            relays: Vec::new(),
+            secret: Some(String::from("hunter2")),
+        };
+        assert!(bunker.secret_matches("hunter2"));
+        assert!(!bunker.secret_matches("hunter3"));
+        assert!(!bunker.secret_matches("hunter22"));
+        assert!(!bunker.secret_matches(""));
+        bunker.secret = None;
+        assert!(!bunker.secret_matches("hunter2"));
+        bunker.secret = Some(String::new());
+        assert!(!bunker.secret_matches(""));
+
+        let connect =
+            NostrConnectUri::new(pubkey(), vec![String::from("wss://r")], String::from("sé𝄞"))
+                .unwrap();
+        assert!(connect.secret_matches("sé𝄞"));
+        assert!(!connect.secret_matches("sé𝄟"));
+        assert!(!connect.secret_matches("sé𝄞x"));
+        assert!(!connect.secret_matches(""));
     }
 
     #[test]

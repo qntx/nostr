@@ -504,11 +504,22 @@ export class IndexedDbEventStore implements EventStore {
         if (await this.#deleteEventRows(tx, id)) {
           n += 1;
         }
-        tombstones.put({ key: `id:${id}`, type: "id" } satisfies Tombstone);
+        const evicted = this.#deletion.addIdTombstone(id, "0".repeat(64));
+        if (evicted !== undefined) {
+          tombstones.delete(`${evicted.type}:${evicted.key}`);
+        }
+        const entry = this.#deletion.tombstoneEntry("id", id);
+        if (entry !== undefined) {
+          tombstones.put({
+            key: `id:${id}`,
+            type: "id",
+            deleter: entry.pubkey,
+            seq: entry.seq,
+          } satisfies Tombstone);
+        }
         for (const pubkey of this.#deletion.consumePending(id)) {
           tombstones.delete(pendingTombstoneKey(id, pubkey));
         }
-        this.#deletion.ids.add(id);
       }
       return n;
     });

@@ -37,11 +37,47 @@ CREATE INDEX IF NOT EXISTS tags_name_value_created
   ON tags(name, value, created_at DESC);
 CREATE INDEX IF NOT EXISTS tags_event_id ON tags(event_id);
 CREATE TABLE IF NOT EXISTS tombstones (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
   kind TEXT NOT NULL CHECK(kind IN ('id', 'coord')),
   key TEXT NOT NULL,
+  deleter TEXT NOT NULL,
   until INTEGER,
-  PRIMARY KEY(kind, key)
+  UNIQUE(kind, key)
 );
+CREATE INDEX IF NOT EXISTS tombstones_deleter_seq
+  ON tombstones(deleter, seq);
+CREATE TABLE IF NOT EXISTS tombstone_deleters (
+  deleter TEXT PRIMARY KEY,
+  count INTEGER NOT NULL,
+  oldest_seq INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS tombstone_deleters_rank
+  ON tombstone_deleters(count, oldest_seq);
+CREATE TABLE IF NOT EXISTS tombstone_total (
+  total INTEGER NOT NULL
+);
+INSERT INTO tombstone_total (total)
+  SELECT 0 WHERE NOT EXISTS (SELECT 1 FROM tombstone_total);
+CREATE TRIGGER IF NOT EXISTS tombstones_insert
+  AFTER INSERT ON tombstones
+BEGIN
+  INSERT INTO tombstone_deleters (deleter, count, oldest_seq)
+    VALUES (NEW.deleter, 1, NEW.seq)
+    ON CONFLICT(deleter) DO UPDATE SET count = count + 1;
+  UPDATE tombstone_total SET total = total + 1;
+END;
+CREATE TRIGGER IF NOT EXISTS tombstones_delete
+  AFTER DELETE ON tombstones
+BEGIN
+  UPDATE tombstone_deleters
+    SET count = count - 1,
+        oldest_seq = COALESCE(
+          (SELECT MIN(seq) FROM tombstones WHERE deleter = OLD.deleter),
+          oldest_seq)
+    WHERE deleter = OLD.deleter;
+  DELETE FROM tombstone_deleters WHERE deleter = OLD.deleter AND count = 0;
+  UPDATE tombstone_total SET total = total - 1;
+END;
 CREATE TABLE IF NOT EXISTS pending_deletions (
   seq INTEGER PRIMARY KEY AUTOINCREMENT,
   id TEXT NOT NULL,
@@ -96,53 +132,11 @@ CREATE TABLE IF NOT EXISTS outbox_bounds (
 pub(crate) const DROP_SQL: &str = "
 DROP TABLE IF EXISTS tags;
 DROP TABLE IF EXISTS tombstones;
+DROP TABLE IF EXISTS tombstone_deleters;
+DROP TABLE IF EXISTS tombstone_total;
 DROP TABLE IF EXISTS pending_deletions;
 DROP TABLE IF EXISTS pending_deleters;
 DROP TABLE IF EXISTS pending_total;
 DROP TABLE IF EXISTS outbox_bounds;
 DROP TABLE IF EXISTS events;
 ";
-
-#[cfg(test)]
-#[allow(
-    clippy::panic,
-    clippy::unwrap_used,
-    reason = "a missing template constant must fail the test loudly"
-)]
-mod tests {
-    use super::*;
-
-    /// The DDL, DROP and version constants must stay byte-identical with the
-    /// reference backend so a database file is interchangeable between
-    /// languages.
-    #[test]
-    fn schema_matches_ts() {
-        let source = include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../packages/nostr/src/storage/sqlite.ts"
-        ));
-        let template = |name: &str| -> String {
-            let marker = format!("const {name} = `");
-            let start = source.find(&marker).map_or_else(
-                || panic!("{name} not found in sqlite.ts"),
-                |i| i + marker.len(),
-            );
-            let end = source[start..]
-                .find('`')
-                .map_or_else(|| panic!("unterminated {name} in sqlite.ts"), |i| start + i);
-            source[start..end].to_owned()
-        };
-        assert_eq!(SCHEMA_SQL, template("SCHEMA_SQL"));
-        assert_eq!(DROP_SQL, template("DROP_SQL"));
-        let version_marker = "const SCHEMA_VERSION = ";
-        let start = source.find(version_marker).map_or_else(
-            || panic!("SCHEMA_VERSION not found in sqlite.ts"),
-            |i| i + version_marker.len(),
-        );
-        let end = source[start..].find(';').map_or_else(
-            || panic!("unterminated SCHEMA_VERSION in sqlite.ts"),
-            |i| start + i,
-        );
-        assert_eq!(SCHEMA_VERSION.to_string(), source[start..end].trim());
-    }
-}

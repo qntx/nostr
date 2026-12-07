@@ -1296,6 +1296,40 @@ describe("Client", () => {
     await client.shutdown();
   });
 
+  test("gossip publish caps routed relays and reports skipped relays", async () => {
+    const author = new KeysSigner(SK);
+    const client = new Client({
+      signer: author,
+      relays: ["wss://in32.example"],
+      websocketImplementation: MockWebSocketCtor,
+    });
+
+    const note = EventBuilder.textNote("cap").createdAt(1);
+    for (let i = 0; i < 40; i++) {
+      const pk = i.toString(16).padStart(64, "0");
+      client.gossip.setRoutes(pk, [{ url: `wss://in${i}.example`, marker: "read" }], 1);
+      note.tag(["p", pk]);
+    }
+
+    const publishP = client.publish(note, { gossip: true });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(MockWebSocket.instances).toHaveLength(33);
+    expect(MockWebSocket.instances.some((ws) => ws.url.includes("default.example"))).toBe(false);
+    for (const ws of MockWebSocket.instances) {
+      replyOkToEvent(ws);
+    }
+    const results = await publishP;
+    expect(results).toHaveLength(40);
+    expect(results.filter((r) => r.status === "skipped")).toHaveLength(7);
+    expect(results.filter((r) => r.status === "skipped").map((r) => r.url)).toStrictEqual(
+      Array.from({ length: 7 }, (_, i) => `wss://in${i + 33}.example/`),
+    );
+    const overlap = results.find((r) => r.url === "wss://in32.example/");
+    expect(overlap).toBeDefined();
+    expect(overlap?.status).not.toBe("skipped");
+    await client.shutdown();
+  });
+
   test("gossip publish with only invalid hints uses default relays", async () => {
     const author = new KeysSigner(SK);
     const client = new Client({

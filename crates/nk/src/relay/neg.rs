@@ -6,8 +6,7 @@ use negentropy::{Id, Negentropy, NegentropyStorageVector};
 
 use super::{Error, NegentropyError, Result};
 
-/// TS `DEFAULT_FRAME_SIZE_LIMIT` — matches `packages/nostr/src/nips/nip77.ts`.
-pub(crate) const FRAME_SIZE_LIMIT: u64 = 60_000;
+use super::FRAME_SIZE_LIMIT;
 
 /// What a relay wants after `reconcile`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

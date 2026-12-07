@@ -163,15 +163,16 @@ pub fn unpack_token(token: &str) -> Result<Event> {
     if !json.starts_with('{') {
         return Err(Error::InvalidToken);
     }
-    crate::json::check_surrogates(&json).map_err(Error::TokenJson)?;
-    serde_json::from_str(&json).map_err(|e| {
+    crate::json::from_str(&json).map_err(|error| {
         if matches!(
-            e.classify(),
-            serde_json::error::Category::Syntax | serde_json::error::Category::Eof
+            error.kind(),
+            crate::JsonErrorKind::Syntax
+                | crate::JsonErrorKind::Eof
+                | crate::JsonErrorKind::LoneSurrogate
         ) {
-            Error::TokenJson(e.into())
+            Error::TokenJson(error)
         } else {
-            Error::NotSignedEvent(e.into())
+            Error::NotSignedEvent(error)
         }
     })
 }

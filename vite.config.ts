@@ -117,6 +117,7 @@ const config: UserConfig = defineConfig({
       {
         files: ["packages/*/src/**"],
         rules: {
+          "qntx/json-parse": "error",
           // Hermes V1 (what React Native ships) has no ES2023 immutable array
           // methods, so the library must sort/reverse copies in place.
           "unicorn/no-array-sort": "off",
@@ -223,9 +224,11 @@ const config: UserConfig = defineConfig({
       "target/**",
       "bun.lock",
       // TOML is owned by taplo (.taplo.toml, align_entries); generated vectors
-      // stay byte-frozen.
+      // and their byte-identical embedded copies stay byte-frozen.
       "**/*.toml",
       "vectors/**",
+      "crates/nk-store/src/testdata/**",
+      "crates/nk-core/src/testdata/**",
       "packages/nostr-native/vendor/**",
       "packages/nostr-native/nitrogen/generated/**",
     ],

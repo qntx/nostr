@@ -516,18 +516,9 @@ mod tests {
         })
     }
 
-    const OFFICIAL: &str = include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../vectors/nip44/official.json"
-    ));
-    const EXTENDED: &str = include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../vectors/nip44/extended.json"
-    ));
-    const SHARED_SECRET: &str = include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../vectors/nip44/shared-secret.json"
-    ));
+    const OFFICIAL: &str = include_str!("../testdata/nip44/official.json");
+    const EXTENDED: &str = include_str!("../testdata/nip44/extended.json");
+    const SHARED_SECRET: &str = include_str!("../testdata/nip44/shared-secret.json");
 
     #[test]
     fn official_valid() {

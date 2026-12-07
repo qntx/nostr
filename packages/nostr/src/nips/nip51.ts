@@ -8,15 +8,10 @@
 import { EventBuilder } from "../core/builder.ts";
 import { EventValidationError } from "../core/error.ts";
 import type { Event } from "../core/event.ts";
+import { parseJson } from "../core/json.ts";
 import { Kind } from "../core/kind.ts";
 import { firstTagValue, getDTag, isTag, Tag } from "../core/tag.ts";
-import {
-  assertHex32,
-  isHex32,
-  normalizeRelayUrls,
-  lowerAscii,
-  hasLoneSurrogateJson,
-} from "../core/util.ts";
+import { assertHex32, isHex32, normalizeRelayUrls, lowerAscii } from "../core/util.ts";
 
 /**
  * Structural crypto used by NIP-51 private tags. Satisfied by NostrSigner when
@@ -174,16 +169,8 @@ export async function decryptPrivateTags(
     throw new EventValidationError("NIP-51 private content is only for the author");
   }
   const plaintext = await crypto.nip44Decrypt(self, event.content);
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(plaintext);
-  } catch {
-    throw new EventValidationError("invalid NIP-51 private tags");
-  }
-  // Scan the parsed value before the shape check: `JSON.parse` accepts lone
-  // surrogates via `\ud800`-style escapes while serde_json rejects them, so
-  // both sides must agree on the invalid-tags error (N10).
-  if (hasLoneSurrogateJson(plaintext, parsed) || !Array.isArray(parsed) || !parsed.every(isTag)) {
+  const parsed: unknown = parseJson(plaintext);
+  if (parsed === undefined || !Array.isArray(parsed) || !parsed.every(isTag)) {
     throw new EventValidationError("invalid NIP-51 private tags");
   }
   return parsed;

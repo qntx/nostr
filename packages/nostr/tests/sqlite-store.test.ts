@@ -418,3 +418,42 @@ describe("SqliteEventStore schema versioning", () => {
     rmSync(path, { force: true });
   });
 });
+
+describe("lone surrogate JSON rejection", () => {
+  test("stored tags containing an escaped lone surrogate use the corrupt-row error path", async () => {
+    const { driver, store } = await openStore();
+    try {
+      const event = note(alice(), "corrupt me", 1);
+      await store.put(event);
+      await driver.run("UPDATE events SET tags = ? WHERE id = ?", [
+        String.raw`[["x","\ud800"]]`,
+        event.id,
+      ]);
+      await expect(store.get(event.id)).rejects.toBeInstanceOf(StorageError);
+    } finally {
+      driver.close();
+    }
+  });
+});
+
+test("sqlite schema matches shared fixture", async () => {
+  const storeDriver = await SqliteTestDriver.open();
+  const fixtureDriver = await SqliteTestDriver.open();
+  try {
+    await SqliteEventStore.open(storeDriver);
+    const fixture = readFileSync(
+      join(import.meta.dirname, "../../../vectors/store/sqlite-schema.sql"),
+      "utf8",
+    );
+    await fixtureDriver.exec(fixture);
+    type Row = { type: string; name: string; sql: string | null };
+    const rows = async (driver: SqliteTestDriver): Promise<Row[]> =>
+      driver.all<Row>("SELECT type, name, sql FROM sqlite_master ORDER BY type, name");
+    await expect(rows(storeDriver)).resolves.toStrictEqual(await rows(fixtureDriver));
+    const version = await storeDriver.all<{ user_version: number }>("PRAGMA user_version");
+    expect(version[0]?.user_version).toBe(4);
+  } finally {
+    storeDriver.close();
+    fixtureDriver.close();
+  }
+});

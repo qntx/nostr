@@ -3,6 +3,7 @@ import { join } from "node:path";
 
 import { describe, expect, test } from "vite-plus/test";
 
+import { SYNC_MAX_NEED_PER_RELAY } from "../../src/client/sync.ts";
 import { EventBuilder } from "../../src/core/builder.ts";
 import type { ProfileMetadata } from "../../src/core/builder.ts";
 import {
@@ -13,6 +14,7 @@ import {
   UrlError,
 } from "../../src/core/error.ts";
 import {
+  acceptWireEvent,
   serializeEvent,
   getEventHash,
   itemCompare,
@@ -29,6 +31,7 @@ import {
   matchFilter,
 } from "../../src/core/filter.ts";
 import type { Filter } from "../../src/core/filter.ts";
+import { parseJson } from "../../src/core/json.ts";
 import { Keys, signEvent } from "../../src/core/key.ts";
 import {
   classifyKind,
@@ -37,6 +40,7 @@ import {
   isRegularKind,
   isReplaceableKind,
 } from "../../src/core/kind.ts";
+import { MAX_PEER_MESSAGE_CHARS } from "../../src/core/limits.ts";
 import {
   encodeClientMessage,
   encodeRelayMessage,
@@ -44,8 +48,18 @@ import {
   parseClientMessage,
   parseRelayMessage,
 } from "../../src/core/message.ts";
-import { formatEventAddress, parseEventAddress, Tag } from "../../src/core/tag.ts";
+import { eventExpiration, formatEventAddress, parseEventAddress, Tag } from "../../src/core/tag.ts";
 import { assertHex32, bytesToHex, hexToBytes, isHex32, normalizeURL } from "../../src/core/util.ts";
+import { MAX_BLOB_BYTES, MAX_JSON_BYTES } from "../../src/nips/http.ts";
+import { DEFAULT_FRAME_SIZE_LIMIT } from "../../src/nips/nip77.ts";
+import {
+  MAX_RELAY_HINTS_PER_SOURCE,
+  MAX_ROUTED_RELAYS_PER_OPERATION,
+} from "../../src/nips/relay-admission.ts";
+import { MAX_AUTH_SIGNATURES_PER_CONNECTION } from "../../src/relay/auth.ts";
+import { DEFAULT_MAX_FETCH_EVENTS, STABLE_CONNECTION_MS } from "../../src/relay/relay.ts";
+import { MAX_PENDING_DELETIONS, MAX_TOMBSTONES } from "../../src/storage/deletion.ts";
+import { MAX_FILTER_PLANS } from "../../src/storage/query.ts";
 
 // Shared vectors also replayed against rust-nostr by crates/interop; regenerate with
 // `bun scripts/parity/gen/core.ts`.
@@ -158,12 +172,29 @@ const orderWinnerCases = eventOrderCases.filter(
   (c): c is Extract<EventOrderCase, { op: "winner" }> => c.op === "winner",
 );
 
+const expirationCases = readVector<{ name: string; tags: string[][]; expiration: number | null }>(
+  "expiration.json",
+);
+const jsonSurrogateCases = readVector<{
+  reason: string;
+  raw: string;
+  accept: boolean;
+  nonCanonicalJson?: boolean;
+}>("json-surrogates.json");
+
 const signedMatchesCases = readVector<{
   unsigned: UnsignedEvent;
   event: Event;
   matches: boolean;
   rust?: boolean;
 }>("event-signed-matches.json");
+
+function expirationExpectation(value: number | null): number | undefined {
+  if (value === null) {
+    return undefined;
+  }
+  return value;
+}
 
 function runTagBuildCase(c: TagBuildCase): ReadonlyArray<string> {
   switch (c.op) {
@@ -326,6 +357,16 @@ describe("vectors/core", () => {
           sig: parsed.sig,
         }),
       ).toBe(c.parsed);
+    }
+  });
+
+  test("json surrogates: raw event text acceptance", () => {
+    const acceptsWireEventText = (raw: string): boolean => {
+      const parsed = parseJson(raw);
+      return acceptWireEvent(parsed);
+    };
+    for (const c of jsonSurrogateCases) {
+      expect(acceptsWireEventText(c.raw)).toBe(c.accept);
     }
   });
 
@@ -497,9 +538,44 @@ describe("vectors/core", () => {
     }
   });
 
+  test("event expiration follows NIP-40 parsing rules", () => {
+    for (const c of expirationCases) {
+      const event = { tags: c.tags } as unknown as Event;
+      expect(eventExpiration(event)).toBe(expirationExpectation(c.expiration));
+    }
+  });
+
   test("signed matches unsigned: match and each field mismatch", () => {
     for (const c of signedMatchesCases) {
       expect(signedMatchesUnsigned(c.event, c.unsigned)).toBe(c.matches);
     }
+  });
+});
+
+describe("core.shared-limits", () => {
+  test("shared limits match the TypeScript constants", () => {
+    const doc = JSON.parse(
+      readFileSync(
+        join(import.meta.dirname, "../../../../vectors/core/shared-limits.json"),
+        "utf8",
+      ),
+    ) as { capability: string; limits: Record<string, number> };
+    expect(doc.capability).toBe("core.shared-limits");
+    const want = {
+      authSignaturesPerConnection: MAX_AUTH_SIGNATURES_PER_CONNECTION,
+      stableConnectionMs: STABLE_CONNECTION_MS,
+      syncMaxNeedPerRelay: SYNC_MAX_NEED_PER_RELAY,
+      relayHintsPerSource: MAX_RELAY_HINTS_PER_SOURCE,
+      maxRoutedRelaysPerOperation: MAX_ROUTED_RELAYS_PER_OPERATION,
+      maxFetchEvents: DEFAULT_MAX_FETCH_EVENTS,
+      maxJsonDocumentBytes: MAX_JSON_BYTES,
+      maxBlobBytes: MAX_BLOB_BYTES,
+      maxPendingDeletions: MAX_PENDING_DELETIONS,
+      maxTombstones: MAX_TOMBSTONES,
+      maxFilterPlans: MAX_FILTER_PLANS,
+      maxPeerMessageChars: MAX_PEER_MESSAGE_CHARS,
+      negentropyFrameSizeLimit: DEFAULT_FRAME_SIZE_LIMIT,
+    };
+    expect(doc.limits).toStrictEqual(want);
   });
 });

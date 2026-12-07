@@ -27,32 +27,8 @@ export type Event = UnsignedEvent & {
   readonly sig: string;
 };
 
-/** Cache of events whose signatures have been verified successfully. */
-const verifiedEvents = new WeakSet<Event>();
-
-/** Cache of events known to fail verification. */
-const failedEvents = new WeakSet<Event>();
-
 /** Cache of object identities that already passed {@link validateSignedEvent}. */
 const validatedEvents = new WeakSet<Record<string, unknown>>();
-
-export function markVerified(event: Event): void {
-  verifiedEvents.add(event);
-  failedEvents.delete(event);
-}
-
-export function markUnverified(event: Event): void {
-  failedEvents.add(event);
-  verifiedEvents.delete(event);
-}
-
-export function isMarkedVerified(event: Event): boolean {
-  return verifiedEvents.has(event);
-}
-
-export function isMarkedFailed(event: Event): boolean {
-  return failedEvents.has(event);
-}
 
 /**
  * Structural validation of an unsigned event, without the surrogate scans. {@link validateEvent}

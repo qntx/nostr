@@ -14,6 +14,8 @@ import {
   createLoaders,
   relayListEventBuilder,
 } from "../src/index.ts";
+import { LoaderContext } from "../src/loaders/context.ts";
+import { createReplaceableLoader } from "../src/loaders/replaceable.ts";
 import { dmRelayListEventBuilder, parseDmRelayList } from "../src/nips/nip17.ts";
 import { createFakeRelayNetwork } from "../src/testing/index.ts";
 import {
@@ -92,14 +94,23 @@ async function waitUntilAsync(pred: () => Promise<boolean>, timeoutMs = 500): Pr
   throw new Error("timeout waiting for condition");
 }
 
-function requireRemainder(routed: { remainder?: Filter | undefined }): Filter {
-  if (routed.remainder === undefined) {
+function requireRemainder(routed: { remainder: Filter[] }): Filter {
+  const [remainder] = routed.remainder;
+  if (remainder === undefined) {
     throw new Error("expected remainder");
   }
-  return routed.remainder;
+  return remainder;
 }
 
 const isReq = (m: unknown): boolean => Array.isArray(m) && m[0] === "REQ";
+
+const elemAt = <T>(items: ReadonlyArray<T>, index: number): T => {
+  const item = items[index];
+  if (item === undefined) {
+    throw new Error(`no element at index ${index}`);
+  }
+  return item;
+};
 
 describe("Gossip", () => {
   test("ingest NIP-65 and route by authors", () => {
@@ -118,20 +129,17 @@ describe("Gossip", () => {
     expect(gossip.inboxRelays(keys.publicKey).length).toBeGreaterThan(0);
     expect(gossip.dmRelays(keys.publicKey)).toStrictEqual([]);
 
-    const routed = gossip.route({
-      kinds: [1],
-      authors: [keys.publicKey],
-    });
-    expect(routed.remainder).toBeUndefined();
+    const routed = gossip.route([{ kinds: [1], authors: [keys.publicKey] }]);
+    expect(routed.remainder).toStrictEqual([]);
     expect(routed.perRelay.size).toBeGreaterThan(0);
-    for (const filter of routed.perRelay.values()) {
-      expect(filter.authors).toStrictEqual([keys.publicKey]);
-      expect(filter.kinds).toStrictEqual([1]);
+    for (const filters of routed.perRelay.values()) {
+      expect(filters[0]?.authors).toStrictEqual([keys.publicKey]);
+      expect(filters[0]?.kinds).toStrictEqual([1]);
     }
 
-    const generic = gossip.route({ kinds: [1] });
+    const generic = gossip.route([{ kinds: [1] }]);
     expect(generic.perRelay.size).toBe(0);
-    expect(generic.remainder).toStrictEqual({ kinds: [1] });
+    expect(generic.remainder).toStrictEqual([{ kinds: [1] }]);
   });
 
   test("route leftover authors become remainder", () => {
@@ -144,15 +152,13 @@ describe("Gossip", () => {
         .signWithKeys(a),
     );
 
-    const routed = gossip.route({
-      kinds: [1],
-      authors: [a.publicKey, b.publicKey],
-    });
+    const routed = gossip.route([{ kinds: [1], authors: [a.publicKey, b.publicKey] }]);
     const remainder = requireRemainder(routed);
     expect(remainder.authors).toStrictEqual([b.publicKey]);
     expect(remainder.kinds).toStrictEqual([1]);
     expect(routed.perRelay.size).toBe(1);
-    const [url, filter] = [...routed.perRelay.entries()][0]!;
+    const [url, filters] = [...routed.perRelay.entries()][0]!;
+    const filter = filters[0]!;
     expect(url).toContain("out-a.example");
     expect(filter.authors).toStrictEqual([a.publicKey]);
     expect(filter.kinds).toStrictEqual([1]);
@@ -168,15 +174,13 @@ describe("Gossip", () => {
         .signWithKeys(a),
     );
 
-    const routed = gossip.route({
-      kinds: [1],
-      "#p": [a.publicKey, b.publicKey],
-    });
+    const routed = gossip.route([{ kinds: [1], "#p": [a.publicKey, b.publicKey] }]);
     const remainder = requireRemainder(routed);
     expect(remainder["#p"]).toStrictEqual([b.publicKey]);
     expect(remainder.kinds).toStrictEqual([1]);
     expect(routed.perRelay.size).toBe(1);
-    const [url, filter] = [...routed.perRelay.entries()][0]!;
+    const [url, filters] = [...routed.perRelay.entries()][0]!;
+    const filter = filters[0]!;
     expect(url).toContain("in-a.example");
     expect(filter["#p"]).toStrictEqual([a.publicKey]);
   });
@@ -196,12 +200,37 @@ describe("Gossip", () => {
       authors: [a.publicKey, b.publicKey],
       "#p": [a.publicKey],
     };
-    const routed = gossip.route(filter);
-    expect(routed.remainder).toBe(filter);
+    const routed = gossip.route([filter]);
+    expect(routed.remainder[0]).toBe(filter);
     expect(routed.perRelay.size).toBe(1);
-    const sub = [...routed.perRelay.values()][0]!;
+    const sub = elemAt(elemAt([...routed.perRelay.values()], 0), 0);
     expect(sub.authors).toStrictEqual(filter.authors);
     expect(sub["#p"]).toStrictEqual(filter["#p"]);
+  });
+
+  test("route caps distinct routed relays per operation and reports skipped", () => {
+    const gossip = new Gossip();
+    const authors: string[] = [];
+    for (let i = 0; i < 40; i++) {
+      const pk = i.toString(16).padStart(64, "0");
+      authors.push(pk);
+      gossip.setRoutes(
+        pk,
+        [
+          { url: `wss://r${i}a.example`, marker: "write" },
+          { url: `wss://r${i}b.example`, marker: "write" },
+        ],
+        1,
+      );
+    }
+
+    const routed = gossip.route([{ kinds: [1], authors }]);
+    expect(routed.perRelay.size).toBe(32);
+    expect(routed.skipped).toHaveLength(48);
+    expect(routed.remainder).toHaveLength(1);
+    expect(routed.remainder[0]?.authors).toHaveLength(24);
+    expect(routed.skipped[0]).toBe("wss://r16a.example/");
+    expect(routed.skipped.at(-1)).toBe("wss://r39b.example/");
   });
 
   test("ingest kind 10050 DM relays without clobbering NIP-65", () => {
@@ -235,9 +264,9 @@ describe("Gossip", () => {
     // NIP-65 still intact after dm update
     expect(gossip.getRoutes(keys.publicKey)?.updatedAt).toBe(10);
     expect(gossip.getRoutes(keys.publicKey)?.dmUpdatedAt).toBe(20);
-    const orphan = gossip.route({ authors: [Keys.fromSecretKey(SK2).publicKey] });
+    const orphan = gossip.route([{ authors: [Keys.fromSecretKey(SK2).publicKey] }]);
     expect(orphan.perRelay.size).toBe(0);
-    expect(orphan.remainder?.authors).toStrictEqual([Keys.fromSecretKey(SK2).publicKey]);
+    expect(orphan.remainder[0]?.authors).toStrictEqual([Keys.fromSecretKey(SK2).publicKey]);
   });
 
   test("routes are LRU-bounded by maxPubkeys; lookups and writes refresh recency", () => {
@@ -614,6 +643,39 @@ describe("loaders on the reactive index (issue #136)", () => {
     }
   });
 
+  test("replaceable batch caps hinted relays and reports per-key skips", async () => {
+    const pool = new Pool();
+    const relayCalls: string[][] = [];
+    pool.fetch = async (relays) => {
+      relayCalls.push([...relays]);
+      return Promise.resolve([]);
+    };
+    const loader = createReplaceableLoader(
+      new LoaderContext({
+        dialer: pool,
+        relays: ["wss://hint32.example"],
+        index: new ReactiveEventStore(),
+      }),
+      0,
+    );
+    const authors = Array.from({ length: 40 }, (_, i) =>
+      Keys.fromSecretKey((i + 1).toString(16).padStart(64, "0")),
+    );
+
+    const results = await Promise.all(
+      authors.map(async (keys, i) => loader(keys.publicKey, { hints: [`wss://hint${i}.example`] })),
+    );
+
+    expect(relayCalls).toHaveLength(1);
+    expect(relayCalls[0]).toStrictEqual(
+      Array.from({ length: 33 }, (_, i) => `wss://hint${i}.example/`),
+    );
+    expect(results.slice(0, 33).flatMap((result) => result.skippedHints)).toStrictEqual([]);
+    expect(results.slice(33).map((result) => result.skippedHints)).toStrictEqual(
+      Array.from({ length: 7 }, (_, i) => [`wss://hint${i + 33}.example/`]),
+    );
+  });
+
   test("default style refetches when the fetched winner was evicted", async () => {
     const net = createFakeRelayNetwork();
     try {
@@ -683,5 +745,29 @@ describe("loaders on the reactive index (issue #136)", () => {
     } finally {
       net.close();
     }
+  });
+});
+
+describe("lone surrogate JSON rejection", () => {
+  test("profile metadata containing an escaped lone surrogate is ignored", async () => {
+    const keys = Keys.fromSecretKey(SK);
+    const meta = new EventBuilder(Kind.Metadata, JSON.stringify({ name: "alice", "\uD800": true }))
+      .createdAt(11)
+      .signWithKeys(keys);
+
+    const pool = new Pool({ websocketImplementation: MockWebSocketCtor });
+    const loaders = createLoaders({
+      dialer: pool,
+      relays: ["wss://idx.example"],
+      index: new ReactiveEventStore(),
+    });
+
+    const p = loaders.profile(keys.publicKey);
+    await respondReplaceables([{ kind: Kind.Metadata, event: meta }]);
+    const user = await p;
+    expect(user.metadata).toStrictEqual({});
+    expect(user.shortName).toBe(bareNostrUser(keys.publicKey).shortName);
+
+    pool.close();
   });
 });

@@ -12,7 +12,7 @@ use super::id::EventId;
 use super::kind::Kind;
 use super::tag::Tags;
 use super::{EventParts, canonical};
-use crate::json::{self, JsonError, WireHex, WireInt, WireTags};
+use crate::json::{self, WireHex, WireInt, WireTags};
 use crate::key::PublicKey;
 use crate::limits::MAX_SAFE_INTEGER;
 use crate::time::Timestamp;
@@ -112,11 +112,10 @@ impl UnsignedEvent {
     ///
     /// # Errors
     ///
-    /// [`JsonError`] on any malformed input, reported by category and
+    /// [`json::JsonError`] on any malformed input, reported by category and
     /// position — never with input text.
     pub fn from_json(json: &str) -> json::Result<Self> {
-        json::check_surrogates(json)?;
-        serde_json::from_str(json).map_err(JsonError::from)
+        json::from_str(json)
     }
 
     /// The event id: SHA-256 over the canonical serialization, written
@@ -189,7 +188,7 @@ impl<'de> Deserialize<'de> for UnsignedEvent {
                         "tags" => tags = Some(map.next_value::<WireTags>()?.0),
                         "content" => content = Some(map.next_value::<String>()?),
                         _ => {
-                            map.next_value::<serde::de::IgnoredAny>()?;
+                            map.next_value::<json::StrictIgnoredAny>()?;
                         }
                     }
                 }
