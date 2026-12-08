@@ -115,7 +115,7 @@ impl UnsignedEvent {
     /// [`json::JsonError`] on any malformed input, reported by category and
     /// position — never with input text.
     pub fn from_json(json: &str) -> json::Result<Self> {
-        json::from_str(json)
+        json::from_strict_str(json)
     }
 
     /// The event id: SHA-256 over the canonical serialization, written
@@ -188,7 +188,7 @@ impl<'de> Deserialize<'de> for UnsignedEvent {
                         "tags" => tags = Some(map.next_value::<WireTags>()?.0),
                         "content" => content = Some(map.next_value::<String>()?),
                         _ => {
-                            map.next_value::<json::StrictIgnoredAny>()?;
+                            map.next_value::<serde::de::IgnoredAny>()?;
                         }
                     }
                 }

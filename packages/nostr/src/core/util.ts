@@ -142,16 +142,26 @@ export function hasLoneSurrogate(value: string): boolean {
  * languages agreeing on the invalid-JSON error (N10).
  */
 export function containsLoneSurrogate(value: unknown): boolean {
-  if (typeof value === "string") {
-    return hasLoneSurrogate(value);
-  }
-  if (Array.isArray(value)) {
-    return value.some(containsLoneSurrogate);
-  }
-  if (isRecord(value)) {
-    return Object.entries(value).some(
-      ([key, entry]) => hasLoneSurrogate(key) || containsLoneSurrogate(entry),
-    );
+  const stack: unknown[] = [value];
+  while (stack.length > 0) {
+    const current = stack.pop();
+    if (typeof current === "string") {
+      if (hasLoneSurrogate(current)) {
+        return true;
+      }
+      continue;
+    }
+    if (Array.isArray(current)) {
+      for (const entry of current) {
+        stack.push(entry);
+      }
+      continue;
+    }
+    if (isRecord(current)) {
+      for (const [key, entry] of Object.entries(current)) {
+        stack.push(key, entry);
+      }
+    }
   }
   return false;
 }

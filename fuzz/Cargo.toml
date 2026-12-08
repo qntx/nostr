@@ -136,3 +136,9 @@ name = "gossip_admission"
 path = "fuzz_targets/gossip_admission.rs"
 test = false
 doc  = false
+
+[[bin]]
+name = "json_nesting"
+path = "fuzz_targets/json_nesting.rs"
+test = false
+doc  = false

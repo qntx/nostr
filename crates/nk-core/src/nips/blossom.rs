@@ -13,8 +13,8 @@ use alloc::vec::Vec;
 use core::fmt;
 use core::str::FromStr;
 
+use crate::json::Shallow;
 use base64ct::{Base64UrlUnpadded, Encoding};
-use serde_json::Value;
 use sha2::Digest;
 
 use crate::event::{Event, EventBuilder, Kind, Tag, Tags};
@@ -379,7 +379,7 @@ impl BlobDescriptor {
     /// [`Error::MissingHash`], [`Error::MissingSize`] on the required
     /// fields.
     pub fn from_json(json: &str) -> Result<Self, Error> {
-        let value: Value =
+        let value: Shallow =
             crate::json::from_str(json).map_err(|source| Error::InvalidJson { source })?;
         Self::from_value(&value)
     }
@@ -393,7 +393,7 @@ impl BlobDescriptor {
     /// [`Error::NotAnArray`] on a non-array top level; the descriptor
     /// errors on any element.
     pub fn list_from_json(json: &str) -> Result<Vec<Self>, Error> {
-        let value: Value =
+        let value: Shallow =
             crate::json::from_str(json).map_err(|source| Error::InvalidJson { source })?;
         let items = value.as_array().ok_or(Error::NotAnArray)?;
         items.iter().map(Self::from_value).collect()
@@ -402,30 +402,37 @@ impl BlobDescriptor {
     /// BUD-04 mirror request body: `{"url":…}`.
     #[must_use]
     pub fn mirror_body(&self) -> String {
-        serde_json::json!({ "url": self.url }).to_string()
+        #[derive(serde::Serialize)]
+        struct Mirror<'a> {
+            url: &'a str,
+        }
+        serde_json::to_string(&Mirror { url: &self.url }).unwrap_or_default()
     }
 
     /// One JSON value → descriptor (the shared validation).
-    fn from_value(value: &Value) -> Result<Self, Error> {
+    fn from_value(value: &Shallow) -> Result<Self, Error> {
         let object = value.as_object().ok_or(Error::NotAnObject)?;
         let url = object
             .get("url")
-            .and_then(Value::as_str)
+            .and_then(Shallow::as_str)
             .filter(|s| !s.is_empty())
             .ok_or(Error::MissingUrl)?;
         let sha256 = object
             .get("sha256")
-            .and_then(Value::as_str)
+            .and_then(Shallow::as_str)
             .and_then(|s| hex::decode_wire(s).ok().map(BlobHash))
             .ok_or(Error::MissingHash)?;
         let size = object
             .get("size")
-            .and_then(Value::as_u64)
+            .and_then(Shallow::as_u64)
             .ok_or(Error::MissingSize)?;
-        let mime_type = object.get("type").and_then(Value::as_str).map(String::from);
+        let mime_type = object
+            .get("type")
+            .and_then(Shallow::as_str)
+            .map(String::from);
         let uploaded = object
             .get("uploaded")
-            .and_then(Value::as_u64)
+            .and_then(Shallow::as_u64)
             .map(Timestamp::from_secs);
         let nip94 = object.get("nip94").and_then(nip94_tags);
         Ok(Self {
@@ -442,7 +449,7 @@ impl BlobDescriptor {
 /// BUD-08 `nip94`: kept only when the value is an array whose every
 /// element is a non-empty array of strings — else dropped, matching
 /// TS `parseBlobDescriptor`.
-fn nip94_tags(value: &Value) -> Option<Tags> {
+fn nip94_tags(value: &Shallow) -> Option<Tags> {
     let array = value.as_array()?;
     let mut tags = Vec::with_capacity(array.len());
     for element in array {

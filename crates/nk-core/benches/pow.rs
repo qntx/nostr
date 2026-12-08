@@ -1,5 +1,6 @@
 #![allow(
     clippy::disallowed_methods,
+    clippy::disallowed_types,
     reason = "tests and benches may parse fixture JSON freely"
 )]
 //! NIP-13 mining benchmark: [`PowMiner`]'s paused-hash-state loop against a

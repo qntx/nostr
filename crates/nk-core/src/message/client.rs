@@ -165,7 +165,7 @@ impl ClientMessage<'_> {
     /// for a bad subscription id, and [`Error::InvalidNegMessage`] for
     /// malformed NEG hex.
     pub fn from_json(raw: &str) -> Result<ClientMessage<'static>> {
-        crate::json::from_str(raw).map_err(|source| Error::InvalidJson { source })
+        crate::json::from_strict_str(raw).map_err(|source| Error::InvalidJson { source })
     }
 
     /// Converts every borrowed field to owned, giving a `'static` message.
