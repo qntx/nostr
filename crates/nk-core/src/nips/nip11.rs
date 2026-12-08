@@ -7,9 +7,11 @@
 //!
 //! @see <https://github.com/nostr-protocol/nips/blob/master/11.md>
 
+use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use crate::json::Shallow;
 use crate::{JsonError, PublicKey, RelayUrl};
 
 /// Errors produced by [`RelayInformation::from_json`].
@@ -144,12 +146,12 @@ impl RelayInformation {
     /// [`Error::InvalidJson`] on malformed JSON;
     /// [`Error::NotAnObject`] when the document is not a JSON object.
     pub fn from_json(json: &str) -> Result<Self, Error> {
-        let value: serde_json::Value =
+        let value: Shallow =
             crate::json::from_str(json).map_err(|source| Error::InvalidJson { source })?;
         let object = value.as_object().ok_or(Error::NotAnObject)?;
         let mut info = Self::default();
         for (key, field) in STRING_FIELDS {
-            if let Some(v) = object.get(key).and_then(serde_json::Value::as_str) {
+            if let Some(v) = object.get(key).and_then(Shallow::as_str) {
                 *field(&mut info) = Some(String::from(v));
             }
         }
@@ -160,22 +162,16 @@ impl RelayInformation {
         for (key, field) in key_fields {
             if let Some(pk) = object
                 .get(key)
-                .and_then(serde_json::Value::as_str)
+                .and_then(Shallow::as_str)
                 .and_then(|s| PublicKey::from_wire_hex(s).ok())
             {
                 *field(&mut info) = Some(pk);
             }
         }
-        if let Some(nips) = object
-            .get("supported_nips")
-            .and_then(serde_json::Value::as_array)
-        {
-            info.supported_nips = Some(nips.iter().filter_map(serde_json::Value::as_u64).collect());
+        if let Some(nips) = object.get("supported_nips").and_then(Shallow::as_array) {
+            info.supported_nips = Some(nips.iter().filter_map(Shallow::as_u64).collect());
         }
-        if let Some(raw) = object
-            .get("limitation")
-            .and_then(serde_json::Value::as_object)
-        {
+        if let Some(raw) = object.get("limitation").and_then(Shallow::as_object) {
             info.limitation = limitation_of(raw);
         }
         Ok(info)
@@ -195,17 +191,17 @@ impl RelayInformation {
 }
 
 /// The `limitation` block — `None` when no entry survived typing.
-fn limitation_of(raw: &serde_json::Map<String, serde_json::Value>) -> Option<Limitation> {
+fn limitation_of(raw: &BTreeMap<String, Shallow>) -> Option<Limitation> {
     let mut limitation = Limitation::default();
     let mut any = false;
     for (key, field) in LIMITATION_NUMBERS {
-        if let Some(v) = raw.get(key).and_then(serde_json::Value::as_u64) {
+        if let Some(v) = raw.get(key).and_then(Shallow::as_u64) {
             *field(&mut limitation) = Some(v);
             any = true;
         }
     }
     for (key, field) in LIMITATION_BOOLEANS {
-        if let Some(v) = raw.get(key).and_then(serde_json::Value::as_bool) {
+        if let Some(v) = raw.get(key).and_then(Shallow::as_bool) {
             *field(&mut limitation) = Some(v);
             any = true;
         }

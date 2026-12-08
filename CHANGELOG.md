@@ -9,6 +9,33 @@ A `vX.Y.Z` tag runs `publish-npm.yml`: once both test suites, the wasm rebuild c
 
 ## [Unreleased]
 
+### Security
+
+- (Rust) One relay frame could abort any `nk-core`/`nk` process. 0.19.0 and 0.19.1 captured
+  unknown event members and trailing frame elements as raw JSON and re-scanned them for duplicate
+  keys with a recursive scanner, so an event whose unknown member nests about 100 000 arrays deep
+  (a ~200 KB frame, far inside the 1 MiB frame cap) overflowed the thread stack through
+  `Event::from_json`, `RelayMessage::from_json`, `ClientMessage::from_json` and every other strict
+  entry. A stack overflow aborts the process (SIGABRT); it cannot be caught. Unknown members are
+  now skipped by serde's iterative `IgnoredAny`, and one iterative pass over the text enforces the
+  lone-surrogate and unique-key rules at every depth with heap memory proportional to the nesting.
+  The accept set is unchanged and no depth limit is introduced. 0.18.0 and earlier are not
+  affected.
+- (Rust) RUSTSEC-2026-0650: `nk-core` enabled `serde_json`'s `raw_value` feature, and through it
+  `serde_json` before 1.0.157 recursed past its 128-level limit. A ~76 KB NIP-11 document, NIP-05
+  document, Blossom descriptor or list, NIP-59 rumor, or NWC response/notification aborted the
+  process the same way. Affected: 0.17.0 through 0.19.1. RUSTSEC-2026-0649 (`RawValue` from a
+  `Value`/`Map`) was not reachable from crate code. The workspace now requires
+  `serde_json >= 1.0.157` and no longer enables `raw_value`. NIP-11, NIP-05, Blossom and rumor
+  documents parse into a depth-bounded tree, and NWC payloads stay `serde_json::Value` under its
+  128-level limit. Consumers of an affected version are protected by `cargo update -p serde_json`
+  alone.
+- (TS) A deeply nested value could make a JSON entry point throw `RangeError` instead of its typed
+  error: the lone-surrogate walk over parsed JSON was recursive. It ran on NIP-46 payloads and
+  NIP-51 private items from 0.13.0, and from 0.19.0 on every JSON text that contains a `\uD…`
+  escape. The walk is now iterative. The relay socket handler already caught the error, so
+  connections survived and no process aborted.
+
 ### Changed
 
 - (TS) `smoke:hermes` runs the smoke bundle twice: on the default Hermes CLI and on a hardened
@@ -17,6 +44,12 @@ A `vX.Y.Z` tag runs `publish-npm.yml`: once both test suites, the wasm rebuild c
   the kernel's hidden `crypto`, `TextDecoder` and timers, with unhandled rejections fatal). Every
   runtime-neutral subpath export now loads in the smoke before any call-time shim is installed, so
   a load-time dependency on a global the kernel lacks fails CI instead of a downstream wallet.
+- (Rust) `nk-core` no longer enables `serde_json/raw_value`. Crates that used `RawValue` only
+  through feature unification with `nk-core` must enable the feature themselves.
+- (Rust) A duplicate key inside a lenient optional element of `OK`/`CLOSED`/`EOSE` (an ignored
+  `<params>` or hints value) now rejects the frame, the same as every other position under the
+  strict wire profile (`nonCanonicalJson` class). NIP-11, NIP-05, Blossom and rumor documents
+  accept unknown members nested deeper than 128 levels, as TypeScript already did.
 - (both) One tag workflow (`publish-npm.yml`) publishes npm and crates.io behind a single `verify`
   fan-in of the TypeScript and Rust suites, the wasm rebuild check and a new
   `check-version.ts --tag` match, then creates the GitHub release; `publish-crates.yml` is gone

@@ -151,7 +151,7 @@ impl<'de> Visitor<'de> for OptBool {
     }
 
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-        while seq.next_element::<json::StrictIgnoredAny>()?.is_some() {}
+        while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
         Ok(None)
     }
 
@@ -162,7 +162,7 @@ impl<'de> Visitor<'de> for OptBool {
     fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
         let mut seen = BTreeSet::new();
         while json::next_key(&mut map, &mut seen)?.is_some() {
-            map.next_value::<json::StrictIgnoredAny>()?;
+            map.next_value::<serde::de::IgnoredAny>()?;
         }
         Ok(None)
     }
@@ -204,7 +204,7 @@ impl<'de> Visitor<'de> for OptHll {
     }
 
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-        while seq.next_element::<json::StrictIgnoredAny>()?.is_some() {}
+        while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
         Ok(None)
     }
 
@@ -215,7 +215,7 @@ impl<'de> Visitor<'de> for OptHll {
     fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
         let mut seen = BTreeSet::new();
         while json::next_key(&mut map, &mut seen)?.is_some() {
-            map.next_value::<json::StrictIgnoredAny>()?;
+            map.next_value::<serde::de::IgnoredAny>()?;
         }
         Ok(None)
     }
@@ -256,7 +256,7 @@ impl<'de> Deserialize<'de> for CountResult {
                             hll = map.next_value::<OptHllDe>()?.0;
                         }
                         _ => {
-                            map.next_value::<json::StrictIgnoredAny>()?;
+                            map.next_value::<serde::de::IgnoredAny>()?;
                         }
                     }
                 }

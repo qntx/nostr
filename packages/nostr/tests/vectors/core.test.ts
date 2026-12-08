@@ -50,7 +50,10 @@ import {
 } from "../../src/core/message.ts";
 import { eventExpiration, formatEventAddress, parseEventAddress, Tag } from "../../src/core/tag.ts";
 import { assertHex32, bytesToHex, hexToBytes, isHex32, normalizeURL } from "../../src/core/util.ts";
+import { parseBlobDescriptor } from "../../src/nips/blossom.ts";
 import { MAX_BLOB_BYTES, MAX_JSON_BYTES } from "../../src/nips/http.ts";
+import { parseNip05Document } from "../../src/nips/nip05.ts";
+import { parseRelayInformation } from "../../src/nips/nip11.ts";
 import { DEFAULT_FRAME_SIZE_LIMIT } from "../../src/nips/nip77.ts";
 import {
   MAX_RELAY_HINTS_PER_SOURCE,
@@ -60,6 +63,8 @@ import { MAX_AUTH_SIGNATURES_PER_CONNECTION } from "../../src/relay/auth.ts";
 import { DEFAULT_MAX_FETCH_EVENTS, STABLE_CONNECTION_MS } from "../../src/relay/relay.ts";
 import { MAX_PENDING_DELETIONS, MAX_TOMBSTONES } from "../../src/storage/deletion.ts";
 import { MAX_FILTER_PLANS } from "../../src/storage/query.ts";
+import { expandVectorRaw } from "./raw.ts";
+import type { VectorRaw } from "./raw.ts";
 
 // Shared vectors also replayed against rust-nostr by crates/interop; regenerate with
 // `bun scripts/parity/gen/core.ts`.
@@ -181,6 +186,14 @@ const jsonSurrogateCases = readVector<{
   accept: boolean;
   nonCanonicalJson?: boolean;
 }>("json-surrogates.json");
+type JsonNestingCase = {
+  reason: string;
+  entry: "event" | "relay" | "client" | "nip11" | "nip05" | "blossom";
+  raw: VectorRaw;
+  accept: boolean;
+  nonCanonicalJson?: boolean;
+};
+const jsonNestingCases = readVector<JsonNestingCase>("json-nesting.json");
 
 const signedMatchesCases = readVector<{
   unsigned: UnsignedEvent;
@@ -194,6 +207,37 @@ function expirationExpectation(value: number | null): number | undefined {
     return undefined;
   }
   return value;
+}
+
+function noThrow(run: () => unknown): boolean {
+  try {
+    run();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const jsonNestingEntries: Record<JsonNestingCase["entry"], (raw: string) => boolean> = {
+  event: (raw) => acceptWireEvent(parseJson(raw)),
+  relay: (raw) => noThrow(() => parseRelayMessage(raw)),
+  client: (raw) => noThrow(() => parseClientMessage(raw)),
+  nip11: (raw) => {
+    const parsed = parseJson(raw);
+    return parsed !== undefined && noThrow(() => parseRelayInformation(parsed));
+  },
+  nip05: (raw) => {
+    const parsed = parseJson(raw);
+    return parsed !== undefined && noThrow(() => parseNip05Document(parsed));
+  },
+  blossom: (raw) => {
+    const parsed = parseJson(raw);
+    return parsed !== undefined && noThrow(() => parseBlobDescriptor(parsed));
+  },
+};
+
+function acceptsJsonNesting(c: JsonNestingCase): boolean {
+  return jsonNestingEntries[c.entry](expandVectorRaw(c.raw));
 }
 
 function runTagBuildCase(c: TagBuildCase): ReadonlyArray<string> {
@@ -367,6 +411,12 @@ describe("vectors/core", () => {
     };
     for (const c of jsonSurrogateCases) {
       expect(acceptsWireEventText(c.raw)).toBe(c.accept);
+    }
+  });
+
+  test("json nesting: shared entries acceptance", () => {
+    for (const c of jsonNestingCases) {
+      expect(acceptsJsonNesting(c)).toBe(c.accept);
     }
   });
 

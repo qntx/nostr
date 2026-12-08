@@ -19,11 +19,9 @@ pub use count::{CountResult, Hll};
 pub use relay::RelayMessage;
 pub use subscription::SubscriptionId;
 
-use alloc::boxed::Box;
 use alloc::string::String;
-use alloc::vec::Vec;
 
-use serde::de::{DeserializeOwned, Error as DeError, SeqAccess};
+use serde::de::{Error as DeError, SeqAccess};
 
 use crate::json::JsonError;
 
@@ -149,40 +147,8 @@ pub(crate) fn filter_item<'de, A: SeqAccess<'de>>(
 /// defined arity are ignored (`serde_json` errors if a seq visitor leaves
 /// elements unread).
 pub(crate) fn drain<'de, A: SeqAccess<'de>>(seq: &mut A) -> Result<(), A::Error> {
-    while seq
-        .next_element::<crate::json::StrictIgnoredAny>()?
-        .is_some()
-    {}
+    while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
     Ok(())
-}
-
-/// Reads an optional element leniently: captures it as raw JSON, then parses
-/// the captured text as `T`. Any element that fails the `T` parse — mistyped,
-/// out of range — reads as `None` rather than
-/// failing the frame, the same lenience COUNT applies to a bad
-/// `approximate`/`hll`.
-fn optional_value<'de, A: SeqAccess<'de>, T: DeserializeOwned>(
-    seq: &mut A,
-) -> Result<Option<T>, A::Error> {
-    Ok(seq
-        .next_element::<Box<serde_json::value::RawValue>>()?
-        .and_then(|raw| crate::json::from_checked_raw::<T>(&raw)))
-}
-
-/// Reads an optional `<params>` element (NIP-01 OK/CLOSED): `Some` when the
-/// element is a string, `None` when absent or any other JSON type.
-pub(crate) fn optional_string<'de, A: SeqAccess<'de>>(
-    seq: &mut A,
-) -> Result<Option<String>, A::Error> {
-    optional_value::<A, String>(seq)
-}
-
-/// Reads optional NIP-67 EOSE completeness hints: `Some` when the element is
-/// an all-string array (empty included), `None` when absent or mistyped.
-pub(crate) fn optional_hints<'de, A: SeqAccess<'de>>(
-    seq: &mut A,
-) -> Result<Option<Vec<String>>, A::Error> {
-    optional_value::<A, Vec<String>>(seq)
 }
 
 #[cfg(test)]
@@ -191,6 +157,7 @@ mod tests {
 
     use alloc::borrow::Cow;
     use alloc::string::ToString;
+    use alloc::vec::Vec;
     use core::str::FromStr;
 
     use super::*;

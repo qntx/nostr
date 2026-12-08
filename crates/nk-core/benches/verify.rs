@@ -1,5 +1,6 @@
 #![allow(
     clippy::disallowed_methods,
+    clippy::disallowed_types,
     reason = "tests and benches may parse fixture JSON freely"
 )]
 //! BIP-340 signing and verification benchmarks: `Keys::sign_event` and

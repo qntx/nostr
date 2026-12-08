@@ -18,6 +18,8 @@
 use alloc::string::{String, ToString};
 use alloc::vec;
 
+use serde::Deserialize as _;
+
 use crate::event::Error as EventError;
 use crate::json::JsonError;
 use crate::signer::NostrSigner;
@@ -172,14 +174,13 @@ impl Rumor {
     /// [`Error::Json`] on malformed JSON, [`Error::RumorSigned`] when a `sig`
     /// is present, [`Error::InvalidRumor`] on shape or id mismatch.
     pub fn from_json(json: &str) -> Result<Self> {
-        let value = crate::json::from_str::<serde_json::Value>(json).map_err(Error::Json)?;
-        let object = value.as_object().ok_or(Error::InvalidRumor)?;
+        let doc = crate::json::from_str::<crate::json::Shallow>(json).map_err(Error::Json)?;
+        let object = doc.as_object().ok_or(Error::InvalidRumor)?;
         if object.contains_key("sig") {
             return Err(Error::RumorSigned);
         }
-        let given_id = object.get("id").and_then(serde_json::Value::as_str);
-        let unsigned = serde_json::from_value::<UnsignedEvent>(value.clone())
-            .map_err(|_| Error::InvalidRumor)?;
+        let given_id = object.get("id").and_then(crate::json::Shallow::as_str);
+        let unsigned = UnsignedEvent::deserialize(&doc).map_err(|_| Error::InvalidRumor)?;
         let rumor = Self::new(unsigned);
         if given_id.is_some_and(|id| *id != rumor.id().to_hex()) {
             return Err(Error::InvalidRumor);
@@ -665,7 +666,7 @@ fn decrypt_layer(ciphertext: &str, recipient: &Keys, peer: &PublicKey) -> Result
 /// JSON` parse failures) from well-formed JSON of the wrong shape
 /// (event-shape validation failure) — the same split as nip98.
 fn parse_event_json(json: &str, shape_message: &'static str) -> Result<Event> {
-    crate::json::from_str(json).map_err(|error| {
+    crate::json::from_strict_str(json).map_err(|error| {
         if matches!(
             error.kind(),
             crate::JsonErrorKind::Syntax

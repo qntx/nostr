@@ -5,13 +5,14 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt;
 
+use serde::de::DeserializeSeed;
 use serde::de::{Error as DeError, SeqAccess, Visitor};
 use serde::ser::SerializeSeq;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::{
-    CountResult, Error, Result, SubscriptionId, drain, event_item, optional_hints, optional_string,
-    parse_neg_hex, read_type, string_item, sub_id,
+    CountResult, Error, Result, SubscriptionId, drain, event_item, parse_neg_hex, read_type,
+    string_item, sub_id,
 };
 use crate::event::{Event, EventId, canonical};
 
@@ -231,7 +232,8 @@ impl RelayMessage<'_> {
     /// `OK` requires a 64-char lowercase hex event id; `COUNT` ignores
     /// non-bool `approximate` and non-512-hex `hll` instead of failing.
     pub fn from_json(raw: &str) -> Result<RelayMessage<'static>> {
-        crate::json::from_str(raw).map_err(|source| Error::InvalidJson { source })
+        crate::json::from_strict_str_seed(raw, FrameSeed { raw })
+            .map_err(|source| Error::InvalidJson { source })
     }
 
     /// Converts every borrowed field to owned, giving a `'static` message.
@@ -408,14 +410,44 @@ impl Serialize for RelayMessage<'_> {
     }
 }
 
-impl<'de> Deserialize<'de> for RelayMessage<'static> {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+/// Consumes one lenient element lexically — any depth, any number spelling,
+/// exactly like serde's `IgnoredAny` — and, when the element exists, reads
+/// its value from the element's raw text. This reproduces the pre-1.0.157
+/// raw-capture lenience a typed read cannot: `serde_json` materializes numbers
+/// before dispatching to any visitor, so `1e400` in the element itself is a
+/// hard error there, while the wire contract (and the shared vectors) pin it
+/// as tolerated-and-absent. `index` is the element's position in the frame.
+fn lenient<'de, A, T>(seq: &mut A, raw: &str, index: usize) -> Result<Option<T>, A::Error>
+where
+    A: SeqAccess<'de>,
+    T: for<'x> Deserialize<'x>,
+{
+    if seq.next_element::<serde::de::IgnoredAny>()?.is_none() {
+        return Ok(None);
+    }
+    Ok(crate::json::top_level_element(raw, index)
+        .and_then(|slice| crate::json::from_checked_slice::<T>(slice).ok()))
+}
+
+/// The seed driving a relay-frame parse: carries the raw frame text so the
+/// lenient positions can re-read their elements lexically.
+pub(crate) struct FrameSeed<'a> {
+    /// The exact frame text being parsed.
+    raw: &'a str,
+}
+
+impl<'de> DeserializeSeed<'de> for FrameSeed<'_> {
+    type Value = RelayMessage<'static>;
+
+    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
     where
         D: Deserializer<'de>,
     {
-        struct MessageVisitor;
+        struct MessageVisitor<'a> {
+            raw: &'a str,
+        }
 
-        impl<'de> Visitor<'de> for MessageVisitor {
+        impl<'de> Visitor<'de> for MessageVisitor<'_> {
             type Value = RelayMessage<'static>;
 
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -427,6 +459,7 @@ impl<'de> Deserialize<'de> for RelayMessage<'static> {
                 reason = "a message is a labelled seq of variants"
             )]
             fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let raw = self.raw;
                 let ty = read_type(&mut seq, TYPES)?;
                 match ty {
                     "EVENT" => {
@@ -446,7 +479,7 @@ impl<'de> Deserialize<'de> for RelayMessage<'static> {
                             .next_element::<bool>()?
                             .ok_or_else(|| DeError::custom(Error::InvalidMessage { ty }))?;
                         let message = string_item(&mut seq, ty)?;
-                        let params = optional_string(&mut seq)?;
+                        let params = lenient::<A, String>(&mut seq, raw, 4)?;
                         drain(&mut seq)?;
                         Ok(RelayMessage::Ok {
                             event_id,
@@ -457,7 +490,7 @@ impl<'de> Deserialize<'de> for RelayMessage<'static> {
                     }
                     "EOSE" => {
                         let id = sub_id(&mut seq, ty)?;
-                        let hints = optional_hints(&mut seq)?;
+                        let hints = lenient::<A, Vec<String>>(&mut seq, raw, 2)?;
                         drain(&mut seq)?;
                         Ok(RelayMessage::Eose {
                             subscription_id: Cow::Owned(id),
@@ -467,7 +500,7 @@ impl<'de> Deserialize<'de> for RelayMessage<'static> {
                     "CLOSED" => {
                         let subscription_id = sub_id(&mut seq, ty)?;
                         let message = string_item(&mut seq, ty)?;
-                        let params = optional_string(&mut seq)?;
+                        let params = lenient::<A, String>(&mut seq, raw, 3)?;
                         drain(&mut seq)?;
                         Ok(RelayMessage::Closed {
                             subscription_id: Cow::Owned(subscription_id),
@@ -523,6 +556,6 @@ impl<'de> Deserialize<'de> for RelayMessage<'static> {
             }
         }
 
-        deserializer.deserialize_seq(MessageVisitor)
+        deserializer.deserialize_seq(MessageVisitor { raw: self.raw })
     }
 }

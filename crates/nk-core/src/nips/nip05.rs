@@ -15,7 +15,7 @@ use alloc::vec::Vec;
 use core::fmt;
 use core::str::FromStr;
 
-use serde_json::Value;
+use crate::json::Shallow;
 use url::form_urlencoded::Serializer;
 
 use crate::JsonError;
@@ -159,7 +159,7 @@ pub struct Nip05Document {
 }
 
 /// A non-empty string value.
-fn nonempty_string(v: &Value) -> Option<String> {
+fn nonempty_string(v: &Shallow) -> Option<String> {
     let s = v.as_str()?;
     if s.is_empty() {
         None
@@ -169,12 +169,12 @@ fn nonempty_string(v: &Value) -> Option<String> {
 }
 
 /// Non-empty string items only — TS `stringUrls`.
-fn string_urls(list: &[Value]) -> Vec<String> {
+fn string_urls(list: &[Shallow]) -> Vec<String> {
     list.iter().filter_map(nonempty_string).collect()
 }
 
 /// One `relays` entry: a 64-hex key and a non-empty string list.
-fn relay_entry(key: &str, value: &Value) -> Option<(PublicKey, Vec<String>)> {
+fn relay_entry(key: &str, value: &Shallow) -> Option<(PublicKey, Vec<String>)> {
     let pk = PublicKey::from_wire_hex(key).ok()?;
     let urls = string_urls(value.as_array()?);
     if urls.is_empty() {
@@ -186,15 +186,15 @@ fn relay_entry(key: &str, value: &Value) -> Option<(PublicKey, Vec<String>)> {
 
 /// The `nip46` block — TS `parseNip05Nip46`: present only when at
 /// least one usable field survives.
-fn nip46_discovery(v: &Value) -> Option<Nip46Discovery> {
+fn nip46_discovery(v: &Shallow) -> Option<Nip46Discovery> {
     let object = v.as_object()?;
     let relays = object
         .get("relays")
-        .and_then(Value::as_array)
+        .and_then(Shallow::as_array)
         .map(|list| string_urls(list));
     let nostrconnect_url = object
         .get("nostrconnect_url")
-        .and_then(Value::as_str)
+        .and_then(Shallow::as_str)
         .filter(|s| !s.is_empty())
         .map(String::from);
     if relays.is_none() && nostrconnect_url.is_none() {
@@ -220,12 +220,12 @@ impl Nip05Document {
     /// [`Error::NotAnObject`] on a non-object document;
     /// [`Error::MissingNames`] when `names` is absent or not an object.
     pub fn from_json(json: &str) -> Result<Self, Error> {
-        let doc_value: Value =
+        let doc_value: Shallow =
             crate::json::from_str(json).map_err(|source| Error::InvalidJson { source })?;
         let object = doc_value.as_object().ok_or(Error::NotAnObject)?;
         let names = object
             .get("names")
-            .and_then(Value::as_object)
+            .and_then(Shallow::as_object)
             .ok_or(Error::MissingNames)?;
         let mut doc = Self::default();
         for (key, value) in names {
@@ -243,7 +243,7 @@ impl Nip05Document {
                 doc.names.insert(key.clone(), pk);
             }
         }
-        if let Some(entries) = object.get("relays").and_then(Value::as_object) {
+        if let Some(entries) = object.get("relays").and_then(Shallow::as_object) {
             doc.relays = Some(
                 entries
                     .iter()

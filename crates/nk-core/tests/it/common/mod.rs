@@ -26,6 +26,41 @@ pub(crate) fn json_eq(a: &str, b: &str) -> bool {
     }
 }
 
+/// Expands a vector `raw` field: either a plain string or an array of
+/// string segments and `{ "repeat": [text, count] }` objects.
+pub(crate) fn vector_raw(value: &serde_json::Value) -> String {
+    if let Some(text) = value.as_str() {
+        return text.to_owned();
+    }
+    let mut out = String::new();
+    for segment in value
+        .as_array()
+        .expect("raw must be a string or segment array")
+    {
+        if let Some(text) = segment.as_str() {
+            out.push_str(text);
+            continue;
+        }
+        let repeat = segment
+            .get("repeat")
+            .and_then(serde_json::Value::as_array)
+            .expect("segment must be a string or repeat object");
+        let text = repeat
+            .first()
+            .and_then(serde_json::Value::as_str)
+            .expect("repeat text");
+        let count = repeat
+            .get(1)
+            .and_then(serde_json::Value::as_u64)
+            .expect("repeat count");
+        let count = usize::try_from(count).expect("repeat count fits usize");
+        for _ in 0..count {
+            out.push_str(text);
+        }
+    }
+    out
+}
+
 use nk_core::{EventId, Filter, Kind, PublicKey, SingleLetterTag, Timestamp};
 
 /// Decodes hex of any case into a byte vector.

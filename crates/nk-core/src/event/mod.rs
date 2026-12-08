@@ -314,7 +314,7 @@ impl Event {
     /// [`json::JsonError`] on any malformed input, reported by category and
     /// position — never with input text.
     pub fn from_json(json: &str) -> json::Result<Self> {
-        json::from_str(json)
+        json::from_strict_str(json)
     }
 
     /// NIP-01 newest-first order: `created_at` descending, `id` ascending
@@ -405,7 +405,7 @@ impl<'de> Deserialize<'de> for Event {
                         "content" => content = Some(map.next_value::<String>()?),
                         "sig" => sig = Some(map.next_value::<WireHex<64, true>>()?.0),
                         _ => {
-                            map.next_value::<json::StrictIgnoredAny>()?;
+                            map.next_value::<serde::de::IgnoredAny>()?;
                         }
                     }
                 }
@@ -643,9 +643,12 @@ mod tests {
         );
         assert!(serde_json::from_str::<Event>(&dup).is_err());
         assert!(serde_json::from_str::<Event>(&base(",\"extra\":1,\"extra\":2")).is_err());
-        assert!(
-            serde_json::from_str::<Event>(&base(",\"extra\":[{\"dup\":1,\"dup\":2}]")).is_err()
-        );
+        // Nested duplicates inside an ignored member are the whole-text
+        // scan's job: a bare serde parse ignores the member entirely, while
+        // the strict entry point rejects the duplicate.
+        assert!(serde_json::from_str::<Event>(&base(",\"extra\":[{\"dup\":1,\"dup\":2}]")).is_ok());
+        assert!(Event::from_json(&base(",\"extra\":[{\"dup\":1,\"dup\":2}]")).is_err());
+        assert!(Event::from_json(&base(",\"extra\":1,\"extra\":2")).is_err());
         // Non-canonical integer spellings are rejected.
         for (field, spelling) in [("created_at", "1e3"), ("created_at", "-0"), ("kind", "1.0")] {
             let raw = base("").replace(

@@ -364,7 +364,7 @@ pub struct ValidZapReceipt {
 #[must_use]
 pub fn zap_request_from_receipt(receipt: &Event) -> Option<Event> {
     let raw = receipt.tags().first_value("description")?;
-    let request = crate::json::from_str::<Event>(raw).ok()?;
+    let request = crate::json::from_strict_str::<Event>(raw).ok()?;
     if request.kind() != Kind::ZAP_REQUEST || request.verify().is_err() {
         return None;
     }
