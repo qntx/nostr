@@ -9,6 +9,10 @@ A `vX.Y.Z` tag runs `publish-npm.yml`: once both test suites, the wasm rebuild c
 
 ## [Unreleased]
 
+## [0.19.2] - 2026-12-08
+
+Security release. It closes remotely triggerable failures on deeply nested JSON: Rust consumers could abort process-wide through the strict scanner in 0.19.0–0.19.1, and through `serde_json` before 1.0.157 with `raw_value` in 0.17.0–0.19.1, while TypeScript JSON entry points could throw an escaping `RangeError`. All users should upgrade; Rust users on older versions can mitigate the second defect with `cargo update -p serde_json`.
+
 ### Security
 
 - (Rust) One relay frame could abort any `nk-core`/`nk` process. 0.19.0 and 0.19.1 captured
@@ -931,7 +935,8 @@ host and port needs one entry.
 - An extra live REQ while disconnected no longer resets reconnect backoff.
 - `subscribePrivateMessages` close/abort skips later persist and `onevent`; junk wraps are not stored.
 
-[Unreleased]: https://github.com/qntx/nostr/compare/v0.19.1...HEAD
+[Unreleased]: https://github.com/qntx/nostr/compare/v0.19.2...HEAD
+[0.19.2]: https://github.com/qntx/nostr/compare/v0.19.1...v0.19.2
 [0.19.1]: https://github.com/qntx/nostr/compare/v0.19.0...v0.19.1
 [0.19.0]: https://github.com/qntx/nostr/compare/v0.18.0...v0.19.0
 [0.18.0]: https://github.com/qntx/nostr/compare/v0.17.0...v0.18.0
