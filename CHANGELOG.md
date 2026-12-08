@@ -38,6 +38,12 @@ A `vX.Y.Z` tag runs `publish-npm.yml`: once both test suites, the wasm rebuild c
 
 ### Changed
 
+- (TS) `smoke:hermes` runs the smoke bundle twice: on the default Hermes CLI and on a hardened
+  runtime that reproduces the wallet kernel's (`hardenedHermesRuntimeConfig` flags — no `Proxy`,
+  `Reflect`, `eval` or `Function` — plus a prelude that strips the CLI host globals and installs
+  the kernel's hidden `crypto`, `TextDecoder` and timers, with unhandled rejections fatal). Every
+  runtime-neutral subpath export now loads in the smoke before any call-time shim is installed, so
+  a load-time dependency on a global the kernel lacks fails CI instead of a downstream wallet.
 - (Rust) `nk-core` no longer enables `serde_json/raw_value`. Crates that used `RawValue` only
   through feature unification with `nk-core` must enable the feature themselves.
 - (Rust) A duplicate key inside a lenient optional element of `OK`/`CLOSED`/`EOSE` (an ignored
