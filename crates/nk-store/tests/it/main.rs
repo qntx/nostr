@@ -298,17 +298,13 @@ fn conformance(store: &impl EventStore, clock: &Arc<AtomicU64>) {
     // "firstSeenAt records the insert time and a duplicate keeps it"
     let e = note(&alice(), "hello", 1, vec![]);
     assert_eq!(store.first_seen_at(&e.id()).ok(), Some(None), "unknown id");
-    let before = Timestamp::now();
+    let inserted = Timestamp::from_secs(clock.load(Ordering::Relaxed));
     assert_eq!(store.put(&e).ok(), Some(PutOutcome::Accepted));
-    let after = Timestamp::now();
     let seen = store
         .first_seen_at(&e.id())
         .unwrap_or_else(|e| panic!("{e}"))
         .unwrap_or_else(|| panic!("first_seen_at: stored event has none"));
-    assert!(
-        seen >= before && seen <= after,
-        "first_seen_at {seen} outside [{before}, {after}]",
-    );
+    assert_eq!(seen, inserted, "first_seen_at is the store clock at insert");
     assert_eq!(store.put(&e).ok(), Some(PutOutcome::Duplicate));
     assert_eq!(store.first_seen_at(&e.id()).ok(), Some(Some(seen)));
     store.clear().unwrap_or_else(|e| panic!("{e}"));
