@@ -1,3 +1,5 @@
+<!-- markdownlint-disable MD033 MD041 -->
+
 # nostr
 
 Nostr protocol implementation and SDK.
