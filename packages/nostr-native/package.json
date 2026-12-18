@@ -61,16 +61,16 @@
   },
   "devDependencies": {
     "@arethetypeswrong/cli": "0.18.5",
-    "@noble/curves": "2.4.0",
+    "@noble/curves": "2.5.0",
     "@noble/hashes": "2.4.0",
     "@qntx/nostr": "0.19.2",
     "@qntx/tsconfig": "1.0.1",
-    "@types/node": "26.6.10",
+    "@types/node": "26.6.12",
     "nitrogen": "0.37.2",
     "publint": "0.3.25",
     "react-native-nitro-modules": "0.37.2",
     "typescript": "7.0.2",
-    "vite-plus": "1.8.0"
+    "vite-plus": "1.10.0"
   },
   "peerDependencies": {
     "@qntx/nostr": "^0.19.2",
