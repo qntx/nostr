@@ -25,12 +25,14 @@ export const EVENT_VERIFIER_CACHE_SIZE = 4096;
  * any other value is a failed verification.
  *
  * Successful Schnorr verdicts are cached by `(id, pubkey, sig)`, concatenated without separators
- * because signed-event validation fixes the three hex lengths. Before consulting or populating that
- * cache the event's canonical serialization is hashed and compared with `id`; therefore a cached
- * verdict is reused only when the new object commits to the same event id whose signature the
- * backend already verified. This is sound under the same SHA-256 second-preimage assumption that
- * makes a Nostr event id name its canonical content. False verdicts stay object-local in the failed
- * WeakSet and are never shared across distinct wire copies.
+ * because signed-event validation fixes the three hex lengths. A cache miss goes to
+ * `verifySerialized`, whose contract already requires the canonical serialization hash to match
+ * `id` before it may return true. Before a cached verdict is reused, the new object's canonical
+ * serialization is hashed and compared with `id`; therefore reuse happens only when the object
+ * commits to the same event id whose signature the backend already verified. This is sound under
+ * the same SHA-256 second-preimage assumption that makes a Nostr event id name its canonical
+ * content. False verdicts stay object-local in the failed WeakSet and are never shared across
+ * distinct wire copies.
  */
 export function createEventVerifier(backend: NostrBackend): EventVerifier {
   const verifiedEvents = new WeakSet<Event>();
@@ -49,22 +51,23 @@ export function createEventVerifier(backend: NostrBackend): EventVerifier {
     }
     let serializedUtf8: Uint8Array;
     let id: Uint8Array;
-    let digest: Uint8Array;
     let contentKey: string;
+    let contentHit: boolean;
     try {
+      contentKey = event.id + event.pubkey + event.sig;
+      contentHit = verifiedByContent.get(contentKey) === true;
       serializedUtf8 = utf8Encoder.encode(serializeValidatedEvent(event));
       id = hexToBytes(event.id);
-      digest = sha256(serializedUtf8);
-      contentKey = event.id + event.pubkey + event.sig;
     } catch {
       failedEvents.add(event);
       return false;
     }
-    if (!digest.every((byte, index) => byte === id[index])) {
-      failedEvents.add(event);
-      return false;
-    }
-    if (verifiedByContent.get(contentKey) === true) {
+    if (contentHit) {
+      const digest = sha256(serializedUtf8);
+      if (!digest.every((byte, index) => byte === id[index])) {
+        failedEvents.add(event);
+        return false;
+      }
       touchKey(verifiedByContent, contentKey, true);
       verifiedEvents.add(event);
       return true;

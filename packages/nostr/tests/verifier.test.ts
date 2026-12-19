@@ -251,15 +251,22 @@ describe("createEventVerifier", () => {
       expect(calls).toBe(EVENT_VERIFIER_CACHE_SIZE + 2);
     });
 
-    test("an id mismatch is rejected before calling the backend", () => {
+    test("an id mismatch is rejected without populating the content cache", () => {
       let calls = 0;
       const verify = verifierWith((...args) => {
         calls += 1;
         return nobleVerifySerialized(...args);
       });
-      const bad = { ...freshEvent(), content: "tampered" };
-      expect(verify(bad)).toBe(false);
-      expect(calls).toBe(0);
+      const event = freshEvent();
+      const bad = { ...wireCopy(event), content: "tampered" };
+      expect(verify(wireCopy(bad))).toBe(false);
+      expect(calls).toBe(1);
+      expect(verify(wireCopy(bad))).toBe(false);
+      expect(calls).toBe(2);
+      expect(verify(wireCopy(event))).toBe(true);
+      expect(calls).toBe(3);
+      expect(verify(wireCopy(event))).toBe(true);
+      expect(calls).toBe(3);
     });
 
     test("structurally invalid events are rejected without calling the backend", () => {
