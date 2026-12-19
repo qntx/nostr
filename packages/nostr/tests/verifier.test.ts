@@ -6,9 +6,11 @@ import { serializeEvent } from "../src/core/event.ts";
 import type { Event } from "../src/core/event.ts";
 import type { NostrBackend } from "../src/core/key.ts";
 import { bytesToHex, utf8Encoder } from "../src/core/util.ts";
+import { EVENT_VERIFIER_CACHE_SIZE } from "../src/core/verifier.ts";
 import {
   createEventVerifier,
   finalizeEvent,
+  getEventHash,
   Kind,
   nobleBackend,
   verifyEvent,
@@ -31,6 +33,21 @@ function freshEvent(): Event {
 
 function flipFirstHexChar(hex: string): string {
   return (hex.startsWith("0") ? "1" : "0") + hex.slice(1);
+}
+
+function wireCopy(event: Event): Event {
+  return { ...event, tags: event.tags.map((tag) => [...tag]) };
+}
+
+function eventWithCorrectHash(index: number, pubkey: string): Event {
+  const unsigned = {
+    kind: Kind.TextNote,
+    tags: [["t", "verifier-bounds"]],
+    content: `bounds ${index}`,
+    created_at: 1_700_000_000 + index,
+    pubkey,
+  };
+  return { ...unsigned, id: getEventHash(unsigned), sig: "00".repeat(64) };
 }
 
 // A caller-provided backend built from the library's own primitives: hash check plus BIP-340.
@@ -151,10 +168,98 @@ describe("createEventVerifier", () => {
         calls += 1;
         return nobleVerifySerialized(...args);
       });
-      const bad = { ...freshEvent(), content: "tampered" };
+      const event = freshEvent();
+      const bad = { ...event, sig: flipFirstHexChar(event.sig) };
       expect(verify(bad)).toBe(false);
       expect(verify(bad)).toBe(false);
       expect(calls).toBe(1);
+    });
+
+    test("identical wire copies verify once", () => {
+      let calls = 0;
+      const verify = verifierWith((...args) => {
+        calls += 1;
+        return nobleVerifySerialized(...args);
+      });
+      const event = freshEvent();
+      expect(verify(wireCopy(event))).toBe(true);
+      expect(verify(wireCopy(event))).toBe(true);
+      expect(verify(wireCopy(event))).toBe(true);
+      expect(calls).toBe(1);
+    });
+
+    test("tampered same-id content is rejected after a valid copy", () => {
+      let calls = 0;
+      const verify = verifierWith((...args) => {
+        calls += 1;
+        return nobleVerifySerialized(...args);
+      });
+      const event = freshEvent();
+      expect(verify(wireCopy(event))).toBe(true);
+      expect(calls).toBe(1);
+      const tampered = { ...wireCopy(event), content: "tampered" };
+      expect(verify(tampered)).toBe(false);
+      expect(verify(wireCopy(event))).toBe(true);
+      expect(calls).toBe(1);
+    });
+
+    test("an invalid copy does not suppress a valid one", () => {
+      let calls = 0;
+      const verify = verifierWith((...args) => {
+        calls += 1;
+        return nobleVerifySerialized(...args);
+      });
+      const event = freshEvent();
+      const invalid = { ...wireCopy(event), sig: flipFirstHexChar(event.sig) };
+      expect(verify(invalid)).toBe(false);
+      expect(calls).toBe(1);
+      expect(verify(wireCopy(event))).toBe(true);
+      expect(verify(wireCopy(event))).toBe(true);
+      expect(calls).toBe(2);
+    });
+
+    test("failed signature verdicts are not shared across distinct copies", () => {
+      let calls = 0;
+      const verify = verifierWith((...args) => {
+        calls += 1;
+        return nobleVerifySerialized(...args);
+      });
+      const event = freshEvent();
+      const invalid = { ...wireCopy(event), sig: flipFirstHexChar(event.sig) };
+      expect(verify(wireCopy(invalid))).toBe(false);
+      expect(verify(wireCopy(invalid))).toBe(false);
+      expect(calls).toBe(2);
+    });
+
+    test("content cache bounds evict the oldest successful verdict", () => {
+      let calls = 0;
+      const verify = verifierWith(() => {
+        calls += 1;
+        return true;
+      });
+      const { pubkey } = freshEvent();
+      const events = Array.from({ length: EVENT_VERIFIER_CACHE_SIZE + 1 }, (_, index) =>
+        eventWithCorrectHash(index, pubkey),
+      );
+      for (const event of events) {
+        expect(verify(wireCopy(event))).toBe(true);
+      }
+      expect(calls).toBe(EVENT_VERIFIER_CACHE_SIZE + 1);
+      expect(verify(wireCopy(events[0]!))).toBe(true);
+      expect(calls).toBe(EVENT_VERIFIER_CACHE_SIZE + 2);
+      expect(verify(wireCopy(events[EVENT_VERIFIER_CACHE_SIZE]!))).toBe(true);
+      expect(calls).toBe(EVENT_VERIFIER_CACHE_SIZE + 2);
+    });
+
+    test("an id mismatch is rejected before calling the backend", () => {
+      let calls = 0;
+      const verify = verifierWith((...args) => {
+        calls += 1;
+        return nobleVerifySerialized(...args);
+      });
+      const bad = { ...freshEvent(), content: "tampered" };
+      expect(verify(bad)).toBe(false);
+      expect(calls).toBe(0);
     });
 
     test("structurally invalid events are rejected without calling the backend", () => {
@@ -202,7 +307,7 @@ describe("createEventVerifier", () => {
         calls += 1;
         return true;
       });
-      const forged = { ...freshEvent(), content: "forged" };
+      const forged = { ...freshEvent(), sig: "00".repeat(64) };
       expect(verify(forged)).toBe(true);
       expect(calls).toBe(1);
       expect(verifyEvent(forged)).toBe(false);

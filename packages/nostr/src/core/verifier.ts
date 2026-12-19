@@ -1,3 +1,6 @@
+import { sha256 } from "@noble/hashes/sha2.js";
+
+import { touchKey, trimOldest } from "./collections.ts";
 import { serializeValidatedEvent, validateSignedEvent } from "./event.ts";
 import type { Event } from "./event.ts";
 import { nobleBackend } from "./key.ts";
@@ -8,14 +11,31 @@ import { hexToBytes, utf8Encoder } from "./util.ts";
 export type EventVerifier = (event: Event) => boolean;
 
 /**
- * Build an event verifier delegating the hash and signature check to `backend`. Each verifier owns
- * its verified/failed WeakSet pair: a verdict is cached only after this verifier's own backend
- * checked the event, and is never shared with {@link verifyEvent} or another verifier. Exactly
- * `true` is a successful verification; a throw or any other value is a failed verification.
+ * Maximum successful `(id, pubkey, sig)` verdicts retained by one verifier. The key is fixed-size
+ * hex, so 4096 entries bound the key payload at 1,048,576 UTF-16 code units plus Map overhead while
+ * covering large multi-relay fan-outs.
+ */
+export const EVENT_VERIFIER_CACHE_SIZE = 4096;
+
+/**
+ * Build an event verifier delegating the signature check to `backend`. Each verifier owns its
+ * verified/failed WeakSet pair and its content-addressed true-verdict cache: a verdict is cached
+ * only after this verifier's own backend checked the event, and is never shared with
+ * {@link verifyEvent} or another verifier. Exactly `true` is a successful verification; a throw or
+ * any other value is a failed verification.
+ *
+ * Successful Schnorr verdicts are cached by `(id, pubkey, sig)`, concatenated without separators
+ * because signed-event validation fixes the three hex lengths. Before consulting or populating that
+ * cache the event's canonical serialization is hashed and compared with `id`; therefore a cached
+ * verdict is reused only when the new object commits to the same event id whose signature the
+ * backend already verified. This is sound under the same SHA-256 second-preimage assumption that
+ * makes a Nostr event id name its canonical content. False verdicts stay object-local in the failed
+ * WeakSet and are never shared across distinct wire copies.
  */
 export function createEventVerifier(backend: NostrBackend): EventVerifier {
   const verifiedEvents = new WeakSet<Event>();
   const failedEvents = new WeakSet<Event>();
+  const verifiedByContent = new Map<string, true>();
   return (event) => {
     if (verifiedEvents.has(event)) {
       return true;
@@ -27,11 +47,33 @@ export function createEventVerifier(backend: NostrBackend): EventVerifier {
       failedEvents.add(event);
       return false;
     }
+    let serializedUtf8: Uint8Array;
+    let id: Uint8Array;
+    let digest: Uint8Array;
+    let contentKey: string;
+    try {
+      serializedUtf8 = utf8Encoder.encode(serializeValidatedEvent(event));
+      id = hexToBytes(event.id);
+      digest = sha256(serializedUtf8);
+      contentKey = event.id + event.pubkey + event.sig;
+    } catch {
+      failedEvents.add(event);
+      return false;
+    }
+    if (!digest.every((byte, index) => byte === id[index])) {
+      failedEvents.add(event);
+      return false;
+    }
+    if (verifiedByContent.get(contentKey) === true) {
+      touchKey(verifiedByContent, contentKey, true);
+      verifiedEvents.add(event);
+      return true;
+    }
     let ok: unknown;
     try {
       ok = backend.verifySerialized(
-        utf8Encoder.encode(serializeValidatedEvent(event)),
-        hexToBytes(event.id),
+        serializedUtf8,
+        id,
         hexToBytes(event.pubkey),
         hexToBytes(event.sig),
       );
@@ -41,6 +83,8 @@ export function createEventVerifier(backend: NostrBackend): EventVerifier {
     }
     if (ok === true) {
       verifiedEvents.add(event);
+      verifiedByContent.set(contentKey, true);
+      trimOldest(verifiedByContent, EVENT_VERIFIER_CACHE_SIZE);
       return true;
     }
     failedEvents.add(event);
@@ -48,5 +92,8 @@ export function createEventVerifier(backend: NostrBackend): EventVerifier {
   };
 }
 
-/** Verify event id and BIP-340 signature. Uses a WeakSet cache (does not mutate the event). */
+/**
+ * Verify event id and BIP-340 signature. Uses per-object and content-keyed caches without mutating
+ * the event.
+ */
 export const verifyEvent: EventVerifier = createEventVerifier(nobleBackend);
