@@ -199,6 +199,7 @@
     "bench:store:sqlite": "BENCH=1 vp test bench/sqlite-store.bench.ts",
     "bench:index": "BENCH=1 vp test bench/memory-index.bench.ts",
     "bench:nip27": "BENCH=1 vp test bench/nip27.bench.ts",
+    "bench:verifier": "BENCH=1 vp test bench/verifier.bench.ts",
     "smoke:hermes": "bun scripts/hermes-smoke.ts",
     "check:pkg": "vp pack && publint && attw --pack . --profile esm-only",
     "pack:local": "vp pack && bun pm pack"
