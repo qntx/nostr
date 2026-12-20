@@ -2,9 +2,9 @@ import { arch, cpus, hostname, platform } from "node:os";
 
 import { describe, expect, test } from "vite-plus/test";
 
-import { finalizeEvent, verifyEvent } from "@qntx/nostr";
+import { finalizeEvent, serializeEvent } from "@qntx/nostr";
 import type { Event } from "@qntx/nostr";
-import { Kind } from "@qntx/nostr/core";
+import { hexToBytes, Kind, nobleBackend } from "@qntx/nostr/core";
 
 import { loadNostrWasm } from "../src/load.ts";
 import { readBuiltWasm } from "./read-wasm.ts";
@@ -34,25 +34,29 @@ function timeOps(n: number, run: () => void): { ms: number; ops: number } {
 }
 
 describe("wasm bench", () => {
-  test("ingest-equivalent verify: wasm ops/s > noble at N=10000", async () => {
+  test("serialized verify: wasm ops/s > noble at N=10000", async () => {
     const bytes = await readBuiltWasm();
     const tInit = performance.now();
     const wasm = await loadNostrWasm({ module: bytes });
     const initMs = performance.now() - tInit;
 
     const base = fixture();
-    verifyEvent({ ...base });
-    wasm.verifyEvent({ ...base });
+    const serialized = new TextEncoder().encode(serializeEvent(base));
+    const id = hexToBytes(base.id);
+    const pubkey = hexToBytes(base.pubkey);
+    const sig = hexToBytes(base.sig);
+    nobleBackend.verifySerialized(serialized, id, pubkey, sig);
+    wasm.verifySerialized(serialized, id, pubkey, sig);
 
     const rows: Array<Record<string, unknown>> = [];
     let noble10k = 0;
     let wasm10k = 0;
     for (const n of SIZES) {
       const noble = timeOps(n, () => {
-        verifyEvent({ ...base });
+        nobleBackend.verifySerialized(serialized, id, pubkey, sig);
       });
       const accelerated = timeOps(n, () => {
-        wasm.verifyEvent({ ...base });
+        wasm.verifySerialized(serialized, id, pubkey, sig);
       });
       if (n === 10_000) {
         noble10k = noble.ops;
