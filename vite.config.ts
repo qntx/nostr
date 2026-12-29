@@ -222,6 +222,14 @@ const config: UserConfig = defineConfig({
         },
       },
       {
+        // Migration fixtures are typecheck-only excerpts; `void value` is the
+        // use that keeps noUnusedLocals satisfied without changing the excerpt.
+        files: ["tests/migration/**"],
+        rules: {
+          "typescript/no-meaningless-void-operator": "off",
+        },
+      },
+      {
         // Synchronous implementations of async contracts (EventStore,
         // NostrSigner, AsyncIterator.return) must keep the async signature
         // without an await in the body.

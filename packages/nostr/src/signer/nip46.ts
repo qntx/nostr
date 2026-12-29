@@ -673,9 +673,8 @@ export class Nip46Signer implements NostrSigner {
   async nip44Decrypt(
     peer: string,
     payload: string,
-    options?: Nip44DecryptOptions,
+    _options?: Nip44DecryptOptions,
   ): Promise<string> {
-    void options;
     return this.#sendRequest("nip44_decrypt", [peer, payload]);
   }
 

@@ -128,9 +128,8 @@ export class Nip07Signer implements NostrSigner {
   async nip44Decrypt(
     peer: string,
     payload: string,
-    options?: Nip44DecryptOptions,
+    _options?: Nip44DecryptOptions,
   ): Promise<string> {
-    void options;
     const { nip44 } = this.#resolve();
     if (!nip44?.decrypt) {
       throw new CryptoError("NIP-07 provider does not support nip44.decrypt");

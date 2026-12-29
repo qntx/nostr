@@ -1072,7 +1072,7 @@ describe("F4 request-lifecycle matrix", () => {
     const h = harness();
     const fetchGate = gate();
     // re-gate fetch by never opening: use a fresh harness with a closed fetch gate
-    void fetchGate;
+    h.gates.fetch = fetchGate;
     const controller = new AbortController();
     const pending = h.client.getBalance({ signal: controller.signal });
     const rejection = captureError(pending);

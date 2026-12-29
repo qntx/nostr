@@ -198,13 +198,11 @@ describe("Client", () => {
     await waitUntil(everySocketSentReq);
 
     for (const ws of MockWebSocket.instances) {
-      const req = ws.sent.map((s) => JSON.parse(s)).find((m) => m[0] === "REQ") as [string, string];
       // last REQ after fetch
       const reqs = ws.sent.map((s) => JSON.parse(s)).filter((m) => m[0] === "REQ");
       const lastReq = reqs.at(-1) as [string, string];
       ws.receive(JSON.stringify(["EVENT", lastReq[1], note]));
       ws.receive(JSON.stringify(["EOSE", lastReq[1]]));
-      void req;
     }
 
     const notes = await fetchP;
