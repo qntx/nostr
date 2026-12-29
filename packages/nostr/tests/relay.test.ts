@@ -4096,9 +4096,9 @@ describe("subscriptionToAsyncIterable close semantics (issue #134)", () => {
     const { iterable, fire, closeReasons } = makeIterable();
     fire().onEvent?.(note("a", 1));
     iterable.close();
-    const it = iterable[Symbol.asyncIterator]();
-    await it.next();
-    const closedNext = await it.next();
+    const iterator = iterable[Symbol.asyncIterator]();
+    await iterator.next();
+    const closedNext = await iterator.next();
     expect(closedNext.done).toBe(true);
     expect(closeReasons).toStrictEqual(["closed by client"]);
   });

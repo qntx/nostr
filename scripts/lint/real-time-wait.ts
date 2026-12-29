@@ -102,6 +102,7 @@ export const realTimeWaitRule: Rule = defineRule({
     type CandidateNode =
       | ESTree.CallExpression
       | ESTree.ObjectProperty
+      | ESTree.ObjectMethodProperty
       | ESTree.BindingProperty
       | ESTree.AssignmentTargetProperty;
     const candidates: Array<{
