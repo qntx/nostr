@@ -60,7 +60,7 @@
     "@qntx/nostr-native": "0.19.3",
     "@qntx/tsconfig": "1.0.1",
     "@types/node": "26.6.12",
-    "binaryen": "132.0.0",
+    "binaryen": "134.0.0",
     "publint": "0.3.25",
     "typescript": "7.0.2",
     "vite-plus": "1.10.0"
