@@ -206,7 +206,7 @@
   },
   "dependencies": {
     "@noble/ciphers": "^2.5.0",
-    "@noble/curves": "^2.5.0",
+    "@noble/curves": "^2.5.2",
     "@noble/hashes": "^2.4.0",
     "@scure/base": "^2.5.1"
   },
@@ -217,10 +217,10 @@
     "@types/ws": "8.18.2",
     "buffer": "6.0.3",
     "publint": "0.3.25",
-    "typescript": "7.0.2",
-    "vite-plus": "1.10.0",
+    "typescript": "7.1.2",
+    "vite-plus": "1.11.1",
     "whatwg-url": "7.1.0",
-    "ws": "8.23.2"
+    "ws": "8.23.4"
   },
   "peerDependencies": {
     "ws": "^8.18.0"
